@@ -22,6 +22,13 @@
 - 工作区 M10：新增 `aurora-library` Rust SQLite 仓储，保持 schema v9、系统歌单、歌单排序、歌曲 JSON 和重定向语义；Tauri 提供歌单读写命令。`aurora-core`/N-API 新增 Lofty 音频标签读取，Electron 本地歌曲解析优先走 Rust 标签并保留兼容回退。完整 Rust 原生化仍未完成。
 - 工作区 M11：本地音乐自动补全、标签读取和曲库健康检查优先走 Rust/Lofty 元数据桥，旧 TypeScript 写入器与 `music-metadata` 回退继续保留；Node/Rust 影子比对、全量测试和 Electron 构建通过。
 
+## 2026-10-25
+
+- 工作区：新增 13 套安全回归测试并接入 `npm run verify` 链——下载管理不变量、网络与歌词缓存、Provider 健壮性、渲染器播放态、同步客户端竞态、标签与加密安全、窗口边界、原生核心安全、音频引擎安全、IPC 与存储安全、渲染层生命周期、主进程审计修复、渲染层搜索错误态；聚合为 `npm run test:safety`（13 段）并追加在 `test` 链末尾，`verify` 经 `npm run test` 自动覆盖。
+- 工作区：单音源检索失败不再谎报成「没有结果」——`src/renderer/src/stores/search.ts` 的 `search()` 补上 catch 与 `searchError` 状态（带请求世代守卫），`src/renderer/src/views/SearchView.vue` 加错误横幅与重试按钮，并把四个结果区的空态守卫改为 `keyword && !searchError`。原实现只有 `try/finally`，主进程 `requireProvider` 抛出的「未注册的音源 provider」会逃逸成 unhandledrejection。
+- 工作区：新增 `.github/workflows/verify.yml`（windows-latest + Node 22），把 `npm run verify` 放进 CI；`npm ci --ignore-scripts` 跳过打包专用的 electron-builder 原生重建。
+- 工作区：`.gitignore` 忽略 `*.tsbuildinfo`——`tsconfig.node.json` 与 `tsconfig.web.json` 都是 `composite: true`，typecheck 会在仓库根留增量编译缓存。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

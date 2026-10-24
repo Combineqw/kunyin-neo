@@ -81,6 +81,15 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 `npm run test:m49` 覆盖 Windows 发布安装包二进制完整性、SHA-256 校验和、blockmap 与 Rust 原生模块注入验证。全仓 lint 如果扫描到未跟踪 `work/` 脚本，应使用正式源码范围的 scoped lint，不要把临时脚本加入提交。
 
+## 2026-10-25 全仓巡检与缺陷修复批（事实记录）
+
+本批次按「先看开发文档、再检修 bug 与写得蠢的地方、改法自行决定」执行，覆盖 13 个主题批次、70 个已跟踪文件修改与 19 个新增文件（共 89 个代码/工程文件，`git diff --shortstat` = 9558 insertions(+), 704 deletions(-)；连同两处记档与本报告合计 92 个文件，另含本报告与两处记档）；逐条明细（文件:行号 / 改前 / 改后 / 为什么 / 对应测试名）与负向对照记录见仓库根 `kunyin-neo-remediation-report-2026-10-25.md`。
+
+- 新增 13 套安全回归脚本并聚合为 `npm run test:safety`（本轮新建的 script，13 段；`test` 链由基线 16 段变 17 段），`npm run verify` 经 `npm run test` 自动覆盖；`scripts/preflight.mjs` 只校验 native 产物与 `out/renderer/index.html` 是否就绪，缺产物时提示改用 `npm run verify:full`，不自动构建。
+- 复跑命令：`npm run verify`（全链）、`npm run test:safety`（仅安全回归）、`cargo test --manifest-path crates/aurora-audio/Cargo.toml --lib`、`cargo test --manifest-path crates/aurora-core/Cargo.toml --lib`。本轮实测：`npm run verify`、`npm run test`、`npx vue-tsc -p tsconfig.web.json --noEmit`、`npx tsc -p tsconfig.node.json --noEmit`、`npx eslint --quiet src`、`git diff --check` 均退出码 0；`aurora-audio` 48 passed、`aurora-core` 70 passed。
+- 已知未做项：`src/main/providers/kw/index.ts` 的 11 处 `.catch(() => '')` 未动（改动会变更渲染层空态契约，需产品先定义「无结果」与「失败」的展示约定）；本地音乐 `filePath` 的媒体根目录白名单需产品定义根目录后才能落地；`cargo clippy` 现有的既有诊断（`cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --lib` 实测 10 warnings + 1 error，1 个 error 是 `crates/aurora-audio/src/dsp.rs:207` 的 `let q = 1.41421356;`）已用「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条比对（11/11 命中）确认属历史遗留，本轮未顺手修改。
+- 本批已拆成 12 个本地提交（基线 `c856e56`，11 个代码/测试批 + 1 个文档批，`HEAD` 即文档批；仓库未配置 remote，未推送）；未做端到端打包、未改动 `PROJECT_STATUS.md`（该文件在仓库中并不存在）。提交后复跑 `npm run verify` 退出码 0；拆分完成时对 12 个提交逐个 `git checkout --detach` 复跑 `npm run verify` 亦均为 0（此后文档订正只 amend tip，前 11 个提交 hash 未变）。上列数据只记录事实，不构成本项目的验收通过结论。
+
 ## 下一步建议
 
 下一步进入 M50：纯 Rust 原生 GUI 架构落地与端到端音频调度接管（Pure Rust Native GUI Architecture & End-to-End Audio Session Takeover）。根据终极形态战略规划，全面剥离 Electron 进程，使用纯 Rust 原生 GUI（基于 slint / iced 或 windows-rs 纯原生界面体系）直接绑定 `aurora-audio`、`aurora-player` 与 `aurora-library`，彻底告别 Web/WebView，形成真正的 100% 纯 Rust 独立现代化音乐播放器安装包。每个切片都要保留旧路径、加入确定性回归、升级 `MEMORY.md`，并单独提交和普通推送。

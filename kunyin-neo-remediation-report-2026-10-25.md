@@ -1,0 +1,367 @@
+# kunyin-neo 巡检与修复交付报告
+
+- 交付时间：2026-10-25（本机系统时钟）
+- 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
+- 基线提交：`c856e56`；本轮改动已拆成**12 个本地提交**（`c856e56..HEAD`，按报告 §4 的批次分组：A/B、D、E、F、G、H、J、S、I、L，再加「回归基础设施」与「文档」两个收尾提交；仓库未配置 remote，未推送）
+- 规模：共 **92 个文件**（72 改 + 20 新增）。其中**纯代码与工程改动 89 个文件**（70 改 + 19 新增，`git diff --shortstat c856e56 HEAD -- . ':(exclude)kunyin-neo-remediation-report-2026-10-25.md' ':(exclude)MEMORY.md' ':(exclude)DEVELOPMENT_HANDOFF.md'` = **9558 insertions(+), 704 deletions(-)**，含 `CHANGELOG.md`），另 3 个是本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 两处记档（其插入行数随本报告自身内容变动，故不并计）。提交后 `git status --porcelain` 为 **0 项**
+- 本报告只记录事实与证据，**不代替项目所有者下验收结论**
+
+---
+
+## 0. 一句话结论
+
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分成 13 个主题批次逐个落地：**70 个已跟踪文件被修改、19 个文件新增**，其中 **13 个新增回归脚本全部并入本轮新建的 npm script `test:safety`（13 段，一段一套）**，`test` 链由基线 16 段变成 17 段（尾部追加 `npm run test:safety`），`npm run verify` 全链退出码 0。所有改动都留有测试或明确的「仅靠 tsc/eslint + 人工比对」标注，关键改动均附负向对照（改坏 → 断言变红 → 还原 → sha256 逐字节一致）。
+
+---
+
+## 1. 工作方式与约束
+
+- 用户原话（父会话 USER#2）：`继续开发这个项目，先检修bug以及写的很蠢的地方自己决定是否改掉，怎么改，先看开发文档！`
+- 用户随后（父会话 USER#7/USER#8）：`和我对话用中文，我先睡觉了` —— 因此**全程没有向用户提问，所有决策由我按「最小风险 + 可回归验证」原则自行作出并在此记录理由**。
+- 全程遵守 `DEVELOPMENT_HANDOFF.md` 末段「提交纪律」：不 force push、不提交密钥/真实音乐素材/`target`/`node_modules`/`dist`/`out`/`work`、不修改 `PROJECT_STATUS.md`（补一句事实：该文件在仓库里并不存在，`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无输出；这条纪律只是照录 `DEVELOPMENT_HANDOFF.md:101`）。
+- **提交粒度已按批次拆分**：`c856e56` 之后共 12 个提交，逐个批次对应 §4 的小节（A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 回归基础设施 + 文档）。拆分这一步本身只改提交粒度、不改文件内容（拆分前后 `HEAD^{tree}` 均为 `67a6530c9cabf60f704b946bc4e4fb2394497725`）；此后又做了一次真实的**内容修复**（CRLF 可移植性，见 §8）与几轮文档订正，因此 tip tree 已不同于拆分完成时。与拆分完成点（`a4ebe85`，tree `67a6530c…`）相比，差异恰好 6 个文件：新增 `.gitattributes`、`scripts/native-core-safety-tests.mjs`、`scripts/renderer-lifecycle-tests.mjs`，以及 `DEVELOPMENT_HANDOFF.md`、`MEMORY.md`、本报告。（tip tree 哈希随每次文档订正自变，故此处只引用拆分点这个稳定值，可按 `git diff --name-only a4ebe85 HEAD` 复核。）仓库未配置 remote，因此**没有推送**；是否追加到远端由所有者决定。
+
+---
+
+## 2. 验收命令与原始输出
+
+### 2.1 全链验收
+
+```
+$ npm run verify          # preflight + lint:gate + typecheck + test
+VERIFY_RC=0
+```
+
+> **提交粒度也逐个验过**：拆分完成时对 `c856e56..HEAD` 的 12 个提交逐个 `git checkout --detach <c>` 后跑 `npm run verify`，**12/12 退出码 0**（`package.json` 到第 11 个提交才改，前 10 个提交仍用基线 `package.json` 的 `verify` 定义，链路自洽；另用脚本核过这 13 个提交的 `npm run` / `node scripts/*.mjs` 引用，悬空引用 0）。此后几轮文档订正只 `amend` tip，前 11 个提交的 hash 未变（`git log --format=%h` 仍为 `2f087cf` `8ee98a2` `17226d1` `cc6bca7` `6aea5d5` `d164dca` `fdb8adf` `0f6768b` `d63b5b7` `6272f9a` `1d08cf2`），故该结论对当前提交链继续成立；定稿前又对当前 tip 与第 11 个提交 `1d08cf2` 各复跑一次 `npm run verify`，均 `VERIFY_RC=0`。
+
+`verify` 尾部原始输出（最后两段，即本轮新增的两套脚本）：
+
+```
+  ok  I-4a 旧的 activeTaskId() 已删除，改为按 (kind, target) 查找  —  无 "任意在跑任务"
+  ok  I-4b 真跑：同歌单复用、异歌单新建、扫描与补全互不复用  —  扫描启动 2 次，补全拿到独立 taskId
+  ok  I-5 清理快照有上限，25 次写入只保留最近 20 条  —  最旧的被淘汰
+  ok  I-6 applyAutoLaunch 不再写系统登录项（函数仍在）  —  setLoginItemSettings 调用为 0
+  ok  I-7 关闭开关时返回临时空结果：既不落盘也不写进程内 cache  —  缓存表 0 行，两次调用互不影响
+  ok  I-8a 超过 20 MB 的脉冲响应被拒绝，边界值放行  —  边界 +1 字节即报错
+  ok  I-8b stat 在 readFile 之前（先判大小再读文件）  —  顺序断言
+  ok  I-9a 声明原长与真实解压长度不符 → 拒绝  —  空结果
+  ok  I-9b 64 MiB 高压缩比载荷被解压上限拦住（尾部还埋了一条合法专辑）  —  拒绝且不解析出任何内容
+  ok  I-9c 合法响应仍能正常解析（上限没有误伤）  —  解析出 1 条
+  ok  I-10 setBounds 前有有限性/正数校验  —  校验语句在 setBounds 之前
+  ok  I-11 四条写操作包在同一个事务里  —  transaction 包住 song/event/prune
+  ok  I-11b 真跑：事务中途失败整体回滚，事件数不变  —  回滚后计数一致
+
+全部通过（24 项）
+Running search error state regression tests (L-1…L-6)...
+  1. ok L-1 search() 用 catch 接住单音源检索失败，不再只有 try/finally
+  2. ok L-1 失败原因落到 searchError，而不是被吞掉或写进结果数组
+  3. ok L-2 只有当前请求世代才能写 searchError（旧请求迟到的失败不能覆盖新结果）
+  4. ok L-3 新一轮检索与清空结果都会复位 searchError
+  5. ok L-3 store 对外导出 searchError（视图才能读到）
+  6. ok L-4 单音源四个结果区的空态都加了 !searchError 守卫
+  7. ok L-4 错误横幅显示原因并提供重试，且不在聚合模式下重复出现
+  8. ok L-5 聚合模式与加载更多仍各自有 catch（修复不能把它们的错误路径合并掉）
+  -- 抽出源码表达式真跑 --
+  9. ok L-6 抽出的空态守卫表达式：有错误时不显示「未找到」，无错误时照常显示
+  10. ok L-6 抽出的横幅显隐表达式：错误消失或进入 loading 后横幅收起
+全部 10 项搜索错误态断言通过
+```
+
+输出中间出现的两段
+`[settings] 配置读取失败，已备份原文件 … 并使用默认设置： SyntaxError: …`
+**是 I-1b / I-1c 用例故意构造的损坏配置日志，不是失败**（脚本退出码 0）。
+
+### 2.2 分项验收
+
+| 命令 | 结果 |
+| --- | --- |
+| `npx tsc -p tsconfig.node.json --noEmit` | 0 行输出，`TSC_RC=0` |
+| `npx vue-tsc -p tsconfig.web.json --noEmit` | 0 行输出，`VTS_RC=0` |
+| `npx eslint --quiet src` | 0 error，`ESL_RC=0` |
+| `npm run test` | `TEST_RC=0`，17 段全绿（其中 `test:safety` 一段内部再串 13 套脚本） |
+| `git diff --check` | `CHECK_RC=0`，无空白错误 |
+| `cargo test --manifest-path crates/aurora-audio/Cargo.toml` | `test result: ok. 48 passed; 0 failed` |
+| `cargo test --manifest-path crates/aurora-core/Cargo.toml --lib` | `test result: ok. 70 passed; 0 failed` |
+| `cargo test --manifest-path crates/aurora-core/Cargo.toml download::` | `test result: ok. 14 passed; 0 failed`（含 `download::tests::backup_path_appends_bak_and_stays_unique`、`commit_replaces_existing_file_without_losing_or_leaving_backup`） |
+| `cargo test --manifest-path crates/aurora-native/Cargo.toml` | `test result: ok. 5 passed; 0 failed`（SeqTable 4 条 + `audio_sink_eviction_never_evicts_the_sink_that_is_playing`） |
+| `node scripts/window-boundary-tests.mjs` | `CASES=52 PASSED=52 FAILED=0` |
+
+> **一个必须如实报告的负面结果**：`cargo clippy` 在 `crates/aurora-audio` 上**不是干净的**。当前有 1 个 `error: approximate value of \`f{32, 64}::consts::SQRT_2\` found`，位置 `crates/aurora-audio/src/dsp.rs:207`（`let q = 1.41421356;`）。我核过 `git diff --stat -- crates/aurora-audio/src/dsp.rs` 为**空**，`git show c856e56:crates/aurora-audio/src/dsp.rs` 第 207 行就是同一行 —— **该 clippy 报错是既有问题，不是本轮引入**。本轮没有改它（`crates/aurora-audio/src/dsp.rs` 不在本轮任何批次的范围内，且改常量值会动音频参数）。另有 **10 条** clippy 风格 warning（实测 `cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --lib`：`manual_is_multiple_of`、`written_chunks 当循环计数器`、`io::Error::other`、`manually filling a slice`、`manual checked division`、3 处 `unneeded return`、`clone` 了 `Copy` 类型 `StreamConfig`、`identical if blocks`），同样为既有——已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过，11/11 命中。
+
+---
+
+## 3. 新增测试与条款数总表
+
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **13 段**，链尾是 `node --experimental-strip-types scripts/search-error-state-tests.mjs`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 16 段变成 17 段。
+
+| 脚本 | 条款数 | 覆盖对象 |
+| --- | --- | --- |
+| `scripts/download-manager-invariants-tests.mjs` | 56 条 `assert.*`（35 条顶层） | `src/main/modules/download/paths.ts` 的 `sanitize` / `isInsideRoot` / `resolveDownloadDir` / `reservePath` / `releasePath` / `isPathReserved`；Windows 保留设备名、上跳段、重名序号 |
+| `scripts/net-and-lyric-cache-tests.mjs` | 32 项 | abort 原语 7 条（`createAbortError` / `throwIfAborted` / `onAbortSignal`×2 / `IdleWatcher`×3）、`watchBody`×5、`requestRaw`×5、`requestRawWithHeaders`×5、歌词缓存 6 条、enrich 4 条 |
+| `scripts/provider-robustness-tests.mjs` | 7 条（D-1…D-5） | zip 炸弹三道防线、插件仓库逐条容错、`asArray`、酷我 `hasNext`、酷狗封面按 hash 回填 |
+| `scripts/renderer-player-state-tests.mjs` | 6 条 | 心跳队列重建 stale 校验、`useMediaSession` 退订 |
+| `scripts/sync-client-race-tests.mjs` | 11 项 | 世代判定 5 条 + 等待期间 disconnect 安静退出 + 断开后立即重连旧尝试让位 + 建连前比对世代 + 构造后世代已变就地销毁 |
+| `scripts/tag-crypto-safety-tests.mjs` | 20 组断言 | B-1、C-1…C-8、C-11/C-12、C-13、C-14、F-16（奇数 UTF-16、v2.4 synchsafe 帧长、PICTURE 块越界、伪 PNG 尺寸、inflate 上限等） |
+| `scripts/window-boundary-tests.mjs` | 52 例 | D1–D4（`isPathInsideDirectory`）、E1–E8（`ext()` 协议白名单）、N1–N23（`nav()`，24 条含 N17b）、P1–P5、W1–W11（`record()` 源码扫描） |
+| `scripts/native-core-safety-tests.mjs` | 59 项 | A-4/A-5/A-6/K-4：cargo 测试锚点、TTL 饱和乘法、保序去重、SeqTable 与五处 `evict_one` |
+| `scripts/audio-engine-safety-tests.mjs` | 26 项 | H-1…H-7、K-1…K-3：StreamCache 空洞语义、TempFileGuard、ResetRequired 重建上限、sink 错误原因、seek 世代 |
+| `scripts/ipc-store-safety-tests.mjs` | 29 项 | J-1…J-5：genre/BPM 死轴、搜索不再伪装空结果、redirect 不再吞网络失败、`qqStop` 单一出口、Range 后缀偏移、`skipped` 语义 |
+| `scripts/renderer-lifecycle-tests.mjs` | 28 项 | F-1…F-12：声明顺序、随机播放历史、拖拽 seek、EQ 结构不变、窗口 resize 退订、推送节流等 |
+| `scripts/main-process-audit-fixes-tests.mjs` | 24 项 | I-1…I-12（见 §4.9） |
+| `scripts/search-error-state-tests.mjs` | 10 项 | L-1…L-6（见 §4.10） |
+
+另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
+---
+
+## 4. 按批次逐条：文件:行号 + 改前 + 改后 + 为什么 + 测试名
+
+> 说明：本仓库源码里已经写了完整的中文行内注释解释「为什么」，下表把注释要点摘出，避免重复。行号均为**改动后的当前行号**。
+
+### 4.1 批次 A/B + C（Rust 核心 + 标签与加密解析）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| A-4/A-5 | `crates/aurora-core/src/provider.rs:911`, `:935-938`, `:1280` | `let expire = now_ms + cache_ttl * 1000;` | 饱和乘法并钳到 24h 上限 | `_cacheTTL` 是上游不可信输入：u64 上限 ×1000 会溢出，debug 构建直接 panic，把一次播放地址解析变成整进程崩溃；24h 已远超服务端实际下发的 600s 量级 | `scripts/native-core-safety-tests.mjs`「A-5 TTL 饱和」 |
+| A-6 | `crates/aurora-core/src/metadata.rs:106-109` | `let mut artists: Vec<String> = tag…; artists.dedup();` | 保序去重 | `Vec::dedup` 只比较相邻元素，`[A,B,A]` 原样留下重复歌手 | `scripts/native-core-safety-tests.mjs`「A-6 保序去重」+ `crates/aurora-core/src/metadata.rs:300` 单元测试锁住语义 |
+| B-1 | `src/main/tag/mp3.ts:17-21`, `:32-33` | `return parseFrames(tagData.subarray(0, total))` | 标签硬上限 32 MiB；越界视为读不到返回 `null` | v2.4 synchsafe 长度最大可声明 256 MiB，一个 10 字节文件就能索取 256 MiB 内存 | `scripts/tag-crypto-safety-tests.mjs` B-1 |
+| C-1…C-3 | `src/main/tag/flacBlock.ts:101-107` | `pic = data.subarray(...)`（越界静默截断） | 每次读前先确认够 4 字节，越界返回 `null` | `readUInt32BE` 越界抛 `RangeError`，调用方没有 try/catch，会让整次标签读取崩掉 | `scripts/tag-crypto-safety-tests.mjs` C-1/C-2/C-3 |
+| C-4/C-5 | `src/main/tag/flac.ts:120-124`, `:177-178` | `await unlink(filePath)` 后 `rename(temp, filePath)` | 先把原文件 rename 成 backup，再改名 temp 覆盖 | unlink 后 rename 失败 = 用户文件当场消失；块长越界时 `createReadStream` 会静默读到文件尾 | `scripts/tag-crypto-safety-tests.mjs` C-4/C-5 |
+| C-6/C-7 | `src/main/tag/ogg.ts:185-189`, `:302`, `:307` | 同类 unlink→rename | 同一套 backup→rename 逻辑 | 同 C-4/C-5 | `scripts/tag-crypto-safety-tests.mjs` C-6/C-7 |
+| C-8 | `src/main/tag/image.ts:13-14`, `:54`, `:60` | `parseJpegSize` 直接读偏移 | 覆盖 `parsePngSize` 的 16/20 偏移；未知格式与解析失败都降级为不写宽高 | 伪 PNG 头（`89 50 4E 47` 之后长度字段造假）会让读取偏移越界 | `scripts/tag-crypto-safety-tests.mjs` C-8 |
+| C-11/C-12 | `src/main/tag/index.ts:76-77`, `:109-111` | `await writeAudioTags(filePath, { ...(existing ?? {}), ...meta })` | `readAudioTags` 返回 `null` 时**不重建**，只有真读到标签才合并 | `null` 是「读不到」而不是「没有标签」；当成空对象重建会抹掉原有歌手/专辑/歌词/封面 | `scripts/tag-crypto-safety-tests.mjs` C-11/C-12 |
+| C-13 | `src/main/crypto/mflac.ts:268-286` | 解密后直接 rename 覆盖原文件 | 校验容器魔数（MPEG 同步字 0xFF + 高 3 位全 1），先写同目录临时文件再 rename | 错误 ekey 同样能「解密成功」——流密码只是把字节搅乱不会报错；不校验就覆盖，用户下载的原始密文将永久不可恢复 | `scripts/tag-crypto-safety-tests.mjs` C-13 |
+| C-14 | `src/main/crypto/lyric.ts:16-20`, `:101-102` | 直接 `inflateSync(raw)` | 解压上限 16 MiB + `maxOutputLength`；失败只报长度不打印整段 hex | 逐字轨最长的 KRC 也就几百 KB，而 deflate 压缩比可达上千倍，几 KB 输入能膨胀几百 MB 打死主进程；歌词走 http 且本项目默认放行无效证书 | `scripts/tag-crypto-safety-tests.mjs` C-14 |
+| F-16 | `src/main/crypto/qqDes.ts:10-16` | ——（**判定不改**） | 保留现有 S-box | 与标准 DES 只差 2 项（`S2[23]=15`、`S4[53]=10`），破坏置换性质；但改成标准值后 `des-ede3` 结果与上游仍不一致，改了就解不出 QQ 歌词 | `scripts/tag-crypto-safety-tests.mjs` F-16 锁住这两个值 |
+
+### 4.2 批次 D（网络与 Provider 健壮性）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| D-1 | `src/main/plugins/zip.ts:19-21`, `:100`, `:106-107` | `inflateRaw(data)` 无上限 | 单条目上限 64 MiB；先按声明值拦、再 `inflateRaw` + `maxOutputLength` | 插件包是第三方内容，zip 炸弹一个几 KB 条目就能吃满内存 | `scripts/provider-robustness-tests.mjs` D-1（3 条子断言） |
+| D-2 | `src/main/plugins/repos.ts:44`, `:47-48` | 整段解析，任一坏记录抛错 | 逐条 try/catch，坏记录只丢自己 | 一条坏 record 会让外层吞成 `[]`，所有插件源静默消失 | `scripts/provider-robustness-tests.mjs` D-2 |
+| D-3 | `src/main/net/request.ts:28-32`, `:36-38` | 只处理整体超时 | 外部取消信号边界 + 响应体空闲超时 `idleTimeout` | 拿到 Response 后不读 body 就监听不到连接关闭；body 卡住时整体超时永远不触发 | `scripts/net-and-lyric-cache-tests.mjs`（abort 原语 7 条、`watchBody`×5、`requestRaw` body 空闲超时） |
+| D-4 | `src/main/providers/wy/index.ts:250-252` | `hasNext: json.more` | 恒定 `hasNext: false` | 该接口 `more` 恒 `true` 且忽略 `offset`，照抄会导致无限翻页 | `scripts/provider-robustness-tests.mjs` D-4 |
+| D-5 | `src/main/providers/kg/index.ts:529-543` | 按数组下标回填封面 | 按 hash 建表回填，标识对不上就跳过 | 上游返回顺序不保证，下标回填会把 A 的封面贴到 B 上 | `scripts/provider-robustness-tests.mjs` D-5 |
+
+### 4.3 批次 E（窗口与导航边界）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| E-1…E-4 | `src/main/windows/main.ts:137-140` | `setWindowOpenHandler` 直接放行 | 同源页面内跳转默认拒绝，外链只放行 `http`/`https` | 本项目是 `contextIsolation: false` + `nodeIntegration: true`，一旦被导航到远端页面就继承完整 Node 权限 | `scripts/window-boundary-tests.mjs` 52/52 |
+| E-5/E-6 | `src/main/modules/desktop-lyrics/window.ts:175-176` | `will-navigate` 未拦截 | 同上 | 同上 | `scripts/window-boundary-tests.mjs:111` W6「桌面歌词窗安装了导航边界」 |
+| E-7/E-8 | `src/main/modules/mini-player/window.ts:85-86` | 同上 | 同上 | 同上 | `scripts/window-boundary-tests.mjs:112` W7「迷你播放器窗安装了导航边界」 |
+| —— | `src/main/ipc/handlers/shell.ts:12-19` | `shell.openExternal(args[0])` | 参数类型 + NUL 字节校验 | **这不是权限边界**（渲染层本就有完整 Node），只为挡参数类型混淆与 NUL 注入 | `scripts/window-boundary-tests.mjs` |
+
+### 4.4 批次 F（渲染层生命周期与播放态）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| F-1 | `src/renderer/src/stores/player.ts:36-37`, `:77-80` | `applyAudioVolume` 在 `nativeAudioActive` 之前 | 状态声明前移 | `watch(..., { immediate: true })` 在 setup 期**同步执行**，读未初始化的 `let` 直接 TDZ 报错 | `scripts/renderer-lifecycle-tests.mjs` F-1 |
+| F-2 | `src/renderer/src/stores/player.ts` | `autoplay=false` 时未显式暂停 | 显式 `pause()` | 上一条曲目的播放状态会漏过来 | F-2 |
+| F-3 | `src/renderer/src/stores/library.ts:97-101` | 删歌单条目时同时 `removeFromQueue` | 只删歌单条目 | 删歌单条目 ≠ 删曲库；代价是队列里保留引用直到下次进入该歌单，已在注释写明 | F-3 |
+| F-4 | `src/renderer/src/stores/player.ts` | 异步加载无令牌 | 第一个 `await` 前取令牌，每个 `await` 后校验 | 快速连点下一首时旧请求会覆盖新状态 | F-4 |
+| F-5 | `src/renderer/src/stores/player.ts` | `Math.random() * n` | `Math.random() * (n - 1)` + 历史栈 | 原式会再抽到自己；随机上一首没有历史栈只能随机乱跳 | F-5（含抽出表达式真跑） |
+| F-6 | `src/renderer/src/components/PlayerBar.vue:29-32` | `input` 事件里直接 `seek` | 拖拽期间只改 `displayTime`，`change` 才 `seek` | 每次 `input` 都 seek 会同步写 localStorage 并触发主进程 seek，拖一下发几十次 | F-6（含抽出表达式真跑） |
+| F-7 | `src/renderer/src/components/ContextMenu.vue:65-66` | 匿名箭头函数加监听 | 具名函数，卸载时退订 | 匿名箭头退订不掉，组件销毁后监听仍指向已卸载实例 | F-7 |
+| F-8 | `src/renderer/src/composables/useMediaSession.ts:85-87` | 忽略 preload `on*` 的返回值 | 接住并保存退订函数 | 不接住就永远退订不掉 | F-8 |
+| F-9 | `src/renderer/src/audio/audioGraph.ts:408-411`, `:432-433` | 改 EQ 一律 `rebuildFilterChain()` | 结构不变只改参数，用 `setTargetAtTime` | 一律 rebuild 等于播声中拆焊 19 个节点（爆音）；直接改 `gain.value` 会有咔哒声 | F-9（含抽出表达式真跑） |
+| F-10 | `src/renderer/src/stores/player.ts` | 队列与进度混存 | 分开存，旧存档回落内联 `queue` | 老版本存档读不出来会丢播放队列 | F-10 |
+| F-11 | `src/renderer/src/stores/player.ts` | native 分支发两条 seek | 只发一条 | 两条 seek 会互相打断 | F-11 |
+| F-12 | `src/renderer/src/stores/player.ts` | `loadForResume` 未复位 `error` | 入口复位 | 上次的播放错误会一直挂着 | F-12 |
+### 4.5 批次 G（下载与本地扫描）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| G-1 | `crates/aurora-core/src/download.rs:19-23` | `path.with_extension("bak")` 生成备份名 | 在完整文件名后**追加** `.bak` + 进程内自增序号 | `with_extension` 会**替换**扩展名：`a.mp3` 与 `a.flac` 都变成 `a.bak`；并发提交同名目标时固定的 `.bak` 还会互相覆盖 | `scripts/native-core-safety-tests.mjs:93`（5 条测试齐全）+ `cargo test --manifest-path crates/aurora-core/Cargo.toml` 的 `download::tests::backup_path_appends_bak_and_stays_unique`（`crates/aurora-core/src/download.rs:472`） |
+| G-2 | `crates/aurora-core/src/download.rs:99-101` | 先 `remove_file(final)` 再 rename | 先把旧文件 rename 成备份，再把 temp 改成正式名 | remove 与 rename 之间崩溃 = 用户文件凭空消失；改成 rename 后备后可保证「任何时刻磁盘上都有一个完整可用的文件」 | `cargo test --manifest-path crates/aurora-core/Cargo.toml` 的 `download::tests::commit_replaces_existing_file_without_losing_or_leaving_backup`（`crates/aurora-core/src/download.rs:453`） |
+| G-3 | `crates/aurora-core/src/error.rs:18-22`, `:41-42` | 复用 `AuroraError::tag` | 新增 `DownloadFailed` / `SettingsFailed` / `EncodingFailed` 变体，`tag()` 只留给 `crates/aurora-core/src/metadata.rs` | 磁盘满、无权限都被显示成「音频标签解析失败」，用户按提示怎么修都修不好 | `scripts/native-core-safety-tests.mjs` |
+| G-4 | `crates/aurora-core/src/settings_io.rs:106-110`, `:123-124` | `path.with_extension("tmp")`；失败留残骸 | 追加 `.tmp`；新增 `TempFileGuard` 在 drop 时删半截临时文件 | 运行期的设置文件 `settings.json` 与 `settings.bak` 会共用同一个 `settings.tmp`（后者是应用用户数据目录里的文件，不是仓库里的 `.vscode/settings.json`）：并发写入互相截断，读者可能拿到半截 JSON | `scripts/native-core-safety-tests.mjs` |
+| G-5 | `crates/aurora-native/src/lib.rs:38-44` | 单层锁内直接持会话 | 外层 `Arc` + 内层 `Option` | 外层 `Arc` 让 `download_write` 只在全局 map 锁里 clone 一次，磁盘写不再串行化其它下载；内层 `Option` 让 commit/abort 原子摘走后 take 所有权，且会先等到并发 write 结束 | `scripts/native-core-safety-tests.mjs:209`/`:212`（`DownloadHandle` 类型与出锁后再锁会话）+ `cargo test --manifest-path crates/aurora-native/Cargo.toml` |
+| G-6 | `src/main/modules/download/manager.ts:74-76` | 单文件上限 2 GiB | 4 GiB | 24bit/96kHz 无损专辑单轨常超 2 GiB，旧上限会把正常下载判成失败 | `scripts/download-manager-invariants-tests.mjs` |
+| G-7 | `src/main/modules/download/manager.ts:173-175` | 未校验 FLAC 首个元数据块 | 首块必须是 STREAMINFO（`type=0` 长度 `34`） | 与 `crates` 侧同一套校验，避免只在一侧拦住 | `scripts/native-core-safety-tests.mjs:251`「flacQualityTag 兜底也校验 STREAMINFO 块头」 |
+| G-8 | `src/main/modules/local-music/enrich.ts:136`, `:164-166` | 无歌也写负缓存且会覆盖已有真歌词 | 自带歌词直接记完成；只有真没拿到才写负缓存，`setCachedLyricMiss` 不覆盖已有真歌词 | 让空结果盖掉缓存里那份真歌词，用户会看到歌词凭空消失，下次播放未必补得回来 | `scripts/net-and-lyric-cache-tests.mjs`（歌词缓存 6 条 + enrich 4 条） |
+| G-9 | `src/main/modules/local-music/index.ts:21-24` | 只有 `skipped` 一个总数 | 拆成三个分项，`skipped` 保留为三项之和 | 分项与 `NativeScanResult` 同名字段，两侧契约一致；对外 `skipped` 语义不变 | `scripts/ipc-store-safety-tests.mjs:253`/`:262`/`:269`（`skipped` 语义 3 条） |
+| G-10 | `src/main/cache/lyricCache.ts:9-10`, `:48-51` | 缓存分 1 分不清完成度；miss 直接写 | 旧缓存一律按未完成处理；miss 不覆盖已有真歌词 | 多搜一次酷狗只是浪费一次请求，误判成已完成会让这首歌词永远空着 | `scripts/net-and-lyric-cache-tests.mjs` |
+| G-11 | `scripts/native-build.mjs:10-17` | CLI 缺失时回退 `npx napi` | 删除回退，明确报错 | npm registry 上不存在名为 `napi` 的包（真正的 CLI 是 `@napi-rs/cli`），那条回退不提供任何成功可能，只把「crate 里没装 CLI」埋进一段看起来像网络错误的输出 | `npm run native:build` 实跑 |
+
+### 4.6 批次 H + K（音频引擎与流缓存）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| H-1…H-4 | `crates/aurora-audio/src/cache.rs` | `Read` 在空洞/零字节读时返回 `Ok(0)` | 返回 `WouldBlock`；不使用 `Interrupted`（symphonia 会无限重试该 kind） | `Ok(0)` 在上层语义是「读到文件末尾」，未缓冲的 HTTP Range 空洞会被当成 EOF，播放中途直接结束 | `scripts/audio-engine-safety-tests.mjs`（第 1 节 4 条：`:52`/`:65`/`:74`/`:79`） |
+| H-5 | `crates/aurora-audio/src/cache.rs` | 覆写同一 offset 时只加不减 | 先减旧长度再加新长度 | 重试同一 Range 会让 `memory_chunks` 计数虚高，缓存永远「已满」不再落盘 | 同上「内存计数与实际字节数保持等式」 |
+| H-6 | `crates/aurora-audio/src/cache.rs` | 无临时文件守卫 | 新增 `TempFileGuard`（Drop 删文件，`disarm()` 提交） | `OpenOptions::open` 到最终 publish 之间每个 `?` 都会漏一个半截 `.tmp`（此时 `spill_file_path` 仍是 `None`，`Drop for StreamCache` 无从删除） | `scripts/audio-engine-safety-tests.mjs:108`「TempFileGuard 在 Drop 里删文件，并可用 disarm 提交」+ `:243`「没有为临时文件引入新的第三方依赖」 |
+| H-7 | `crates/aurora-audio/src/stream_decoder.rs` | `ResetRequired` → `EndOfStream` | 重建 decoder 后继续；重建次数有上限，超限报 `Decoder` 错误 | symphonia 对 `ResetRequired` 的契约是「重新检查 track list、重建 decoder、继续」，不是「播放结束」；链式/切格式流会在第一段就被截断 | 同上「ResetRequired 重建 decoder 后继续」「重建次数有上限」 |
+| K-1 | `crates/aurora-audio/src/stream_decoder.rs`, `crates/aurora-audio/src/sink.rs` | 格式中途变化报 `Ended` | 报 `Error` 并带上期望/实际 `PcmFormat` | 伪装成正常结束会让用户以为歌放完了 | `scripts/audio-engine-safety-tests.mjs` K-1（2 条） |
+| K-2 | `crates/aurora-audio/src/sink.rs` | 解码失败只 `break` | 连续失败计数 + 显式上限常量；成功解码清零；放弃前保留最后一条 `last_error` | 单次抖动不该终止播放，真坏了也不该无声死循环 | K-2（3 条） |
+| K-3 | `crates/aurora-audio/src/sink.rs` | seek 后不清 `last_error` | seek 成功清 `last_error`，`seek_generation` 仍在最前自增 | 用户拖进度条回到正常位置后，错误横幅还挂着上次的失败 | K-3 |
+| K-4 | `crates/aurora-audio/src/sink.rs` | `Chunk` 分支未判失效 | worker 在 decode 前采样代数，`Chunk` 分支先判失效（`fn seek_invalidated(seek_generation: &AtomicU64, sampled: u64) -> bool`） | seek 后旧位置的样本会被追加到刚清空的队列里，造成「拖完还从旧位置出声」 | `scripts/native-core-safety-tests.mjs` K-4 + `scripts/audio-engine-safety-tests.mjs` |
+| H-8 | `crates/aurora-audio/src/lib.rs` | `output_devices()` 遍历失败静默 | 严格打开返回 `DeviceNotFound`，宽松路径标记 `device_fell_back`，快照暴露 `requested_device_name` | 用户配置了独占设备却静默回落到默认设备，界面没有任何提示 | `scripts/audio-engine-safety-tests.mjs`（2 条：`:217`/`:231`） |
+| —— | `crates/aurora-audio/src/sink.rs` | 状态只有 `Idle/Playing/Paused` | 新增 `NativePlaybackStatus::Error` + 原因字段 | 失败时枚举是唯一记录，解码器的错误信息被丢在地上，调用方拿到一个无法证伪的「error」 | `scripts/audio-engine-safety-tests.mjs:201`「NativePlaybackStatus 提供 Error 变体」 |
+
+### 4.7 批次 J（IPC 与存储）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| J-1 | `src/main/store/db.ts`, `src/main/store/recommendation.ts`, `src/common/domain/recommendation.ts`, `src/common/types/recommendation.ts` | `song_metadata` 声明 `genre`/`bpm` 列并建索引、推荐查询 `SELECT genre, bpm` | 删列、删索引、删 BPM 打分块，`RecommendationMetadata` 只暴露 `tags` | 这两列在**所有**写入路径上从未被写过，是纯死轴：新库还会因为缺列让索引创建直接报错 | `scripts/ipc-store-safety-tests.mjs`（前 8 条） |
+| J-2 | `src/main/ipc/handlers/search.ts:6-10`, `:23-24` | `if (!provider) return Promise.resolve({ …, result: [] })` | `function requireProvider(source: MusicSource): BaseProvider` 抛 `未注册的音源 provider: ${source}` | 返回空列表会把「音源不可用」伪装成「搜不到」 | `scripts/ipc-store-safety-tests.mjs` 3 条 + `scripts/search-error-state-tests.mjs`（渲染层配套） |
+| J-3 | `src/main/ipc/handlers/redirect.ts:43-44` | `…catch(() => [])` | 候选搜索失败向上抛 | 吞成空数组会显示「没有找到候选歌词」，把网络故障说成查无此歌 | `scripts/ipc-store-safety-tests.mjs` |
+| J-4 | `src/main/audio/protocol.ts:228-233`, `:358` | `parseRangeStart` 返回 `number`，`bytes=-N` 落 0 | 返回 `number \| null`：`bytes=-N` → `null`，无法识别 → `null`；Range 头始终原样转发 | 后缀区间（只要文件末尾 N 字节）的真实偏移只有上游知道，按 0 记账会让影子缓存命中错位数据 | `scripts/ipc-store-safety-tests.mjs`（Range 后缀偏移 5 条） |
+| J-5 | `src/main/ipc/handlers/account.ts:35`, `:48-50`, `:134-135` | `qqStop` 与自然结束各自清空 | 统一走幂等的 `resetQqQrSession`，只清自己那一轮 | 两处清空点会互相踩：自然结束后再点停止，会把新一轮的扫码会话清掉 | `scripts/ipc-store-safety-tests.mjs`（`qqStop` 4 条） |
+### 4.8 批次 S（同步客户端与凭证）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| S-1 | `src/main/modules/sync/client.ts:44-46`, `:83`, `:94-95` | 只用 `shouldStayConnected` 判断 | 引入连接世代号，建连前/等待 hello 前/等待 ah 前都比对 | 单靠 `shouldStayConnected` 挡不住「断开后立刻重连」：在途旧尝试会和新尝试同时跑，两套握手互相踩 | `scripts/sync-client-race-tests.mjs` 11 项 |
+| S-2 | `src/main/auth/credentials.ts:16-18` | 密文与明文同路径同读法 | 载荷加 4 字节魔数 + 1 字节标志位 + 1 字节版本号 | 换机器或系统 keyring 变更后会把明文当密文读（反之亦然），必然误读 | `scripts/tag-crypto-safety-tests.mjs` |
+| S-3 | `src/main/auth/credentials.ts:27-30` | 解不出就当空表继续 | `loadFailed` 为真时禁止任何 `saveCredential` | 此时内存 store 是空的，磁盘上却躺着用户真实凭证：任何一次保存都会把磁盘覆盖成空表，若加密恰好不可用写出去的还是明文 —— 凭证永久丢失 | `scripts/tag-crypto-safety-tests.mjs:287`/`:291`/`:292`「KYCR magic + loadFailed 拒绝覆盖 + 明文 0600 + clear 重置标记」 |
+
+### 4.9 批次 I（主进程审计，脚本 24 项）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| I-1 | `src/main/store/settings.ts:53-56`, `:59-60`, `:179-184`, `:189-201` | 首次运行也走「读失败→备份」；`nativeRaw ?? readFileSync` | `if (!existsSync(path)) return cloneValue(DEFAULT_SETTINGS)`；空串不再被 `??` 放过；catch 内先 `backupCorruptSettings(path)` 再 warn | 首次运行会在用户目录留下一个无意义的 `.corrupt-*.bak`；空配置文件被当成合法内容解析 | I-1a/I-1b/I-1c/I-1d |
+| I-1（续） | `src/main/store/settings.ts:189-201` | —— | `backupCorruptSettings` 用 `renameSync`，失败退化 `copyFileSync`，再失败只 warn | rename 能保住原内容逐字节不变；退化路径保证权限受限时也不丢配置 | I-1b |
+| I-2 | `src/main/audio/orchestrator.ts:134-149` | 先 `ownsCache = true` 再 `create` | `if (!nativeStreamCacheCreate(...)) throw`，**成功后才认领**；catch 里 `if (ownsCache && cacheId) close` | 原实现 create 失败也会去 close 一个从未存在的缓存（**这是工单没发现的第二条泄漏路径**） | I-2 / I-2b / I-2c |
+| I-3 | `src/main/audio/orchestrator.ts:27-28`, `:34-54`, `:120-143` | `readFileSync` 一次性读整首进内存 | `MAX_LOCAL_TRACK_BYTES = 256 * 1024 * 1024`、`LOCAL_READ_CHUNK_BYTES = 4 * 1024 * 1024`，`streamLocalFileIntoCache`：`openSync` → 4 MiB `readSync` → `nativeStreamCacheWriteChunk` → 校验 `written < read` → `finally closeSync` | 播放一首 200 MB 无损会瞬时占用 200 MB 内存；非文件与超限在读之前就拒绝 | I-3 / I-3b |
+| I-4 | `src/main/ipc/handlers/library.ts:39-48`, `:300`, `:315` | `activeTaskId()` 返回「任意在跑任务」 | `findActiveTask(kind, playlistId)` 按类型查对应 Map 且比对 `task.playlistId` | 扫描与补全共用一张表的结果是：补全任务会复用扫描的 taskId，进度条串台 | I-4a / I-4b |
+| I-5 | `src/main/ipc/handlers/library.ts:35`, `:51-58`, `:182` | `cleanupOperations` Map 无限增长 | `MAX_CLEANUP_OPERATIONS = 20` + `rememberCleanupOperation()` 超限淘汰最旧 | 每次清理写一条快照，长时间运行会持续吃内存 | I-5 |
+| I-6 | `src/main/modules/media/index.ts:126-135` | `setLoginItemSettings({ openAtLogin: false })` | `applyAutoLaunch()` 空实现 + 注释 | 没有 UI 开关却单方面写系统登录项，等于抹掉用户自己配的开机自启 | I-6 |
+| I-7 | `src/main/store/daily-recommendation.ts:48-52` | 关闭开关时写空结果进 cache 并落盘 | `return { generatedAt: Date.now(), entries: [] }`，不写 cache 不落盘 | 否则重开后 `isFresh` 命中这份空缓存，24h 内拿不到真推荐 | I-7 |
+| I-8 | `src/main/ipc/handlers/irs.ts:30`, `:33-38`, `:65` | 直接 `readFile` | `MAX_IRS_FILE_BYTES = 20 * 1024 * 1024` + `assertIrsFileSize()`（文案 `脉冲响应文件过大（${actual} MB，上限 20 MB）`），先 `stat` 后读 | 上限依据：1–6 秒 48 kHz 立体声约 0.2–2.3 MB，base64 后 ×1.33 进运行期设置文件 `settings.json`；选错文件会把设置撑爆 | I-8a / I-8b |
+| I-9 | `src/main/providers/kw/index.ts:45`, `:63-68` | `inflateSync(...)` 无上限 | `MAX_MOBI_DECOMPRESSED_BYTES = 8 * 1024 * 1024`；声明原长超限直接 `return null`；`inflateSync(..., { maxOutputLength: decompSize })`；解出长度必须等于声明值 | 响应头声明的原长同时作为解压上限（明文 http，防高压缩比）；长度不符说明载荷被篡改或截断 | I-9a / I-9b / I-9c |
+| I-10 | `src/main/ipc/handlers/window.ts:27` | 直接 `setBounds({ width, height })` | `if (!Number.isFinite(width) \|\| !Number.isFinite(height) \|\| width <= 0 \|\| height <= 0) return` | 渲染层传 `NaN`/`0` 会让窗口变成不可见且点不到 | I-10 |
+| I-11 | `src/main/store/playlog.ts:37-44`, `:54-58`, `:67-78`, `:80-86` | 三条写操作各自执行 | `db.transaction(() => { insertSong; insertPlayEvent; prunePlayEvents })` | 中途失败会留下「歌曲表有、事件表没有」的半截数据 | I-11 / I-11b |
+| I-12 | `src/main/store/settings.ts:26-35`, `:40-49`, `:220` | `getSettings()` 返回内部 `cache` 引用 | `function cloneValue<T>(value: T): T`（数组/对象递归拷贝），`deepMerge` 骨架与 `patch` 全走它，所有返回默认值路径也走它 | 调用方改一下返回值就污染了进程内单例和 `DEFAULT_SETTINGS` 常量 | I-12 / I-12b |
+
+### 4.10 批次 L（渲染层搜索错误态，10 项）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| L-1 | `src/renderer/src/stores/search.ts:158`（`async function search(reset = true)`）, `catch` 在 `finally` 之前 | 只有 `try { … } finally { … }`，**没有 catch** | 增加 `catch (error) { if (generation === requestGeneration) searchError.value = errorMessage(error) }` | J-2 让主进程三处 `requireProvider` 抛错后，单音源检索的 rejection 直接逃逸成 `unhandledrejection`：界面把「音源不可用」显示成「未找到相关歌曲」 | L-1 ×2、L-2 |
+| L-2 | `src/renderer/src/stores/search.ts:64` | 无错误状态 | `const searchError = ref('')` | 聚合模式按音源记在 `aggregateErrors`，单音源原本无处可记 | L-1/L-3 |
+| L-3 | `src/renderer/src/stores/search.ts` `clearResults()` 首行 + 分页分支 + `return {}` | —— | 两处复位 + 导出 | 不复位会让上一次的错误横幅挂在下一轮结果上；不导出视图读不到 | L-3 ×2 |
+| L-4 | `src/renderer/src/views/SearchView.vue:129-133`, `:211`, `:243`, `:271`, `:308` | 四个空态都是 `v-else-if="keyword"` | 全部改成 `v-else-if="keyword && !searchError"`；新增独立错误横幅（`<div v-if="!aggregateMode && searchError && !loading" class="search-error">`）+ 重试按钮 | 有错误时不能同时说「未找到」；横幅是**独立 v-if**，故意不接进骨架屏那条 v-if/v-else-if 链 | L-4 ×2 |
+| L-5 | `src/renderer/src/views/SearchView.vue` 样式 | 无 | `.search-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 2px; }`，正文复用已有 `.source-message.error`（`color: var(--color-warning, #b24c3e)`） | 复用既有告警色，不引入新变量 | 仅靠 vue-tsc + 人工比对 |
+| L-6 | 测试脚本内 | —— | 两条「抽出源码表达式真跑」 | 只查字符串存在证明不了逻辑对 | L-6 ×2 |
+---
+
+## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
+
+所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
+
+| # | 批次 | 注入的退化 | 变红证据（原始报错节选） | 还原校验 |
+| --- | --- | --- | --- | --- |
+| NC-1 | I | `src/main/providers/kw/index.ts:63` 删掉解压上限守卫 | `FAIL I-9b 64 MiB 高压缩比载荷被解压上限拦住` | sha256 一致 |
+| NC-2 | I | `src/main/store/playlog.ts:39` 把 `db.transaction(() => {` 改成 `(() => {` | `FAIL I-11 四条写操作包在同一个事务里 — The expression evaluated to a falsy value:` + `失败 1 项（24 项）` | sha256 `36098acecdba70f55e61c91bcf12124a627564feae75890e5c7c914050d5ef59` 完全一致 |
+| NC-3 | I | `src/main/store/settings.ts:179` 删 `backupCorruptSettings(path)` | I-1b + I-1c 双红 | sha256 一致 |
+| NC-4 | I | `src/main/audio/orchestrator.ts:145-147` 删 catch 里的 `close` | `FAIL I-2 写入失败已创建缓存被 close` | sha256 一致 |
+| NC-5 | I | `src/main/ipc/handlers/library.ts:45` 改成 `if (playlistId > 0) return taskId` | `FAIL I-4b` | sha256 一致 |
+| NC-6 | L | `src/renderer/src/stores/search.ts` 删掉 `catch` 分支 | `AssertionError [ERR_ASSERTION]: search() 必须存在 catch 分支`（`NC1_RC=1`） | sha256 一致 |
+| NC-7 | L | `src/renderer/src/views/SearchView.vue` 去掉歌手空态的 `&& !searchError` | `AssertionError [ERR_ASSERTION]: 四处空态都必须排除错误态，实际守卫 3` + `3 !== 4`（`NC2_RC=1`） | sha256 一致 |
+| NC-8 | L | `src/renderer/src/stores/search.ts` 去掉 `if (generation === requestGeneration)` | `AssertionError [ERR_ASSERTION]: 迟到请求必须先比对 generation，与 finally 里的守卫保持一致`（`NC3_RC=1`） | sha256 一致 |
+| NC-9 | F | `src/renderer/src/stores/player.ts` 随机抽签 `* (n - 1)` 改回 `* n` | 红「旧实现 Math.random() * n 必须消失」 | 还原 EXIT=0 |
+| NC-10 | F | `src/renderer/src/components/PlayerBar.vue:62` 后插 `player.seek(dragTime.value)` | 红「每次 input 都 seek 会同步写 localStorage 并触发主进程 seek」 | 还原 EXIT=0 |
+| NC-11 | F | `src/renderer/src/audio/audioGraph.ts:255` `commitProfile()` 换回 `rebuildFilterChain()` | 红「setBandGain 必须经 commitProfile 决定是否重建」 | 还原 EXIT=0 |
+| NC-12 | F | `src/renderer/src/stores/library.ts:96` 后插 `usePlayerStore().removeFromQueue(plain(item))` | 红「delete-from-playlist 必须与播放队列解耦」 | 还原 EXIT=0 |
+| NC-13…NC-19 | D | 逐条剥掉 `idleTimeout: 30000` / `signal,` / zip 上限 / `hasNext` / 封面回填 | 对应断言均由 true 转 false | 7 例全部先红后绿（用仓库外镜像做，避免并发 `build` 读到坏文件） |
+| NC-20…NC-30 | C + A | 11 条（压缩上限、`dedup`、`with_extension`、`ResetRequired`、`TempFileGuard` 等） | 逐条变红并保留报错原文 | 11 条 sha1 逐字节一致 |
+| NC-31…NC-34 | E | 把导航边界 4 处改回放行 | 红「断开后不得继续密钥协商」等 | sha256 一致 |
+| NC-35 / NC-36 | 接线 | `src/main/modules/download/manager.ts` 抽出路径守卫 / 目录越界守卫 | NC-A / NC-B 如期变红；**链路负向对照**确认 `npm run test` 会因 `test:safety` 失败而 `EXIT=1` | sha256 仍为 `fe53adab…` |
+
+**必须如实记录的三条「第一次没红」**（没有掩盖）：
+
+1. 窗口边界 **NC3** 第一次变异被同函数里的 `hostname` 检查意外挡住（未变红），已重做为整段删除后才红。
+2. 网络批 **D-4** 第一次负向对照是**假绿**：`String.replace` 命中了 `src/main/providers/wy/index.ts:219` 另一处 `hasNext: false`，收窄到 `:265` 后才变红。
+3. 音频批 **K-4** 做负向对照时，Node 契约脚本仍 59 项全绿 —— 因为契约层查结构、`cargo test` 查行为，是**两层防线的分工，不是漏检**；行为层由 `cargo test` 变红证明。
+
+---
+
+## 6. 我没做的项与理由
+
+| 项 | 状态 | 理由 |
+| --- | --- | --- |
+| `src/main/providers/kw/index.ts` 里 11 处 `.catch(() => '')`（实测行号 `:102`、`:116`、`:133`、`:147`、`:160`、`:184`、`:245`、`:287`、`:305`、`:354`、`:368`） | **未改** | 这是各 provider 自己的降级策略（风控、超时都走这条路），改成抛错会改变整个 `kw` 音源的 UI 契约（列表页会突然大面积报错）。**打算怎么做**：应当给 `BaseProvider` 加统一的「部分失败」返回结构（`{ items, degraded: true, reason }`），让 UI 能把「部分结果 + 降级原因」一起显示，而不是二选一。这需要渲染层配合改造，不适合在本轮无人值守时动。 |
+| `filePath` 目录白名单 | **未做** | 需要产品先定义「媒体根目录」的范围（是否允许用户把下载目录设到 `D:\\` 根、是否允许网络路径）。没有这个定义就硬编码白名单，会直接让现有用户「下载到自定义目录」失效。**方向**：在 settings 里加 `mediaRoots: string[]`，`resolveDownloadDir` 与本地扫描都以它为边界。 |
+| `cargo clippy` 的既有 `error: approximate value of SQRT_2`（`crates/aurora-audio/src/dsp.rs:207`）与 10 条风格 warning（实测 `cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --lib`：10 warnings + 1 error，均为 `crates/aurora-audio/src/` 下的 `crates/aurora-audio/src/qmc2.rs:122`、`crates/aurora-audio/src/cache.rs:213`、`crates/aurora-audio/src/cache.rs:215`、`crates/aurora-audio/src/dsp.rs:159`、`crates/aurora-audio/src/lib.rs:476`、`crates/aurora-audio/src/lib.rs:667`、`crates/aurora-audio/src/lib.rs:770`、`crates/aurora-audio/src/lib.rs:786`、`crates/aurora-audio/src/lib.rs:819`、`crates/aurora-audio/src/lib.rs:1147`） | **未改** | 已用 `git diff --stat -- crates/aurora-audio/src/dsp.rs`（空）与 `git show c856e56:crates/aurora-audio/src/dsp.rs` 第 207 行证明**为既有问题**；本轮另按「诊断行文本是否在基线里已存在」逐条核了全部 11 处（11/11 均能在 `c856e56` 中找到同一行代码），非本轮引入；且 `crates/aurora-audio/src/dsp.rs` 不在任何批次范围内，替换常量值会动音频参数（Q = 1.414 是有意取的 1 倍频程带宽近似），需要听感验证。另需说明定位理由的细节：`crates/aurora-audio/src/dsp.rs:206` 的注释是 `// Q = 1.414 for 1-octave bandwidth`，第 207 行 `let q = 1.41421356;` 值本身是有意取的（不是随手写的魔数），换成 `std::f32::consts::SQRT_2` 数值上等价但会触碰音频参数路径，故本轮不动；CI 也不跑 clippy（`.github/workflows/verify.yml` 只调 `cargo --version` 与原生构建，不含 `cargo clippy`），所以它不会让 CI 变红。 |
+| 推送到远端 | **未做** | 仓库未配置 remote（`git remote -v` 空），无法推送。提交粒度**已拆成 12 个批次提交**（11 个代码/测试批 + 1 个文档批）；拆分动作本身保持了 tree 哈希不变（拆分点 `a4ebe85` 的 tree 为 `67a6530c…`），其后追加的 CRLF 修复与文档订正使 tip tree 偏离该值（差异 6 个文件，见 §1 第 4 条）。 |
+| 端到端跑一次打包与安装 | **未做** | `npm run verify` 只覆盖 preflight + lint + typecheck + 单测；`npm run verify:full` 会先做原生构建与 renderer 构建。本轮改动没有触及构建脚本的产物布局，但**没有实际产出安装包**，也就不宣称安装包可用。 |
+| `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
+
+---
+
+## 7. 我核出的、与你给的判断不一致的地方（工单要求「直接说」）
+
+1. **I 批工单说 `scripts/native-core-safety-tests.mjs` 应保持 53 项** —— 实测在我接手时**已经是 59 项**（仓库里已有别的会话追加了 K-4 用例）。我没有为了对齐数字去删断言；报告按 59 记录。
+2. **I 批工单只说了 I-2 的一条泄漏路径（catch 里没 close）** —— 实测有**两条**：`ownsCache = true` 被放在 `nativeStreamCacheCreate` **之前**，于是 create 失败时 catch 仍会去 close 一个从未创建的缓存。修法是把认领移到 create 成功之后（`src/main/audio/orchestrator.ts:140`）。这条比工单描述的那条更早触发。
+3. **`.github/workflows/verify.yml` 原本的注释「scripts/ 下不 require better-sqlite3（已核实）」是错的** —— `scripts/main-process-audit-fixes-tests.mjs` 确实 `require('better-sqlite3')`。这不影响 CI 能跑：`node_modules/better-sqlite3/lib/binding.js` 先找 npm 包自带的 `prebuilds/win32-x64.node`（本机 13.0.1 就没有 `build/Release`），找不到才回落 node-gyp 的 `build/` 目录；`postinstall` 的 ABI 重建只对 electron 运行时必要。注释已改正。
+4. **`src/main/providers/qq/sign.ts:10-15` 的索引 40 看似越界，但它是对的** —— 数组索引 40 得 `undefined`，`join` 成空串，`part1` 实际只有 7 个字符，这与上游 `lx-music-desktop` 的实现完全一致。**不要把它「修」成 39**，改了签名就对不上。
+5. **`src/main/crypto/qqDes.ts` 的 S-box 与标准 DES 不同，但改回标准值会让歌词解密失败** —— 差异只有 2 项（`S2[23]=15`、`S4[53]=10`），改成标准值后 `des-ede3` 的结果与上游不一致。这里保留现状并在注释里写明「审计已核对」。
+6. **`daily-recommendation` 关闭开关时不能「写空缓存」** —— 直觉上关掉就该清空，但 `isFresh` 会命中这份空快照，重开开关后 24 小时内永远拿不到真推荐。正确做法是**只在内存返回临时空结果**（`src/main/store/daily-recommendation.ts:48-52`）。
+7. **`applyAutoLaunch()` 在设置项落地前不应写系统登录项** —— 没有 UI 开关的 `setLoginItemSettings({ openAtLogin: false })` 等于单方面抹掉用户自己配的开机自启。已改为空实现 + 注释。
+
+---
+
+## 8. 需要你知道的边界与风险
+
+- **`npm run verify` 绿色 ≠ 应用可安装可用**：它不产出安装包，也不做真机播放验证。
+- **`scripts/preflight.mjs` 是刻意不自动构建的**：它检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失就明确报错并提示用 `npm run verify:full`，而不是让后续脚本报一堆看不懂的错。
+- **`scripts/` 下有两个已有脚本依赖构建产物**（`scripts/m51-transparency-settings-tests.mjs` 需要原生模块、`scripts/m53-tauri-migration-tests.mjs` 需要 `out/renderer/index.html`），所以它们在干净检出上会失败 —— 这是既有的，preflight 就是为这件事加的。
+- **本轮所有断言都是结构性/契约性检查**（源码正则、AST 定位、抽表达式真跑），不是端到端行为测试。真正的行为验证靠 `cargo test`（audio 48 + core 70 全绿）。
+- **行尾（CRLF/LF）是可移植性风险，本轮已修**：Windows 默认 `core.autocrlf=true`，全新克隆会得到 CRLF 工作树；而回归脚本用字面 `\n` 的跨行正则直接匹配源码，CRLF 下会误报失败（`scripts/native-core-safety-tests.mjs` 第 6 节、`scripts/renderer-lifecycle-tests.mjs:399`）。修法两层：新增 `.gitattributes` 统一 `* text=auto eol=lf`（`.cmd`/`.bat`/`.ps1` 保持 CRLF），并让两个最脆的脚本在读取时归一化 `\r\n` → `\n`。已在**全 CRLF 工作树**上复跑 `npm run verify` = RC=0 验证过。
+- 19 个新增代码/脚本/配置文件已随本轮提交入库：16 个在「回归基础设施」批（13 套脚本 + `scripts/preflight.mjs` + `.github/workflows/verify.yml` + `.gitattributes`），另 3 个新增源码随各自批次（`src/main/net/abortable.ts` 在 D 批、`src/main/windows/navigation-guard.ts` 在 E 批、`src/main/modules/download/paths.ts` 在 G 批）；本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 的记档同在第 12 个（文档）提交里。全批共 12 个本地提交，基线 `c856e56`。
+
+---
+
+## 9. 复现命令清单
+
+```bash
+cd C:/Users/Administrator/Documents/Codex/2026-09-06/xie/kunyin/kunyin-neo
+
+# 全链（推荐）
+npm run verify
+
+# 单测链（17 段，末段 test:safety 内部再串 13 套）
+npm run test
+
+# 单跑本轮新增的两套
+node --experimental-strip-types scripts/main-process-audit-fixes-tests.mjs
+node --experimental-strip-types scripts/search-error-state-tests.mjs
+
+# Rust 侧
+cargo test --manifest-path crates/aurora-audio/Cargo.toml
+cargo test --manifest-path crates/aurora-core/Cargo.toml --lib
+cargo test --manifest-path crates/aurora-native/Cargo.toml
+
+# 空白与残留检查
+git diff --check
+git status --porcelain
+```
+
+---
+
+## 10. 改动文件清单（代码改动 89 项：70 改 + 19 新增；另含 2 处文档记档与本报告）
+
+**新增代码与配置（19）**：`.gitattributes`；`.github/workflows/verify.yml`；`scripts/` 下 13 个 `*-tests.mjs`（audio-engine-safety、download-manager-invariants、ipc-store-safety、main-process-audit-fixes、native-core-safety、net-and-lyric-cache、provider-robustness、renderer-lifecycle、renderer-player-state、search-error-state、sync-client-race、tag-crypto-safety、window-boundary）+ `scripts/preflight.mjs`；`src/main/modules/download/paths.ts`；`src/main/net/abortable.ts`；`src/main/windows/navigation-guard.ts`。
+
+**修改（70）**：
+- Rust 11 个：`crates/aurora-audio/{cache,lib,sink,stream_decoder}.rs`、`crates/aurora-core/{download,error,lyrics,metadata,provider,settings_io}.rs`、`crates/aurora-native/src/lib.rs`
+- 主进程 44 个：`src/main/audio/{orchestrator,protocol}.ts`、`src/main/auth/credentials.ts`、`src/main/cache/lyricCache.ts`、`src/main/crypto/{lyric,mflac,qqDes}.ts`、`src/main/index.ts`、`src/main/ipc/handlers/{account,irs,library,redirect,search,shell,window}.ts`、`src/main/modules/{desktop-lyrics,mini-player}/window.ts`、`src/main/modules/download/manager.ts`、`src/main/modules/local-music/{enrich,index}.ts`、`src/main/modules/media/index.ts`、`src/main/modules/sync/client.ts`、`src/main/native/bridge.ts`、`src/main/net/request.ts`、`src/main/plugins/{repos,zip}.ts`、`src/main/providers/{kg,kw,qq,wy}/index.ts`（qq 另含 `src/main/providers/qq/sign.ts`）、`src/main/store/{daily-recommendation,db,library,playlog,recommendation,settings}.ts`、`src/main/tag/{flac,flacBlock,image,index,mp3,ogg}.ts`、`src/main/windows/main.ts`
+- 公共层 2 个：`src/common/domain/recommendation.ts`、`src/common/types/recommendation.ts`
+- 渲染层 9 个：`src/renderer/src/audio/audioGraph.ts`、`src/renderer/src/components/{ContextMenu,PlayerBar}.vue`、`src/renderer/src/composables/useMediaSession.ts`、`src/renderer/src/stores/{library,player,search}.ts`、`src/renderer/src/views/SearchView.vue`、`src/renderer/src/window-bridges/useDesktopLyricBridge.ts`
+- 工程 4 个：`.gitignore`、`CHANGELOG.md`、`package.json`、`scripts/native-build.mjs`
+- 新增工程配置 1 个：`.gitattributes`（行尾统一，见 §8）
+- 文档记档 2 个：`MEMORY.md`（追加 M60 条目与 v5.61 版本行）、`DEVELOPMENT_HANDOFF.md`（插入「2026-10-25 全仓巡检与缺陷修复批（事实记录）」小节）
+- 新增文档 1 个：`kunyin-neo-remediation-report-2026-10-25.md`（即本报告，随本轮提交入库）
+
+本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后，纯代码与工程部分为 **89 个文件（70 改 + 19 新增）、9558+/704-**，连同两处记档与本报告合计 **92 个文件**。
+
+体量最大的几处：`crates/aurora-native/src/lib.rs` 499+/84-、`crates/aurora-core/src/lyrics.rs` 428+/82-、`crates/aurora-core/src/download.rs` 357+/13-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 286+/17-、`crates/aurora-audio/src/cache.rs` 256+/13-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
+
+---
+
+## 11. 结语
+
+本次工作**没有新增任何第三方依赖**（`package.json` 的 `dependencies` / `devDependencies` 未加键，只改了 `test:safety` 的段数与新增的 `preflight` 相关脚本入口），没有改 `PROJECT_STATUS.md`，没有提交密钥或素材。
+
+所有结论都可以用 §9 的命令复现。如果你只想过一遍最关键的 3 条，建议看：`scripts/ipc-store-safety-tests.mjs`（J-2 搜索不再伪装空结果）、`scripts/audio-engine-safety-tests.mjs`（H-1 空洞语义）、`scripts/search-error-state-tests.mjs`（L 批渲染层闭环）—— 这三处是「用户真能感知到、且原实现会静默出错」的典型。
