@@ -40,6 +40,12 @@ export class SyncClient {
   private heartbeat: ReturnType<typeof setInterval> | null = null
 
   private shouldStayConnected = false
+  /**
+   * 连接世代号：connect()/disconnect() 各自 +1。
+   * 单靠 shouldStayConnected 挡不住「断开后又立刻重连」——旧的那次连接会把标志重新看成 true 并复活，
+   * 世代号让每一次「用户意图」都有唯一身份，在途的旧尝试据此认出自己已被取代。
+   */
+  private connectEpoch = 0
   private lastArgs: { serverUrl: string; cdk: string; deviceName: string } | null = null
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null
   private reconnectAttempts = 0
@@ -74,6 +80,8 @@ export class SyncClient {
       this._status === 'connecting' || this._status === 'syncing' || this._status === 'connected'
     if (busy && this.argsEqual(this.lastArgs, newArgs) && this.shouldStayConnected) return
 
+    // 新一轮意图：先让所有在途的旧连接失效，即使参数完全相同。
+    this.connectEpoch++
     this.shouldStayConnected = true
     this.lastArgs = newArgs
     this.reconnectAttempts = 0
@@ -83,6 +91,9 @@ export class SyncClient {
   }
 
   disconnect(): void {
+    // 让还在 probeHello/ensureSession 里的那次连接在下一个检查点安静退出，
+    // 否则它会照旧落盘并建出一条用户已经不需要的 socket。
+    this.connectEpoch++
     this.shouldStayConnected = false
     this.clearReconnect()
     this.setStatus('idle', null)
@@ -148,17 +159,28 @@ export class SyncClient {
   }
 
   private async connectInternal(baseUrl: string, cdk: string, deviceName: string): Promise<void> {
+    // 记下「我是哪一次连接」。之后每个检查点都拿它比对：只要用户在等待期间断开或发起了新连接，
+    // 这一次就必须原地退出，不能落盘会话、不能建 socket、更不能把状态改成 syncing。
+    const epoch = this.connectEpoch
     this.setStatus('connecting', null)
     try {
       const base = this.normalizeBase(baseUrl)
       await this.probeHello(base)
-      const session = await this.ensureSession(base, cdk, deviceName)
+      if (this.isStale(epoch)) return
+      const session = await this.ensureSession(base, cdk, deviceName, () => this.isStale(epoch))
+      if (this.isStale(epoch)) return
       this.state.save(session)
-      this.openWebSocket(base, session)
+      this.openWebSocket(base, session, epoch)
     } catch (t) {
+      // 用户主动放弃不是失败：安静退出，不报错也不安排重连（重连只会把已经断开的连接又拉起来）。
+      if (this.isStale(epoch)) return
       this.setStatus('failed', (t as Error).message ?? '连接失败')
       this.scheduleReconnect()
     }
+  }
+
+  private isStale(epochAtStart: number): boolean {
+    return shouldAbandonConnect(epochAtStart, this.connectEpoch, this.shouldStayConnected)
   }
 
   private normalizeBase(url: string): string {
@@ -180,12 +202,19 @@ export class SyncClient {
     }
   }
 
-  private async ensureSession(base: string, cdk: string, deviceName: string): Promise<SyncSession> {
+  private async ensureSession(
+    base: string,
+    cdk: string,
+    deviceName: string,
+    isStale: () => boolean
+  ): Promise<SyncSession> {
     const saved = this.state.load()
     if (saved) {
       const msg = `${SyncProtocol.AUTH_MSG}\n\n${deviceName}`
       const enc = aesEncrypt(msg, saved.aesKey)
       const resp = await this.callAuth(base, enc, saved.clientId)
+      // 拿到响应可能已经过了几秒；此时用户若已断开，连密钥协商的后续都不该发生。
+      if (isStale()) throw new ConnectAbandoned()
       if (resp != null) {
         const hello = safe(() => aesDecrypt(resp, saved.aesKey))
         if (hello === SyncProtocol.HELLO_MSG) return saved
@@ -203,6 +232,8 @@ export class SyncClient {
     const aesKey = deriveAESKey(cdk)
     const enc = aesEncrypt(body, aesKey)
     const resp = await this.callAuth(base, enc, null)
+    // 停在这里尤其重要：CDK 激活是服务端的一次性动作，用户断开后不该再白白消耗它。
+    if (isStale()) throw new ConnectAbandoned()
     if (resp == null) throw new Error('CDK 激活失败')
     const decrypted = rsaDecrypt(resp, kp.privateKey).toString('utf-8')
     const info = JSON.parse(decrypted) as { clientId: string; key: string; serverName?: string }
@@ -221,7 +252,11 @@ export class SyncClient {
     return r.text()
   }
 
-  private openWebSocket(base: string, session: SyncSession): void {
+  private openWebSocket(base: string, session: SyncSession, epoch: number): void {
+    // 与 attachListeners 里 ws !== this.ws 的比对同源：谁拥有 this.ws 谁才算数。
+    // 世代已经变了就说明这条 socket 出生即孤儿，建出来也只会是一条没人认领的长连接。
+    if (this.isStale(epoch)) return
+
     const wsBase = base.replace(/^http/i, 'ws')
     const token = aesEncrypt(SyncProtocol.MSG_CONNECT, session.aesKey)
     const url = `${wsBase}/socket?i=${encodeURIComponent(session.clientId)}&t=${encodeURIComponent(token)}`
@@ -229,6 +264,12 @@ export class SyncClient {
     this.setStatus('syncing', null)
     const ws = new WebSocket(url)
     ws.binaryType = 'nodebuffer'
+    // 从构造到认领之间虽然没有 await，但 socket 已经在跑了；此时若世代已变，
+    // 它出生就是孤儿，认领进来只会多一条关不掉的长连接——就地销毁再退出。
+    if (this.isStale(epoch)) {
+      ws.terminate()
+      return
+    }
     this.ws = ws
     this.attachListeners(ws)
   }
@@ -310,6 +351,22 @@ export class SyncClient {
       this.scheduleReconnect()
     })
   }
+}
+
+/** 连接在等待期间被用户放弃时抛出，只用于跳出协商流程，不对外呈现为失败。 */
+class ConnectAbandoned extends Error {}
+
+/**
+ * 一次在途连接是否应该放弃。
+ * 两个条件缺一不可：世代号没变（没有被更新的 connect/disconnect 取代），且用户仍然想要连接。
+ * 只比布尔标志的话，「断开→立刻重连」时旧尝试会看到标志重新为 true 而复活成第二条连接。
+ */
+export function shouldAbandonConnect(
+  epochAtStart: number,
+  currentEpoch: number,
+  shouldStayConnected: boolean
+): boolean {
+  return epochAtStart !== currentEpoch || !shouldStayConnected
 }
 
 function safe<T>(fn: () => T): T | null {
