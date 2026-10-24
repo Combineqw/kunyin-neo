@@ -12,7 +12,7 @@
 //! 影子期只读约束 v2：本模块**有写路径**，但写只允许落沙箱临时文件。
 //! 真实 settings.json 只读，由框架的防篡改校验兜底。
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
@@ -20,7 +20,7 @@ use crate::error::{AuroraError, Result};
 
 /// 读取 JSON 文件为 Value。只读操作。
 pub fn read_json(path: &Path) -> Result<Value> {
-    let bytes = std::fs::read(path).map_err(|e| AuroraError::tag(path, e))?;
+    let bytes = std::fs::read(path).map_err(|e| AuroraError::settings(path, e))?;
     // 剥 BOM：settings.json 由 Node 写出时不带，但外部编辑器可能加上
     let text = String::from_utf8_lossy(&bytes);
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text);
@@ -103,6 +103,50 @@ pub fn set_by_path(root: &mut Value, path: &str, new_value: Value) -> Result<()>
     Ok(())
 }
 
+/// 临时文件路径：在完整文件名后**追加** `.tmp`，而不是替换扩展名。
+///
+/// `with_extension("tmp")` 会换掉扩展名，于是 `settings.json` 与
+/// `settings.bak` 共用同一个 `settings.tmp`：两个写入者并发时互相截断，
+/// 后写者 rename 走前者刚写好的内容，读者可能拿到半截 JSON。
+fn temp_path_for(path: &Path) -> PathBuf {
+    let Some(file_name) = path.file_name() else {
+        return PathBuf::from(".tmp");
+    };
+    let mut name = file_name.to_os_string();
+    name.push(".tmp");
+    match path.parent() {
+        Some(dir) => dir.join(name),
+        None => PathBuf::from(name),
+    }
+}
+
+/// 临时文件守卫：`write_json_atomic` 中途任何一步失败都会 `?` 提前返回，
+/// 这个守卫在 drop 时把临时文件删掉，不留下 `settings.json.tmp` 这种半截文件
+/// （半截 JSON 留在盘上，下次有人按名字扫到它就会当成有效数据读）。
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    /// rename 成功后调用：临时文件已经不在了，解除武装，避免误删同名的他人文件。
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// 原子写：临时文件 + rename，对齐 settings.ts 的 `persist`。
 ///
 /// **影子期约束**：调用方只允许传沙箱临时目录下的路径。
@@ -110,12 +154,39 @@ pub fn set_by_path(root: &mut Value, path: &str, new_value: Value) -> Result<()>
 /// 默认路径 —— 目标路径必须显式传入，杜绝「忘了改路径就写到真实文件」。
 pub fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
     let text = to_pretty_json(value)?;
-    let tmp = path.with_extension("tmp");
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| AuroraError::tag(dir, e))?;
+        std::fs::create_dir_all(dir).map_err(|e| AuroraError::settings(dir, e))?;
     }
-    std::fs::write(&tmp, text.as_bytes()).map_err(|e| AuroraError::tag(&tmp, e))?;
-    std::fs::rename(&tmp, path).map_err(|e| AuroraError::tag(path, e))?;
+
+    let tmp = temp_path_for(path);
+    // 从这里开始，任何 `?` 提前返回都会让守卫删掉临时文件
+    let guard = TempFileGuard::new(tmp.clone());
+    {
+        use std::io::Write;
+        // 先写临时文件并 fsync 再 rename：只 write 不 sync 时，掉电后 rename 可能
+        // 先于数据落盘，留下「文件名对、内容空」的设置文件 —— 下次启动会把它当成
+        // 合法设置读进来，比丢一次写入更难查。
+        let mut file = std::fs::File::create(&tmp).map_err(|e| AuroraError::settings(&tmp, e))?;
+        file.write_all(text.as_bytes())
+            .map_err(|e| AuroraError::settings(&tmp, e))?;
+        file.sync_all().map_err(|e| AuroraError::settings(&tmp, e))?;
+    }
+
+    std::fs::rename(&tmp, path).map_err(|e| AuroraError::settings(path, e))?;
+    guard.disarm();
+
+    // 目录项本身也要落盘，否则 rename 可能只停留在缓存里。这里尽力而为：
+    // Windows 上以普通句柄打开目录会失败，那不该让一次成功的写入变成报错。
+    if let Some(dir) = path.parent() {
+        let dir = if dir.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            dir
+        };
+        if let Ok(handle) = std::fs::File::open(dir) {
+            let _ = handle.sync_all();
+        }
+    }
     Ok(())
 }
 
@@ -159,4 +230,75 @@ pub fn read_settings_json(path: &Path) -> Result<String> {
 pub fn write_settings_json(path: &Path, json: &str) -> Result<()> {
     let value: Value = serde_json::from_str(json)?;
     write_json_atomic(path, &value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn sandbox(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "aurora-settings-io-{}-{name}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("sandbox");
+        dir
+    }
+
+    #[test]
+    fn temp_path_appends_tmp_and_keeps_original_extension() {
+        // 追加式命名：settings.json 与 settings.bak 不能落到同一个临时文件
+        assert_eq!(
+            temp_path_for(Path::new("dir/settings.json")),
+            PathBuf::from("dir/settings.json.tmp")
+        );
+        assert_ne!(
+            temp_path_for(Path::new("dir/settings.json")),
+            temp_path_for(Path::new("dir/settings.bak"))
+        );
+    }
+
+    #[test]
+    fn write_json_atomic_replaces_target_and_leaves_no_temp_file() {
+        let dir = sandbox("atomic");
+        let target = dir.join("settings.json");
+        std::fs::write(&target, b"{\"old\":true}").expect("seed");
+        write_json_atomic(&target, &json!({ "volume": 0.5 })).expect("write");
+
+        let back = read_json(&target).expect("read back");
+        assert_eq!(back["volume"], json!(0.5));
+        assert!(!temp_path_for(&target).exists(), "临时文件必须被 rename 掉");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn failed_write_never_leaves_temp_file() {
+        let dir = sandbox("tmp-cleanup");
+        // 目标路径是个目录 → rename 必然失败，此时临时文件已经写出来了，必须被清掉
+        let target = dir.join("settings.json");
+        std::fs::create_dir_all(&target).expect("target as dir");
+
+        let error = write_json_atomic(&target, &json!({ "volume": 0.5 }))
+            .expect_err("rename onto a directory must fail");
+        assert!(
+            error.to_string().starts_with("设置文件读写失败："),
+            "got: {error}"
+        );
+        assert!(
+            !temp_path_for(&target).exists(),
+            "写入失败后不许残留临时文件"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_io_errors_are_not_reported_as_tag_parsing() {
+        let missing = Path::new("no-such-dir/definitely-missing-settings.json");
+        let err = read_json(missing).expect_err("read must fail");
+        assert!(
+            err.to_string().starts_with("设置文件读写失败："),
+            "got: {err}"
+        );
+    }
 }

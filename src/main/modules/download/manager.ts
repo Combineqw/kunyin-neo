@@ -62,9 +62,20 @@ import { fillAudioTags, sniffImageMime } from '../../tag'
 import { requestBuffer, requestRaw } from '../../net/request'
 import { appDataPath } from '../../core/paths'
 import { buildLyrics, encodeLyric } from './lyric'
+import { reservePath, resolveDownloadDir, sanitize } from './paths'
+import type { ReservedPath } from './paths'
 
 const MP3_QUALITY_IDS = new Set(['128', '320', '128k', '320k', 'mp3'])
 const PROGRESS_INTERVAL_MS = 500
+/** 单次下载最多续传重试次数（服务端断流、原生写失败各占一次），避免无限重连 */
+const MAX_RESUME_ATTEMPTS = 2
+
+/**
+ * 原生写入的单文件上限。settings.download 目前没有「单文件大小上限」字段（不新增设置项），
+ * 体积本身由 settings.download.preferredQuality 选出的音质档决定；这里只是失控响应体的保护网，
+ * 取 4GiB（HiRes 整轨 FLAC 的数倍），旧代码写死的 2GiB 会在超大无损上直接把任务判失败。
+ */
+const NATIVE_MAX_FILE_BYTES = 4 * 1024 * 1024 * 1024
 
 // —— 运行时状态 ——
 const tasks = new Map<string, DownloadTask>()
@@ -97,10 +108,6 @@ function defaultDownloadDir(): string {
 
 function extFor(qualityId: string): string {
   return MP3_QUALITY_IDS.has(qualityId) ? '.mp3' : '.flac'
-}
-
-function sanitize(s: string): string {
-  return s.replace(/[\\/:*?"<>|]/g, '_')
 }
 
 function buildFileName(task: DownloadTask): string {
@@ -163,6 +170,10 @@ function flacQualityTag(filePath: string): string | null {
     closeSync(fd)
     if (n < 42) return null
     if (buf.toString('latin1', 0, 4) !== 'fLaC') return null
+    // 首块必须真的是 STREAMINFO（type=0、长度=34）。不校验的话，任何以 'fLaC' 开头、
+    // 但首块是 PADDING/SEEKTABLE 的文件都会被按 STREAMINFO 的偏移读出一组假采样率。
+    // 与 crates/aurora-core/src/download.rs 的 parse_flac_streaminfo_tag_bytes 同一套校验。
+    if ((buf[4] & 0x7f) !== 0 || buf.readUInt32BE(5) !== 34) return null
     // METADATA_BLOCK_STREAMINFO：跳过 4B magic + 4B block header，STREAMINFO 体从 8 开始。
     // sampleRate 20 bit 起于体偏移 10（即绝对 18），bitsPerSample 紧随。
     const b = buf
@@ -274,9 +285,9 @@ async function resolveAlternative(
     if (!provider) continue
     try {
       const res = await provider.search(keyword, 0, 10)
-      const match =
-        nativeDownloadSelectAlternativeCandidate(song.title, res.result) ??
-        res.result.find((i) => normalizeTitle(i.title) === target)
+      // 原生实现（Rust select_alternative_candidate）已按同一套归一化规则遍历全表，
+      // 无匹配就返回 null；再补一个 TS 侧 find 是永远走不到的死分支
+      const match = nativeDownloadSelectAlternativeCandidate(song.title, res.result)
       if (!match) continue
       const q = pickQuality(match, qualityId)
       if (!q) continue
@@ -394,16 +405,19 @@ function addBlockedTask(
   notify()
 }
 
-function runningCount(): number {
-  return [...tasks.values()].filter((t) => t.status === 'downloading').length
-}
 function scheduleNext(): void {
   const max = Math.max(1, getSettings().download.maxConcurrent)
+  // 并发基数只在循环外数一次：旧实现每轮迭代都 runningCount() 全表扫描，n 个任务就是 O(n²)
+  let running = 0
+  for (const task of tasks.values()) if (task.status === 'downloading') running++
   for (const task of tasks.values()) {
-    if (runningCount() >= max) break
+    if (running >= max) break
     if (task.status !== 'waiting') continue
     if (activeControllers.has(task.taskKey)) continue
     void executeDownload(task.taskKey)
+    // 以任务表的真实状态为准：executeDownload 同步段可能直接判 failed（如歌曲信息丢失），
+    // 那种情况不该占并发位，但同一轮里也绝不能再把这个任务调度第二次
+    if (tasks.get(task.taskKey)?.status === 'downloading') running++
   }
 }
 
@@ -438,11 +452,18 @@ async function executeDownload(taskKey: string): Promise<void> {
         notify()
       }
     } finally {
-      activeControllers.delete(taskKey)
+      // 只删自己这一轮的 controller：pauseTask 先 abort 再 delete，被暂停的那一轮
+      // 之后才走到这里，无条件 delete 会把新一轮 set 进去的 controller 一起删掉，
+      // 此后 pause/cancel 对那一轮完全失效。
+      if (activeControllers.get(taskKey) === controller) activeControllers.delete(taskKey)
       scheduleNext()
     }
     return
   }
+
+  // 预留名在整次下载期间有效，成功/失败/暂停都由 finally 放开
+  let reservation: ReservedPath | null = null
+  let tmpPath = ''
 
   try {
     const { qualityId: actualQuality, info } = await resolveWithFallback(song, task.qualityId)
@@ -461,26 +482,29 @@ async function executeDownload(taskKey: string): Promise<void> {
       info.encryptionInfo?.isEncrypt && info.encryptionInfo.ekey ? info.encryptionInfo.ekey : null
 
     const s = getSettings().download
-    let dir = defaultDownloadDir()
-    // 整专下载：存到「下载目录/专辑名/」（专辑名过滤非法路径字符）
-    if (task.subDir) dir = join(dir, sanitize(task.subDir))
-    else if (s.groupByListName && task.listName) dir = join(dir, sanitize(task.listName))
+    // 整专下载存到「下载目录/专辑名/」，否则按歌单分组。子目录先过滤再校验没跑出下载根目录：
+    // `..` 之类的段绝不能把文件写到下载目录之外。
+    const dir = resolveDownloadDir(
+      defaultDownloadDir(),
+      task.subDir,
+      s.groupByListName ? task.listName : ''
+    )
+    if (!dir) throw new Error('下载目录非法：子目录解析后超出下载根目录')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
     let baseName = buildFileName(task)
     const ext = extFor(actualQuality)
-    let fileName = `${baseName}${ext}`
-    let finalPath = join(dir, fileName)
 
     // 跳过已存在文件（对齐 lx download.skipExistFile：>100 字节视为有效文件，直接视为完成）
-    if (s.skipExistFile && existsSync(finalPath)) {
+    if (s.skipExistFile) {
+      const existing = join(dir, `${baseName}${ext}`)
       try {
-        if (statSync(finalPath).size > 100) {
+        if (existsSync(existing) && statSync(existing).size > 100) {
           patchTask(taskKey, {
             status: 'completed',
             progress: 1,
             speedBytesPerSec: 0,
-            filePath: finalPath
+            filePath: existing
           })
           saveTasks()
           notify()
@@ -491,18 +515,23 @@ async function executeDownload(taskKey: string): Promise<void> {
       }
     }
 
-    const tmpPath = `${finalPath}.tmp`
+    // 挑名与占用合成一步：只看磁盘的话，并发任务会挑到同一个名字（谁都还没落盘），
+    // 于是共用一个 .tmp 互相覆盖。
+    reservation = reservePath(dir, baseName, ext, { allowExisting: s.overwriteExisting })
+    let finalPath = reservation.path
+    baseName = reservation.baseName
+    // tmp 名必须在最终名定下来之后再算：旧实现先算 tmp 再改 finalPath，rename 的源和目标错位
+    tmpPath = `${finalPath}.tmp`
 
-    // 同名处理：非覆盖则追加序号
-    if (!s.overwriteExisting) {
-      let suffix = 1
-      while (existsSync(finalPath)) {
-        suffix++
-        fileName = `${baseName} (${suffix})${ext}`
-        finalPath = join(dir, fileName)
-      }
+    // 断点续传：上次中断留下的 tmp 接着写，进度不回零
+    const resumeFrom = existingFileSize(tmpPath)
+    if (resumeFrom > 0) {
+      patchTask(taskKey, {
+        downloadedBytes: resumeFrom,
+        progress: totalBytes > 0 ? Math.min(1, resumeFrom / totalBytes) : 0
+      })
+      notify()
     }
-    if (existsSync(tmpPath)) unlinkSync(tmpPath)
 
     // 流式下载到 .tmp（支持刷新一次播放链接重试）
     const nativeCommitted = await downloadToFile(
@@ -512,15 +541,14 @@ async function executeDownload(taskKey: string): Promise<void> {
       finalPath,
       totalBytes,
       controller.signal,
-      () =>
-      resolveMediaInfo(song, actualQuality)
+      () => resolveMediaInfo(song, actualQuality),
+      resumeFrom
     )
 
-    // .tmp → 最终文件
-    if (!nativeCommitted) {
-      if (existsSync(finalPath)) unlinkSync(finalPath)
-      renameSync(tmpPath, finalPath)
-    }
+    // .tmp → 最终文件。目标是预留来的名字；renameSync 在 Windows 上等价于
+    // MOVEFILE_REPLACE_EXISTING，会原子替换同名文件，不需要先 unlink
+    // （先删再改名，rename 一失败就白丢一个文件）。
+    if (!nativeCommitted) renameSync(tmpPath, finalPath)
 
     // 加密流：原地解密 + 容器嗅探修正扩展名
     if (ekey) {
@@ -533,10 +561,10 @@ async function executeDownload(taskKey: string): Promise<void> {
       const actualExt = sniffAudioExtension(finalPath)
       if (actualExt && !finalPath.toLowerCase().endsWith(actualExt)) {
         const renamed = join(dir, `${baseName}${actualExt}`)
-        if (existsSync(renamed)) unlinkSync(renamed)
         renameSync(finalPath, renamed)
         finalPath = renamed
-        fileName = `${baseName}${actualExt}`
+        // 旧名立刻放开，否则它被永久占住，下次同目录下载会白白跳过一个可用的名字
+        reservation?.release()
       }
     }
 
@@ -546,7 +574,6 @@ async function executeDownload(taskKey: string): Promise<void> {
       if (tag && !baseName.endsWith(tag)) {
         const curExt = finalPath.slice(finalPath.lastIndexOf('.'))
         const renamed = join(dir, `${baseName} ${tag}${curExt}`)
-        if (existsSync(renamed)) unlinkSync(renamed)
         renameSync(finalPath, renamed)
         finalPath = renamed
         baseName = `${baseName} ${tag}`
@@ -647,7 +674,10 @@ async function executeDownload(taskKey: string): Promise<void> {
       notify()
     }
   } finally {
-    activeControllers.delete(taskKey)
+    // 成功、失败、暂停都要放开名字，否则它被永久占住
+    reservation?.release()
+    // 同 MV 分支：只删自己这一轮的 controller，别把新一轮的删掉
+    if (activeControllers.get(taskKey) === controller) activeControllers.delete(taskKey)
     scheduleNext()
   }
 }
@@ -664,39 +694,37 @@ async function executeVideoDownload(
   const mv = await provider.getMvUrl(song, quality)
   if (!mv.playUrl) throw new Error(mv.rejectReason ?? '获取 MV 地址失败')
 
-  const dir = task.subDir ? join(defaultDownloadDir(), task.subDir) : defaultDownloadDir()
+  // MV 的 subDir 同样要先过滤再校验没跑出下载根目录
+  const dir = resolveDownloadDir(defaultDownloadDir(), task.subDir, '')
+  if (!dir) throw new Error('下载目录非法：子目录解析后超出下载根目录')
   if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
   const baseName = buildFileName(task)
-  let fileName = `${baseName}.mp4`
-  let finalPath = join(dir, fileName)
-  if (!getSettings().download.overwriteExisting) {
-    let suffix = 1
-    while (existsSync(finalPath)) {
-      suffix++
-      fileName = `${baseName} (${suffix}).mp4`
-      finalPath = join(dir, fileName)
-    }
-  }
+  // 与音频分支同一套：挑名即占用，不删残留 .tmp（那是可续传的进度）
+  const reservation = reservePath(dir, baseName, '.mp4', {
+    allowExisting: getSettings().download.overwriteExisting
+  })
+  const finalPath = reservation.path
   const tmpPath = `${finalPath}.tmp`
-  if (existsSync(tmpPath)) unlinkSync(tmpPath)
-
-  const nativeCommitted = await downloadToFile(
-    task.taskKey,
-    mv.playUrl,
-    tmpPath,
-    finalPath,
-    task.totalBytes,
-    controller.signal,
-    async () => {
-      const r = await provider.getMvUrl(song, quality)
-      return { playUrl: r.playUrl ?? '', isSuccess: !!r.playUrl }
-    }
-  )
-
-  if (!nativeCommitted) {
-    if (existsSync(finalPath)) unlinkSync(finalPath)
-    renameSync(tmpPath, finalPath)
+  try {
+    const nativeCommitted = await downloadToFile(
+      task.taskKey,
+      mv.playUrl,
+      tmpPath,
+      finalPath,
+      task.totalBytes,
+      controller.signal,
+      async () => {
+        const r = await provider.getMvUrl(song, quality)
+        return { playUrl: r.playUrl ?? '', isSuccess: !!r.playUrl }
+      },
+      existingFileSize(tmpPath)
+    )
+    // renameSync 在 Windows 上等价于 MOVEFILE_REPLACE_EXISTING，原子替换同名文件，
+    // 不需要先 unlink（旧实现在这里静默删掉用户已有的同名文件）
+    if (!nativeCommitted) renameSync(tmpPath, finalPath)
+  } finally {
+    reservation.release()
   }
 
   patchTask(task.taskKey, {
@@ -717,80 +745,207 @@ async function downloadToFile(
   finalPath: string,
   fallbackTotal: number,
   signal: AbortSignal,
-  refresh: () => Promise<{ playUrl: string; isSuccess: boolean }>
+  refresh: () => Promise<{ playUrl: string; isSuccess: boolean }>,
+  resumeFrom = 0
 ): Promise<boolean> {
-  let resp = await requestRaw(url, { timeout: 60000 })
-  if (!resp.ok) {
-    const refreshed = await refresh()
-    if (refreshed.isSuccess && refreshed.playUrl)
-      resp = await requestRaw(refreshed.playUrl, { timeout: 60000 })
-  }
-  if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)
+  let offset = Math.max(0, resumeFrom)
+  // 原生会话只能从 0 开始写（DownloadSession::create 是 create+truncate，没有 seek），
+  // 续传一律走 Node 追加写；原生路径每个任务最多尝试一次。
+  let nativeTried = false
 
-  const cl = Number(resp.headers.get('content-length')) || fallbackTotal
-  if (cl > 0) patchTask(taskKey, { totalBytes: cl })
+  for (let attempt = 0; ; attempt++) {
+    const { resp, offset: startAt } = await openStream(url, offset, refresh, signal)
+    if (!resp.ok || !resp.body) throw new Error(`HTTP ${resp.status}`)
+    offset = startAt
 
-  let downloaded = 0
-  let lastTick = Date.now()
-  let lastBytes = 0
-  const nativeId = nativeDownloadCreate(path, finalPath, 2 * 1024 * 1024 * 1024)
-  if (nativeId !== null) {
-    try {
-      const nodeStream = Readable.fromWeb(resp.body as Parameters<typeof Readable.fromWeb>[0])
-      for await (const rawChunk of nodeStream) {
-        if (signal.aborted) throw new Error('下载已取消')
-        const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
-        const progress = nativeDownloadWrite(nativeId, chunk)
-        if (!progress) throw new Error('Rust 下载写入失败')
-        downloaded = progress.writtenBytes
-        const now = Date.now()
-        if (now - lastTick >= PROGRESS_INTERVAL_MS) {
-          const speed = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick))
-          patchTask(taskKey, {
-            progress: cl > 0 ? Math.min(1, downloaded / cl) : 0,
-            speedBytesPerSec: speed,
-            downloadedBytes: downloaded
-          })
-          notify()
-          lastTick = now
-          lastBytes = downloaded
+    const contentLength = Number(resp.headers.get('content-length')) || 0
+    // 206 的 content-length 只是剩余部分，总大小要加上已经下好的偏移
+    const total =
+      offset > 0 && contentLength > 0 ? offset + contentLength : contentLength || fallbackTotal
+    if (total > 0) patchTask(taskKey, { totalBytes: total })
+
+    const body = resp.body as Parameters<typeof Readable.fromWeb>[0]
+
+    if (offset === 0 && !nativeTried) {
+      nativeTried = true
+      const nativeId = nativeDownloadCreate(path, finalPath, NATIVE_MAX_FILE_BYTES)
+      if (nativeId !== null) {
+        const failure = await writeViaNative(nativeId, body, taskKey, total, signal)
+        if (!failure) return true
+        if (signal.aborted) {
+          // 取消/暂停必须释放原生会话，否则 Rust 侧文件句柄和 temp 一直挂到进程退出。
+          // 但不能直接 nativeDownloadAbort：它会把 temp_path 一起删掉，而 pauseTask 之后
+          // resumeTask 要靠残留 .tmp 续传（见 resumeTask 的注释）。所以走抢救路径：
+          // 先挪走 .tmp → abort（找不到 temp，只关句柄）→ 再挪回来。
+          recoverNativeTemp(nativeId, path)
+          throw failure
         }
+        // 写失败不能 abort：abort 会连 .tmp 一起删掉，已下的字节全丢。
+        const recovered = recoverNativeTemp(nativeId, path)
+        if (recovered === 0 || attempt >= MAX_RESUME_ATTEMPTS) throw failure
+        offset = recovered
+        continue
       }
-      const committed = nativeDownloadCommit(nativeId)
-      if (!committed) throw new Error('Rust 下载提交失败')
-      patchTask(taskKey, {
-        progress: 1,
-        downloadedBytes: committed.writtenBytes,
-        speedBytesPerSec: 0
-      })
-      return true
+    }
+
+    try {
+      await writeViaNode(path, body, taskKey, total, signal, offset)
+      return false
     } catch (error) {
-      nativeDownloadAbort(nativeId)
-      throw error
+      if (signal.aborted) throw error
+      const written = existingFileSize(path)
+      if (written === 0 || attempt >= MAX_RESUME_ATTEMPTS) throw error
+      // 断流：已下的字节留在 .tmp，下一轮带 Range 接着写
+      offset = written
     }
   }
+}
 
-  const ws = createWriteStream(path)
-  // Web ReadableStream → Node Readable
-  const nodeStream = Readable.fromWeb(resp.body as Parameters<typeof Readable.fromWeb>[0])
-  nodeStream.on('data', (chunk: Buffer) => {
-    downloaded += chunk.length
-    const now = Date.now()
-    if (now - lastTick >= PROGRESS_INTERVAL_MS) {
-      const speed = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick))
+/**
+ * 已有文件大小。只认普通文件（statSync().isFile()），目录/软链/无权限一律 0，
+ * 免得把同名目录当成「下了一半的文件」去追加写。
+ */
+function existingFileSize(path: string): number {
+  try {
+    const st = statSync(path)
+    return st.isFile() ? st.size : 0
+  } catch {
+    return 0
+  }
+}
+
+/** 一次拉流的结果：offset 是本次真正从哪个字节开始写（服务端忽略 Range 时会退回 0） */
+interface StreamResponse {
+  resp: Awaited<ReturnType<typeof requestRaw>>
+  offset: number
+}
+
+/**
+ * 发起一次下载请求。offset > 0 时带 Range 头续传。
+ * 服务端回 200 而不是 206，说明它忽略了 Range——只能从 0 重写，否则文件会错位。
+ */
+async function openStream(
+  url: string,
+  offset: number,
+  refresh: () => Promise<{ playUrl: string; isSuccess: boolean }>,
+  signal: AbortSignal
+): Promise<StreamResponse> {
+  const fetchOnce = async (target: string): Promise<StreamResponse> => {
+    const resp = await requestRaw(target, {
+      timeout: 60000,
+      // 不传 signal 的话，暂停时这一段「等响应头」不会被掐断，要等满整体超时才回来，
+      // 回来后还会因为 signal.aborted 白跑一趟
+      signal,
+      // 响应头到了却不发 body 是限流的典型表现：正常音源的分块间隔远小于 30s，
+      // 30s 一个字节都没有基本可以判定被限流或连接已断，直接中断交给上层按 Range 续传
+      idleTimeout: 30000,
+      ...(offset > 0 ? { headers: { Range: `bytes=${offset}-` } } : {})
+    })
+    if (!resp.ok || !resp.body) return { resp, offset }
+    return { resp, offset: resp.status === 206 ? offset : 0 }
+  }
+  const first = await fetchOnce(url)
+  if (first.resp.ok && first.resp.body) return first
+  const refreshed = await refresh()
+  if (refreshed.isSuccess && refreshed.playUrl) return fetchOnce(refreshed.playUrl)
+  return first
+}
+
+/** 原生写入。成功返回 null，失败返回错误——这里不 abort，调用方要先抢救 .tmp */
+async function writeViaNative(
+  nativeId: number,
+  body: Parameters<typeof Readable.fromWeb>[0],
+  taskKey: string,
+  total: number,
+  signal: AbortSignal
+): Promise<Error | null> {
+  const nodeStream = Readable.fromWeb(body)
+  let lastTick = Date.now()
+  let lastBytes = 0
+  try {
+    for await (const rawChunk of nodeStream) {
+      if (signal.aborted) throw new Error('下载已取消')
+      const chunk = Buffer.isBuffer(rawChunk) ? rawChunk : Buffer.from(rawChunk)
+      const progress = nativeDownloadWrite(nativeId, chunk)
+      if (!progress) throw new Error('Rust 下载写入失败')
+      const now = Date.now()
+      if (now - lastTick < PROGRESS_INTERVAL_MS) continue
+      const speed = Math.round(((progress.writtenBytes - lastBytes) * 1000) / (now - lastTick))
       patchTask(taskKey, {
-        progress: cl > 0 ? Math.min(1, downloaded / cl) : 0,
+        progress: total > 0 ? Math.min(1, progress.writtenBytes / total) : 0,
         speedBytesPerSec: speed,
-        downloadedBytes: downloaded
+        downloadedBytes: progress.writtenBytes
       })
       notify()
       lastTick = now
-      lastBytes = downloaded
+      lastBytes = progress.writtenBytes
     }
+    const committed = nativeDownloadCommit(nativeId)
+    if (!committed) throw new Error('Rust 下载提交失败')
+    patchTask(taskKey, {
+      progress: 1,
+      downloadedBytes: committed.writtenBytes,
+      speedBytesPerSec: 0
+    })
+    return null
+  } catch (error) {
+    return error instanceof Error ? error : new Error(String(error))
+  }
+}
+
+/** Node 直写。offset > 0 必须用 'a' 追加，'w' 会把已经下好的字节截断掉 */
+async function writeViaNode(
+  path: string,
+  body: Parameters<typeof Readable.fromWeb>[0],
+  taskKey: string,
+  total: number,
+  signal: AbortSignal,
+  offset: number
+): Promise<void> {
+  const ws = createWriteStream(path, { flags: offset > 0 ? 'a' : 'w' })
+  // Web ReadableStream → Node Readable
+  const nodeStream = Readable.fromWeb(body)
+  let downloaded = offset
+  let lastTick = Date.now()
+  let lastBytes = offset
+  nodeStream.on('data', (chunk: Buffer) => {
+    downloaded += chunk.length
+    const now = Date.now()
+    if (now - lastTick < PROGRESS_INTERVAL_MS) return
+    const speed = Math.round(((downloaded - lastBytes) * 1000) / (now - lastTick))
+    patchTask(taskKey, {
+      progress: total > 0 ? Math.min(1, downloaded / total) : 0,
+      speedBytesPerSec: speed,
+      downloadedBytes: downloaded
+    })
+    notify()
+    lastTick = now
+    lastBytes = downloaded
   })
   await pipeline(nodeStream, ws, { signal })
   patchTask(taskKey, { progress: 1, downloadedBytes: downloaded, speedBytesPerSec: 0 })
-  return false
+}
+
+/**
+ * 原生写失败后抢救已写入的字节。abort() 会删除它自己的 temp_path，
+ * 所以先把 .tmp 改名挪走 → abort（找不到 temp，只关句柄）→ 挪回来，
+ * 再以磁盘上的真实大小为准续传（原生缓冲未必全落盘，不能信它报的 writtenBytes）。
+ */
+function recoverNativeTemp(nativeId: number, tmpPath: string): number {
+  const parked = `${tmpPath}.partial`
+  try {
+    renameSync(tmpPath, parked)
+  } catch {
+    nativeDownloadAbort(nativeId)
+    return 0
+  }
+  nativeDownloadAbort(nativeId)
+  try {
+    renameSync(parked, tmpPath)
+  } catch {
+    return 0
+  }
+  return existingFileSize(tmpPath)
 }
 
 /** 取歌词（供内嵌标签 / .lrc 文件）。走 Provider.getLyric，全空返回 null。 */
@@ -819,7 +974,9 @@ export function pauseTask(taskKey: string): void {
 export function resumeTask(taskKey: string): void {
   const t = tasks.get(taskKey)
   if (t && t.status === 'paused') {
-    patchTask(taskKey, { status: 'waiting', progress: 0, downloadedBytes: 0 })
+    // 不清零：进度和已下字节要留着，executeDownload 会按残留 .tmp 的真实大小续传。
+    // 旧实现把 progress/downloadedBytes 清零，等于「暂停 = 从头下」。
+    patchTask(taskKey, { status: 'waiting', speedBytesPerSec: 0 })
     saveTasks()
     notify()
     scheduleNext()
@@ -829,7 +986,8 @@ export function resumeTask(taskKey: string): void {
 export function retryTask(taskKey: string): void {
   const t = tasks.get(taskKey)
   if (t && t.status === 'failed') {
-    patchTask(taskKey, { status: 'waiting', progress: 0, downloadedBytes: 0, errorMessage: '' })
+    // 同理不清零：失败重试沿用残留 .tmp 续传，不从头下
+    patchTask(taskKey, { status: 'waiting', speedBytesPerSec: 0, errorMessage: '' })
     saveTasks()
     notify()
     scheduleNext()
@@ -870,23 +1028,41 @@ interface PersistedTask {
   songJson: string
 }
 
+function writeTasks(): void {
+  try {
+    const persisted: PersistedTask[] = [...tasks.values()].map((task) => ({
+      task,
+      songJson: JSON.stringify(songCache.get(task.taskKey) ?? null)
+    }))
+    const path = tasksFile()
+    // 先写 .tmp 再 rename：进程在写一半时被杀，也不会留下半截 JSON 让下次启动读崩
+    const tmp = `${path}.tmp`
+    writeFileSync(tmp, JSON.stringify(persisted), 'utf-8')
+    renameSync(tmp, path)
+  } catch {
+    /* ignore */
+  }
+}
+
 function saveTasks(): void {
   if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    try {
-      const persisted: PersistedTask[] = [...tasks.values()].map((task) => ({
-        task,
-        songJson: JSON.stringify(songCache.get(task.taskKey) ?? null)
-      }))
-      const path = tasksFile()
-      const tmp = `${path}.tmp`
-      writeFileSync(tmp, JSON.stringify(persisted), 'utf-8')
-      renameSync(tmp, path)
-    } catch {
-      /* ignore */
-    }
-  }, 500)
+  saveTimer = setTimeout(writeTasks, 500)
 }
+
+/**
+ * 立即落盘并取消待执行的防抖。saveTasks 有 500ms 防抖，退出时若不 flush，
+ * 最后一次状态变更会直接丢掉（刚点完暂停就退出，重开后任务又变回下载中）。
+ */
+export function flushDownloadTasks(): void {
+  if (saveTimer) {
+    clearTimeout(saveTimer)
+    saveTimer = null
+  }
+  writeTasks()
+}
+
+// 退出钩子注册在本模块内，避免改动下载域之外的启动代码
+app.on('will-quit', flushDownloadTasks)
 
 /** 启动时载入（DOWNLOADING 恢复为 WAITING），并继续等待中的任务。 */
 export function loadTasks(): void {
@@ -924,14 +1100,16 @@ export function loadTasks(): void {
 export function verifyCompletedFiles(): void {
   let changed = false
   for (const [key, t] of tasks) {
+    // existsSync 已经判定文件不在了，再 statSync 一次只会拿到同样的结果：
+    // 旧实现靠它抛出的异常来决定改不改，而那个异常与 existsSync 的 false 是同一件事。
     if (t.status === 'completed' && t.filePath && !existsSync(t.filePath)) {
-      try {
-        statSync(t.filePath)
-      } catch {
-        tasks.set(key, { ...t, filePath: '' })
-        changed = true
-      }
+      tasks.set(key, { ...t, filePath: '' })
+      changed = true
     }
   }
-  if (changed) notify()
+  if (changed) {
+    // filePath 是要落盘的字段：只 notify 不 save，重启后旧路径又被读回来
+    saveTasks()
+    notify()
+  }
 }
