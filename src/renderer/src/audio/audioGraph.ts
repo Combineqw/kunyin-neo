@@ -252,7 +252,7 @@ class WebAudioGraph implements AudioGraphController {
     if (!Number.isInteger(index) || index < 0 || index >= this.bandGains.length) return
     this.bandGains[index] = clampGain(gain)
     this.profileFilters = filtersFromBands(this.bandGains)
-    this.rebuildFilterChain()
+    this.commitProfile()
   }
 
   setBandGains(gains: readonly number[]): void {
@@ -260,7 +260,7 @@ class WebAudioGraph implements AudioGraphController {
       this.bandGains[index] = clampGain(gains[index] ?? 0)
     }
     this.profileFilters = filtersFromBands(this.bandGains)
-    this.rebuildFilterChain()
+    this.commitProfile()
   }
 
   /**
@@ -273,7 +273,7 @@ class WebAudioGraph implements AudioGraphController {
     this.profileFilters = filters.length
       ? filters.map(normalizeFilter)
       : filtersFromBands(this.bandGains)
-    this.rebuildFilterChain()
+    this.commitProfile()
   }
 
   setSrsSettings(settings: SrsAudioSettings): void {
@@ -402,6 +402,50 @@ class WebAudioGraph implements AudioGraphController {
       replayGainDb: this.replayGainDb,
       outputGain: this.output.gain.value
     }
+  }
+
+  /**
+   * 提交新的 EQ 描述：结构没变就只改参数，结构变了才重建整条链。
+   * player.ts 的 applyAudioSettings 每次切歌都会重放同一套 EQ 设置；若一律走 rebuild，
+   * 等于在播声中把 19 个节点全部 disconnect 再重焊——可听见的咔哒、断续，加上每次
+   * 新建一堆 BiquadFilter 的垃圾。只有滤镜数量/类型真的变了（换预设种类）才需要重建。
+   */
+  private commitProfile(): void {
+    if (this.filters.length && this.desiredFilterShape() === this.filterShape()) {
+      this.applyFilterParameters()
+      return
+    }
+    this.rebuildFilterChain()
+  }
+
+  /** 现有节点链的类型序列（BiquadFilterType 决定节点的可调参数集）。 */
+  private filterShape(): string {
+    return this.filters.map((filter) => filter.type).join(',')
+  }
+
+  /** 新描述期望的类型序列。 */
+  private desiredFilterShape(): string {
+    return this.profileFilters.map((description) => description.type).join(',')
+  }
+
+  /**
+   * 就地更新已有节点的频率/Q/增益。
+   * 用 setTargetAtTime 而不是直接赋值，避免参数阶跃在音频里爆出咔哒声。
+   */
+  private applyFilterParameters(): void {
+    const now = this.context.currentTime
+    for (let index = 0; index < this.filters.length; index++) {
+      const description = this.profileFilters[index]
+      if (!description) continue
+      const filter = this.filters[index]
+      filter.frequency.setTargetAtTime(description.frequency, now, 0.015)
+      filter.Q.setTargetAtTime(
+        description.q ?? (description.type === 'peaking' ? 1.4 : 0.7),
+        now,
+        0.015
+      )
+    }
+    this.applyEqualizer()
   }
 
   /**

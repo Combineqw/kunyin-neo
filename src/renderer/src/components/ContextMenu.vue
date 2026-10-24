@@ -62,17 +62,24 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close')
 }
 
+// 具名而不是内联箭头：匿名函数拿不到引用，removeEventListener 永远删不掉，
+// 每开一次菜单就永久多一个 window 监听器（并一直捕获着已卸载组件的 emit）。
+function onWindowResize(): void {
+  emit('close')
+}
+
 onMounted(() => {
   clamp()
   document.addEventListener('mousedown', onDocDown, true)
   document.addEventListener('contextmenu', onDocDown, true)
   document.addEventListener('keydown', onKey)
-  window.addEventListener('resize', () => emit('close'))
+  window.addEventListener('resize', onWindowResize)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocDown, true)
   document.removeEventListener('contextmenu', onDocDown, true)
   document.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onWindowResize)
 })
 </script>
 

@@ -33,6 +33,16 @@ import {
 const SPECTRUM_BAR_COUNT = 20
 
 /**
+ * 合法的播放模式。restore() 要按它校验设置里的存档值，所以必须定义在使用点之前——
+ * const 不像函数声明那样提升，留在 cyclePlayMode 旁边会在回填时踩 TDZ。
+ */
+const PLAY_MODES: PlayMode[] = ['listLoop', 'singleLoop', 'random', 'heartbeat']
+
+function isPlayMode(value: unknown): value is PlayMode {
+  return PLAY_MODES.some((mode) => mode === value)
+}
+
+/**
  * 播放队列的来源（哪个列表/试听/单曲）。各列表页据此判断「当前正在播放的队列属于哪里」，
  * 用于展示正在播放的列表标记、提示用户浏览的列表与播放队列不一致。
  * - local   本地歌单（含系统列表：我的收藏/试听列表）
@@ -63,6 +73,24 @@ export const usePlayerStore = defineStore('player', () => {
   /** 逻辑音量 0..1；真实输出音量还会受 muted 影响。 */
   const volume = ref(useSettingsStore().settings.player.volume)
   const muted = ref(false)
+
+  // EQ、淡入淡出和频谱共用同一音频图。图只在用户激活后创建，避免自动播放策略挂起。
+  // 这一段状态必须声明在这里（下方 applyAudioVolume 之前）：音量 immediate watch 在 store
+  // setup 期就同步执行 syncVolumeFromSettings → applyAudioVolume，而它要读 nativeAudioActive；
+  // 声明留在 watch 之后就落进 TDZ，Vue 会把 ReferenceError 吞成 warn，首次音量初始化静默失效。
+  let audioGraph: AudioGraphController | null = null
+  let spectrumBytes: Uint8Array<ArrayBuffer> | null = null
+  let loadedIrsId = ''
+  let loadedIrsProfile: IrsProfile | null = null
+  let irsLoadToken = 0
+  let transitionToken = 0
+  let activeMediaUrl = ''
+  let nativeAudioActive = false
+  const isNativeActive = ref(false)
+  let nativeAudioPollTimer: ReturnType<typeof setInterval> | null = null
+  let sessionItem: MusicItem | null = null
+  let sessionStartedAt = 0
+  let sessionMaxPositionMs = 0
 
   const audio = new Audio()
   // kunyin:// 响应带 Access-Control-Allow-Origin；anonymous 允许接入 Web Audio 主音频图。
@@ -104,21 +132,6 @@ export const usePlayerStore = defineStore('player', () => {
     () => syncVolumeFromSettings(),
     { immediate: true }
   )
-
-  // EQ、淡入淡出和频谱共用同一音频图。图只在用户激活后创建，避免自动播放策略挂起。
-  let audioGraph: AudioGraphController | null = null
-  let spectrumBytes: Uint8Array<ArrayBuffer> | null = null
-  let loadedIrsId = ''
-  let loadedIrsProfile: IrsProfile | null = null
-  let irsLoadToken = 0
-  let transitionToken = 0
-  let activeMediaUrl = ''
-  let nativeAudioActive = false
-  const isNativeActive = ref(false)
-  let nativeAudioPollTimer: ReturnType<typeof setInterval> | null = null
-  let sessionItem: MusicItem | null = null
-  let sessionStartedAt = 0
-  let sessionMaxPositionMs = 0
 
   function setNativeActive(active: boolean): void {
     nativeAudioActive = active
@@ -444,6 +457,8 @@ export const usePlayerStore = defineStore('player', () => {
   const SAVE_KEY = 'kunyin:playback'
   /** 实时进度存档（只含歌曲身份+进度的小对象，可承受 timeupdate 频率的写入） */
   const POS_KEY = 'kunyin:playback:pos'
+  /** 播放队列单独存档：只在队列真变化时重写，进度兜底不再拖着上千首一起序列化 */
+  const QUEUE_KEY = 'kunyin:playback:queue'
   /** 当前实际播放的音质（播放页音质菜单高亮；错误重试时失效缓存用） */
   const quality = ref('')
   let retriedAfterError = false
@@ -455,7 +470,8 @@ export const usePlayerStore = defineStore('player', () => {
 
   interface SavedPlayback {
     item: MusicItem
-    queue: MusicItem[]
+    /** 旧版存档把队列内联在这里；新版挪到 QUEUE_KEY，读取时仍兼容旧档 */
+    queue?: MusicItem[]
     index: number
     queueSource: QueueSource | null
     positionMs: number
@@ -464,13 +480,49 @@ export const usePlayerStore = defineStore('player', () => {
     quality?: string
   }
 
+  /**
+   * 上次完整存档里的队列指纹（身份键 + 队列来源 + index）。
+   * 队列可达上千首，JSON.stringify 一次是毫秒级主线程阻塞；而 timeupdate 每 5s 都会
+   * 兜底调一次 persistState——只有队列真的变了才值得重新序列化。
+   */
+  let savedQueueSignature = ''
+  interface SavedQueue {
+    queue: MusicItem[]
+    index: number
+    queueSource: QueueSource | null
+  }
+  function currentQueueSignature(): string {
+    return `${queueSource.value?.kind ?? ''}:${queueSource.value?.id ?? ''}:${index.value}:` +
+      queue.value.map((m) => getMusicItemKey(m)).join(',')
+  }
+
+  /**
+   * 写播放会话存档。拆成两份：
+   * - QUEUE_KEY 只装队列（可达上千首），签名不变就整段跳过，绝不重新序列化；
+   * - SAVE_KEY 只装曲目身份/进度/静音/音质这些标量，每次都是小对象。
+   * 这样 timeupdate 每 5s 的兜底不再是「全量 stringify 整个队列」。
+   */
   function persistState(): void {
     lastPersistAt = Date.now()
-    if (!current.value) return
+    const c = current.value
+    if (!c) return
     persistPosition(true) // 强制同步小存档，保证它永远不比完整存档旧（如暂停态拖进度条）
+    const signature = currentQueueSignature()
+    if (signature !== savedQueueSignature) {
+      const snapshot: SavedQueue = {
+        queue: queue.value,
+        index: index.value,
+        queueSource: queueSource.value
+      }
+      try {
+        localStorage.setItem(QUEUE_KEY, JSON.stringify(snapshot))
+        savedQueueSignature = signature
+      } catch {
+        /* 队列过大写不下则放弃；下次签名仍不等，会再试一次 */
+      }
+    }
     const state: SavedPlayback = {
-      item: current.value,
-      queue: queue.value,
+      item: c,
       index: index.value,
       queueSource: queueSource.value,
       positionMs: currentTime.value,
@@ -480,7 +532,7 @@ export const usePlayerStore = defineStore('player', () => {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(state))
     } catch {
-      /* 队列过大写不下则放弃 */
+      /* 存档过大写不下则放弃 */
     }
   }
   /** 只写歌曲身份 + 进度的小存档；播放态节流，交互和退出时可强制写入。 */
@@ -675,6 +727,9 @@ export const usePlayerStore = defineStore('player', () => {
       window.api.media.setState(false)
     }
     loading.value = true
+    // 与 loadAndPlay 一致：恢复是一次全新的加载，上一次的失败横幅必须清掉，
+    // 否则恢复成功后用户仍会看到早已过期的「无法播放」。
+    error.value = ''
     const plain = JSON.parse(JSON.stringify(item)) as MusicItem
     const base = qualityOrder(item)
     // preferQuality 来自上次播放/手动切档，需与 qualityOrder 同样受 AI 音质屏蔽约束
@@ -700,6 +755,12 @@ export const usePlayerStore = defineStore('player', () => {
             applyAudioVolume()
             applyAudioSettings()
             startNativeAudioPolling()
+            // 主进程 PLAYER_STREAM 在返回 native:true 之前已经 play() 过了
+            // （handlers/player.ts:119-122、125-128），所以「不自动播放」必须显式喊停，
+            // 否则启动恢复会在 autoPlay=false 时照样出声。
+            if (!autoplay) {
+              void window.api.nativePlayer.pause().catch(() => {})
+            }
             if (positionMs > 0) {
               void window.api.nativeAudio.seek(positionMs).catch(() => {})
               void window.api.nativePlayer.seek(positionMs).catch(() => {})
@@ -754,6 +815,33 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   let restored = false
+  /**
+   * 读队列存档：优先 QUEUE_KEY，缺失/损坏时回落旧版内联在 SAVE_KEY 里的 queue。
+   * index 与 queueSource 与队列同源，必须一起读，否则旧档的 index 会配到新队列上。
+   */
+  function readSavedQueue(saved: SavedPlayback): SavedQueue {
+    try {
+      const raw = localStorage.getItem(QUEUE_KEY)
+      if (raw) {
+        const parsed = JSON.parse(raw) as SavedQueue
+        if (Array.isArray(parsed.queue) && parsed.queue.length) {
+          return {
+            queue: parsed.queue,
+            index: typeof parsed.index === 'number' ? parsed.index : -1,
+            queueSource: parsed.queueSource ?? null
+          }
+        }
+      }
+    } catch {
+      /* 队列存档损坏则回落旧版内联队列 */
+    }
+    return {
+      queue: Array.isArray(saved.queue) ? saved.queue : [],
+      index: typeof saved.index === 'number' ? saved.index : -1,
+      queueSource: saved.queueSource ?? null
+    }
+  }
+
   /** 启动恢复：读出上次播放的歌曲/队列/进度（App.vue onMounted 调用一次） */
   async function restore(): Promise<void> {
     if (restored) return
@@ -779,9 +867,16 @@ export const usePlayerStore = defineStore('player', () => {
     } catch {
       /* 小存档损坏则用完整存档的进度 */
     }
-    queue.value = Array.isArray(saved.queue) ? saved.queue : []
-    index.value = typeof saved.index === 'number' ? saved.index : -1
-    queueSource.value = saved.queueSource ?? null
+    // 播放模式也存在设置里（cyclePlayMode/心动模式都会写盘），不回填就会重启恒定回落到
+    // listLoop。存档值可能来自更旧版本或被手改，先过白名单守卫，非法值保持当前默认。
+    const savedPlayMode = useSettingsStore().settings.player.playMode
+    if (isPlayMode(savedPlayMode)) playMode.value = savedPlayMode
+    // 队列单独存在 QUEUE_KEY（见 persistState）：读不到再回落旧版内联在 SAVE_KEY 的 queue，
+    // 保证从旧存档升级来的用户仍能恢复上次的播放列表。
+    const restoredQueue = readSavedQueue(saved)
+    queue.value = restoredQueue.queue
+    index.value = restoredQueue.index
+    queueSource.value = restoredQueue.queueSource
     muted.value = !!saved.muted
     syncVolumeFromSettings()
     current.value = saved.item
@@ -849,8 +944,14 @@ export const usePlayerStore = defineStore('player', () => {
     const plain = JSON.parse(JSON.stringify(item)) as MusicItem
     // 先累积再拉列表：await 串行保证队列里一定包含本曲。
     // 主进程 INSERT OR IGNORE 去重——已存在的歌保持原位，不会被挪到末尾。
+    // 两个 await 之间没有任何防线：用户在取列表期间点了第二首时，两路都会继续往下写
+    // current/queue/index，后到的那路把先点的那首顶成「正在播放」。沿用 loadToken 作为
+    // 代次令牌（点歌与错误重试也走它），每个 await 后都要重新校验，过期立即放弃。
+    const token = ++loadToken
     await window.api.library.addToTrial(plain, false).catch(() => {})
+    if (token !== loadToken) return
     const list = await window.api.library.trialSongs().catch(() => [] as MusicItem[])
+    if (token !== loadToken) return
     const q = list.length ? list : [plain]
     beginPlaySession(item)
     current.value = item
@@ -883,10 +984,14 @@ export const usePlayerStore = defineStore('player', () => {
       }
       return
     }
+    // 加载中再次按下不应该反向作废在途加载：loadAndPlay 的 stale 判据含
+    // transition !== transitionToken，递增 transitionToken 会让它逐条 return，
+    // 既不设 src 也不写 error，而这里又走了「开始播放」分支——最终静默无声。
+    if (loading.value) return
     enableAudioSpectrum()
     if (audio.paused) {
-      const token = ++transitionToken
-      void playWithFadeIn(token).catch(() => {})
+      // 只续播，不递增 transitionToken：该令牌只由真正的暂停/取消（pauseWithFadeOut）推进。
+      void playWithFadeIn().catch(() => {})
     } else {
       void pauseWithFadeOut()
     }
@@ -901,15 +1006,18 @@ export const usePlayerStore = defineStore('player', () => {
       playItem(item, [item], { source: { kind: 'single' } })
       return
     }
-    const key = (m: MusicItem): string => `${m.id}_${m.type}`
+    // 必须复用 getMusicItemKey：酷狗有 kg_<hash> / kg_lyric_<id> 两套特例键，
+    // 这里手写 id_type 会让这些条目的去重失效，队列里留下两份同一首歌。
+    const key = getMusicItemKey(item)
     const q = queue.value.slice()
-    const dup = q.findIndex((m) => key(m) === key(item))
-    if (dup >= 0 && dup <= index.value) {
-      // 去重项在当前之前，移除会使 index 前移一位
+    const dup = q.findIndex((m) => getMusicItemKey(m) === key)
+    // dup === index.value 表示正在播的就是这首：此时不能摘除，否则当前曲被从队列里挖走，
+    // index 要么自减成 -1（再 splice 就把歌插到队首），要么原位指向了别的歌——
+    // 两种都会让 current 与 index 失配、并把 -1 写进持久化快照。保留它、紧跟其后插入，
+    // 语义正好是「这首放完再放一遍」。dup 严格在当前之前才需要 index 前移一位。
+    if (dup >= 0 && dup !== index.value) {
       q.splice(dup, 1)
-      index.value -= 1
-    } else if (dup > index.value) {
-      q.splice(dup, 1)
+      if (dup < index.value) index.value -= 1
     }
     q.splice(index.value + 1, 0, item)
     queue.value = q
@@ -942,7 +1050,8 @@ export const usePlayerStore = defineStore('player', () => {
     const positionMs = Math.max(0, ms)
     if (nativeAudioActive) {
       currentTime.value = positionMs
-      void window.api.nativeAudio.seek(positionMs).catch(() => {})
+      // 主进程把 NATIVE_AUDIO_SEEK 也代理到同一个 orchestrator（handlers/player.ts:64-77），
+      // 两条都发等于一次 seek 跑两遍、还会各回一份快照。只留 nativePlayer 这条。
       void window.api.nativePlayer.seek(positionMs).catch(() => {})
     } else {
       audio.currentTime = positionMs / 1000
@@ -953,13 +1062,38 @@ export const usePlayerStore = defineStore('player', () => {
     schedulePersist()
   }
 
-  async function rebuildHeartbeatQueue(seedItem: MusicItem, autoplay: boolean): Promise<boolean> {
+  /**
+   * 心动队列的代次令牌：重建要先 await 推荐数据，期间用户可能已经点了别的歌，
+   * 旧请求返回后若无校验就会把新队列整体覆盖、index 归零，把用户刚点的歌顶掉。
+   */
+  let heartbeatToken = 0
+  /**
+   * 随机模式走过的 index 历史，供「上一首」回退。
+   * 随机没有算术可倒推，只有记下来才能真正回到上一首；切到别的模式时清空，
+   * 避免把列表/单曲循环期间的 index 也当成随机轨迹。
+   */
+  const randomHistory: number[] = []
+
+  /**
+   * 重建结果：stale 表示这批数据已被更新的会话取代（用户点了别的歌/又进了心动模式），
+   * 必须与「确实没有候选」区分开——后者要停播并报错，前者只能静默让位，否则会把
+   * 用户正在正常播放的歌误判成播不下去。
+   */
+  type HeartbeatRebuildResult = 'rebuilt' | 'empty' | 'stale'
+
+  async function rebuildHeartbeatQueue(
+    seedItem: MusicItem,
+    autoplay: boolean
+  ): Promise<HeartbeatRebuildResult> {
+    const token = ++heartbeatToken
     const songs = await window.api.recommendation.songs().catch(() => [] as RecommendationSong[])
+    // await 之后必须重新校验代次：这一步之后才允许动 queue/index。
+    if (token !== heartbeatToken) return 'stale'
     const seed = songs.find((song) => getMusicItemKey(song.item) === getMusicItemKey(seedItem))
-    if (!seed) return false
+    if (!seed) return 'empty'
     const result = createHeartbeatRecommendations(seed, songs, { limit: 30, familiarRatio: 0.7 })
     const candidates = result.map((entry) => entry.song.item)
-    if (!candidates.length) return false
+    if (!candidates.length) return 'empty'
     heartbeatSeed.value = seedItem
     queueSource.value = { kind: 'heartbeat', name: '心动模式' }
     if (autoplay) {
@@ -973,16 +1107,21 @@ export const usePlayerStore = defineStore('player', () => {
       index.value = 0
       schedulePersist()
     }
-    return true
+    return 'rebuilt'
   }
 
   async function startHeartbeatMode(
     allowSparseData = false
-  ): Promise<'started' | 'insufficient-data' | 'disabled' | 'no-match'> {
+  ): Promise<'started' | 'insufficient-data' | 'disabled' | 'no-match' | 'superseded'> {
     if (!useSettingsStore().settings.player.heartbeatEnabled) return 'disabled'
     const item = current.value
     if (!item) return 'no-match'
+    const token = ++heartbeatToken
     const songs = await window.api.recommendation.songs().catch(() => [] as RecommendationSong[])
+    // 代次已被更新的会话（又点了一次心动模式 / 收藏变更触发重排）取代：不能让旧结果盖掉新上下文。
+    // 单独返回 superseded 而不是 no-match：调用点会把 no-match 弹成「缺少推荐数据」，与实情不符；
+    // 被取代时静默让位给新会话才是正确表现，调用点的既有分支无需改动。
+    if (token !== heartbeatToken) return 'superseded'
     const favoriteCount = songs.filter((song) => song.isFavorite).length
     if (favoriteCount < 20 && !allowSparseData) return 'insufficient-data'
     const seed = songs.find((song) => getMusicItemKey(song.item) === getMusicItemKey(item))
@@ -1011,16 +1150,46 @@ export const usePlayerStore = defineStore('player', () => {
     if (!queue.value.length) return
     const n = queue.value.length
     let i = index.value + delta
-    if (playMode.value === 'random') i = Math.floor(Math.random() * n)
+    if (playMode.value === 'random' && delta > 0) {
+      // 随机只用于「下一首」：等概率抽一个非当前曲，避免 1/n 概率原地重播；
+      // 队列只有一首时就该停在原地。
+      if (n > 1) {
+        const pool = Math.floor(Math.random() * (n - 1))
+        i = pool < index.value ? pool : pool + 1
+      } else {
+        i = index.value
+      }
+    } else if (playMode.value === 'random' && randomHistory.length) {
+      // 「上一首」在随机模式下没有算术可倒推：取真实走过的历史，否则 step(-1) 只会
+      // 又随机一次，用户在随机模式里永远回不到刚听的那首。
+      i = randomHistory[randomHistory.length - 1]
+    }
     if (i < 0) i = n - 1
     if (i >= n) i = 0
+    if (index.value !== i) {
+      if (playMode.value === 'random' && delta > 0) randomHistory.push(index.value)
+      else if (playMode.value === 'random') randomHistory.pop()
+    }
     index.value = i
     // 在队列内切歌不改来源；source 回传保持「正在播放的列表」标记稳定
     playItem(queue.value[i], queue.value, { source: queueSource.value ?? undefined })
   }
   function next(): void {
     if (playMode.value === 'heartbeat' && index.value >= queue.value.length - 1 && current.value) {
+      // 重建没产出可播队列时不置 playing 也不写 error，界面就停在「播放中 + 进度条到底」。
+      // 这里必须接住返回值把状态收尾。
+      const endedKey = getMusicItemKey(current.value)
       void rebuildHeartbeatQueue(current.value, true)
+        .then((rebuilt) => {
+          if (rebuilt === 'rebuilt') return
+          // 已被更新的会话取代时，用户多半已经在听别的歌：只有当前曲仍是这首才收尾，
+          // 否则会误停刚点开的那首。
+          if (!current.value || getMusicItemKey(current.value) !== endedKey) return
+          playing.value = false
+          window.api.media.setState(false)
+          if (rebuilt === 'empty') error.value = '没有更多推荐歌曲'
+        })
+        .catch((cause) => console.warn('[player] 心动队列重建失败', cause))
       return
     }
     if (playMode.value === 'singleLoop' && current.value) {
@@ -1087,10 +1256,12 @@ export const usePlayerStore = defineStore('player', () => {
     persistState()
   }
 
-  const PLAY_MODES: PlayMode[] = ['listLoop', 'singleLoop', 'random', 'heartbeat']
   function cyclePlayMode(): void {
     const i = PLAY_MODES.indexOf(playMode.value)
     playMode.value = PLAY_MODES[(i + 1) % PLAY_MODES.length]
+    // 随机历史只在随机模式内有意义，换模式必须清空，否则回到随机模式时
+    // 「上一首」会跳到别的模式留下的旧位置。
+    randomHistory.length = 0
     // 修复: 模式切换已在内存生效；消费异步持久化拒绝，避免后台失败冒泡为未处理 Promise。
     void useSettingsStore()
       .update({ player: { playMode: playMode.value } })

@@ -25,8 +25,17 @@ function toggleLike(): void {
   if (current.value) void library.toggleFavorite(current.value)
 }
 
+/**
+ * 拖拽中的进度（null = 未拖拽）。
+ * 指针每移动一格都 seek 会同时触发 persistPosition(true) 同步写 localStorage，
+ * 长曲目拖一次就是几十次同步 IO + 几十次主进程 seek。拖拽期间只改这个显示值，
+ * 松手（change）才真正提交，与 PlayerView.vue 的进度条一致。
+ */
+const dragTime = ref<number | null>(null)
+const displayTime = computed(() => (dragTime.value === null ? currentTime.value : dragTime.value))
+
 const progress = computed(() =>
-  duration.value > 0 ? Math.min(100, (currentTime.value / duration.value) * 100) : 0
+  duration.value > 0 ? Math.min(100, (displayTime.value / duration.value) * 100) : 0
 )
 
 function fmt(ms: number): string {
@@ -34,7 +43,7 @@ function fmt(ms: number): string {
   const s = Math.floor(ms / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
-const timeText = computed(() => `${fmt(currentTime.value)} / ${fmt(duration.value)}`)
+const timeText = computed(() => `${fmt(displayTime.value)} / ${fmt(duration.value)}`)
 
 function openPlayer(): void {
   if (current.value) void router.push({ name: 'player' })
@@ -47,9 +56,18 @@ function toggleMiniPlayer(): void {
   void window.api.miniPlayer.toggle(!miniPlayerEnabled.value)
 }
 
+/** 拖拽中只记录目标位置，不动播放器。 */
 function onProgressInput(event: Event): void {
   if (!current.value || duration.value <= 0) return
-  player.seek(Number((event.target as HTMLInputElement).value))
+  dragTime.value = Number((event.target as HTMLInputElement).value)
+}
+
+/** 松手/键盘调整结束时才真正 seek；先清拖拽态，避免 seek 失败卡在悬空值上。 */
+function onProgressCommit(): void {
+  const target = dragTime.value
+  dragTime.value = null
+  if (target === null || !current.value || duration.value <= 0) return
+  player.seek(target)
 }
 
 // 音量弹层
@@ -114,10 +132,11 @@ async function cyclePlayMode(): Promise<void> {
         min="0"
         :max="duration"
         step="1000"
-        :value="currentTime"
+        :value="displayTime"
         :disabled="!current || duration <= 0"
         aria-label="播放进度"
         @input="onProgressInput"
+        @change="onProgressCommit"
       />
     </div>
 

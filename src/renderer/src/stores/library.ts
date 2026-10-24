@@ -94,8 +94,11 @@ export const useLibraryStore = defineStore('library', () => {
 
   async function removeFromPlaylist(playlistId: number, item: MusicItem): Promise<void> {
     await window.api.library.removeFromPlaylist(playlistId, plain(item))
-    // 从列表删除的歌同步移出播放队列（含正在播放的这首），避免还能切回已删歌曲
-    usePlayerStore().removeFromQueue(plain(item))
+    // 删除歌单条目 ≠ 删除曲库歌曲：歌本身还在，正在播放的上下文不该被打断。
+    // 原实现无条件 removeFromQueue，会把用户正在听的这首从队列摘掉，player.ts 的
+    // removeFromQueue 遇到「删的正是当前曲」时还会 step(1) 切歌甚至淡出暂停——
+    // 用户只是整理了一个歌单，音乐就跳到下一首了。
+    // 代价：队列里保留这条歌单引用直到下次进入该歌单；换来的是播放不被破坏。
   }
 
   async function playlistSongs(playlistId: number): Promise<MusicItem[]> {
