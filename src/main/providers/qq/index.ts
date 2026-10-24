@@ -48,6 +48,11 @@ function qqFormatSize(bytes: number): string {
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)}GB` : `${mb.toFixed(1)}MB`
 }
 
+/** 服务端结构变动时的兜底：取到的不是数组就退化成空数组，避免 `.map is not a function` 抛到 IPC。 */
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : []
+}
+
 /** 清洗发行日期：`0000-…`（QQ 的未知日期占位）与空值归一为 undefined，年份由渲染层截取。 */
 function qqDate(raw: unknown): string | undefined {
   if (typeof raw === 'number') return raw > 0 ? String(raw) : undefined
@@ -136,7 +141,7 @@ export class QqProvider extends BaseProvider {
     const json = await zzcRequest<any>(req).catch(() => null)
     const data = json?.['music.search.SearchCgiService']?.data ?? json?.req?.data
     if (!data) return this.emptyList(page, size)
-    const list = data.body?.song?.list ?? data.body?.item_song ?? []
+    const list = asArray<any>(data.body?.song?.list ?? data.body?.item_song)
     const seen = new Set<number>()
     const result = list
       .map((x: any) => parseTrackInfo(x))
@@ -284,7 +289,7 @@ export class QqProvider extends BaseProvider {
     const data = json?.['music.search.SearchCgiService']?.data
     if (!data) return this.emptyPage(page, size)
     const total = num(data.meta?.sum, 0)
-    const result = (data.body?.songlist?.list ?? data.body?.songlist ?? [])
+    const result = asArray<any>(data.body?.songlist?.list ?? data.body?.songlist)
       .map((pl: any) => this.parsePlaylistEntry(pl))
       .filter((x: any): x is PlayListInfoResult => !!x)
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }

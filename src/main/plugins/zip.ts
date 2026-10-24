@@ -15,6 +15,12 @@ const EOCD_SIG = 0x06054b50
 const CEN_SIG = 0x02014b50
 const LOC_SIG = 0x04034b50
 const MAX_COMMENT = 0xffff
+/**
+ * 单个条目解压后的硬上限（64MiB）。插件包只含 js/json 与小图标，实测远小于 1MiB。
+ * 中央目录里的 uncompressedSize 是打包方写入的、可被伪造的字段：它只能当校验值，
+ * 绝不能当分配依据——否则一个几百 KB 的条目能解出几 GB，直接打爆主进程。
+ */
+const MAX_ENTRY_UNCOMPRESSED = 64 * 1024 * 1024
 
 export interface ZipEntry {
   fileName: string
@@ -91,8 +97,16 @@ export function readZipEntry(buf: Buffer, entry: ZipEntry): Buffer {
 
   if (entry.compressionMethod === 0) return Buffer.from(raw)
   if (entry.compressionMethod === 8) {
-    // zip 存的是裸 deflate 流（无 zlib 头），必须用 inflateRaw
-    const out = inflateRawSync(raw)
+    // 先按声明值拦一道：声明值本身就超限的条目连 zlib 都不用进
+    if (entry.uncompressedSize > MAX_ENTRY_UNCOMPRESSED) {
+      throw new Error(
+        `zip 条目解压后过大（声明 ${entry.uncompressedSize} 字节，上限 ${MAX_ENTRY_UNCOMPRESSED}）：${entry.fileName}`
+      )
+    }
+    // zip 存的是裸 deflate 流（无 zlib 头），必须用 inflateRaw。
+    // maxOutputLength 让 zlib 在超限时立刻中止，而不是先把整份解压结果分配进内存——
+    // 声明值可以撒谎（谎报 1KB、实际解出 1GB），这一层才是真正的兜底。
+    const out = inflateRawSync(raw, { maxOutputLength: MAX_ENTRY_UNCOMPRESSED })
     if (entry.uncompressedSize && out.byteLength !== entry.uncompressedSize) {
       throw new Error(`zip 条目解压后大小不符：${entry.fileName}`)
     }

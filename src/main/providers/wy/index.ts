@@ -247,6 +247,9 @@ export class WyProvider extends BaseProvider {
   }
 
   async getArtistSongs(artistId: string, page = 0, size = 30): Promise<MusicListResult> {
+    // 该接口只返回歌手热门榜的固定一批：offset / limit 被忽略（offset=30 仍返回同样那批），
+    // more 恒为 true。所以它无法翻页——若把 more 当「还有下一页」，前端加载更多会无限
+    // 追加同一批。这里恒定 hasNext: false 让前端停止；top 只控制条数，保留。
     const json = await eapiPost('/api/v1/artist/top/song', {
       id: String(artistId),
       order: 'hot',
@@ -259,7 +262,7 @@ export class WyProvider extends BaseProvider {
       .map((s: any) => parseTrackInfo(s))
       .filter((x: any): x is NeteaseMusicItem => !!x)
     const result = await this.enrichAll(items)
-    return { source: 'wy', hasNext: !!json.more, page, size, result }
+    return { source: 'wy', hasNext: false, page, size, result }
   }
 
   supportsArtistAlbums(): boolean {

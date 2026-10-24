@@ -525,13 +525,24 @@ export class KgProvider extends BaseProvider {
       }
     }).catch(() => null)
     if (!json || json.error_code !== 0) return
-    const data = json.data ?? []
-    data.forEach((d: any, i: number) => {
+    const data = json.data
+    // 响应的顺序/项数与请求时的 resource 不保证一一对应（缺项、relate 附加项都会错位），
+    // 按下标回填会把 A 的封面贴到 B 上。请求侧标识是 items[].hash，响应侧是 data[].hash
+    // （实测 media.store 原样回显请求的 hash，不在 info 里），按 hash 建表再查。
+    if (!Array.isArray(data)) return
+    const covers = new Map<string, string>()
+    for (const d of data) {
       const info = d?.info
-      if (info?.image && items[i]) {
-        const sz = info.imgsize?.[0] ?? 240
-        items[i].cover = String(info.image).replace('{size}', String(sz))
-      }
-    })
+      const hash = typeof d?.hash === 'string' ? d.hash.trim().toLowerCase() : ''
+      if (!hash || !info?.image) continue
+      const sz = info.imgsize?.[0] ?? 240
+      covers.set(hash, String(info.image).replace('{size}', String(sz)))
+    }
+    if (covers.size === 0) return
+    for (const it of items) {
+      // 标识对不上就跳过，绝不退回下标
+      const cover = it.hash ? covers.get(it.hash.trim().toLowerCase()) : undefined
+      if (cover) it.cover = cover
+    }
   }
 }
