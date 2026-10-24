@@ -484,6 +484,13 @@ impl SharedPcmQueue {
 pub enum NativeOutputError {
     UnsupportedPlatform,
     NoOutputDevice,
+    /// A device was named explicitly and is not present on the host.
+    ///
+    /// Distinct from [`Self::NoOutputDevice`] because the two need opposite
+    /// reactions: this one means the *named* device is gone (the caller can
+    /// re-enumerate or ask again), while that one means the host has no audio
+    /// output at all.
+    DeviceNotFound(String),
     Device(String),
     Stream(String),
     UnsupportedSampleFormat(String),
@@ -496,6 +503,9 @@ impl std::fmt::Display for NativeOutputError {
                 write!(f, "native audio output is unavailable on this platform")
             }
             Self::NoOutputDevice => write!(f, "no default output device is available"),
+            Self::DeviceNotFound(name) => {
+                write!(f, "audio output device not found: {name}")
+            }
             Self::Device(message) => write!(f, "audio device error: {message}"),
             Self::Stream(message) => write!(f, "audio output stream error: {message}"),
             Self::UnsupportedSampleFormat(format) => {
@@ -511,7 +521,16 @@ impl std::error::Error for NativeOutputError {}
 #[serde(rename_all = "camelCase")]
 pub struct NativeOutputSnapshot {
     pub format: PcmFormat,
+    /// Device actually opened. When `device_fell_back` is true this is *not*
+    /// the device the caller asked for.
     pub device_name: Option<String>,
+    /// Device the caller asked for, before any fallback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_device_name: Option<String>,
+    /// True when the requested device was missing and the system default was
+    /// opened in its place. Silently substituting the default made a failed
+    /// device selection indistinguishable from a successful one.
+    pub device_fell_back: bool,
     pub running: bool,
     pub is_exclusive: bool,
     pub queued_frames: usize,
@@ -527,6 +546,8 @@ pub struct NativeOutputController {
     queue: SharedPcmQueue,
     format: PcmFormat,
     device_name: Option<String>,
+    requested_device_name: Option<String>,
+    device_fell_back: bool,
     running: bool,
     is_exclusive: bool,
     #[cfg(windows)]
@@ -538,6 +559,8 @@ impl std::fmt::Debug for NativeOutputController {
         f.debug_struct("NativeOutputController")
             .field("format", &self.format)
             .field("device_name", &self.device_name)
+            .field("requested_device_name", &self.requested_device_name)
+            .field("device_fell_back", &self.device_fell_back)
             .field("running", &self.running)
             .field("is_exclusive", &self.is_exclusive)
             .finish_non_exhaustive()
@@ -549,29 +572,65 @@ impl NativeOutputController {
         Self::open_device(None, false, capacity_frames)
     }
 
+    /// Open a device, falling back to the system default when
+    /// `target_device_name` is not present on the host.
+    ///
+    /// The substitution is recorded in the snapshot (`device_fell_back`) rather
+    /// than being applied silently; use [`Self::open_device_strict`] when a
+    /// missing device must be an error.
     pub fn open_device(
         target_device_name: Option<&str>,
         exclusive: bool,
         capacity_frames: usize,
     ) -> Result<Self, NativeOutputError> {
+        Self::open_device_impl(target_device_name, exclusive, capacity_frames, false)
+    }
+
+    /// Open exactly `target_device_name`, or fail with
+    /// [`NativeOutputError::DeviceNotFound`].
+    ///
+    /// Falling back to the default device here would hand the caller a working
+    /// stream that plays out of the wrong hardware — a failure that is
+    /// impossible to observe from the outside once the handle is returned.
+    pub fn open_device_strict(
+        target_device_name: Option<&str>,
+        exclusive: bool,
+        capacity_frames: usize,
+    ) -> Result<Self, NativeOutputError> {
+        Self::open_device_impl(target_device_name, exclusive, capacity_frames, true)
+    }
+
+    fn open_device_impl(
+        target_device_name: Option<&str>,
+        exclusive: bool,
+        capacity_frames: usize,
+        strict: bool,
+    ) -> Result<Self, NativeOutputError> {
         #[cfg(windows)]
         {
             let host = cpal::default_host();
-            let device = if let Some(target) = target_device_name {
-                let mut found = None;
-                if let Ok(devices) = host.output_devices() {
-                    for d in devices {
-                        if d.to_string() == target {
-                            found = Some(d);
-                            break;
+            let requested_device_name = target_device_name.map(str::to_string);
+            let matched = target_device_name.and_then(|target| {
+                host.output_devices()
+                    .ok()
+                    .and_then(|devices| devices.into_iter().find(|d| d.to_string() == target))
+            });
+
+            let (device, device_fell_back) = match matched {
+                Some(device) => (device, false),
+                None => {
+                    if strict {
+                        if let Some(target) = target_device_name {
+                            return Err(NativeOutputError::DeviceNotFound(target.to_string()));
                         }
                     }
+                    let fallback = host
+                        .default_output_device()
+                        .ok_or(NativeOutputError::NoOutputDevice)?;
+                    // Only a *requested* device can be substituted for.
+                    (fallback, requested_device_name.is_some())
                 }
-                found.or_else(|| host.default_output_device())
-            } else {
-                host.default_output_device()
-            }
-            .ok_or(NativeOutputError::NoOutputDevice)?;
+            };
 
             let device_name = Some(device.to_string());
             let supported = device
@@ -609,6 +668,8 @@ impl NativeOutputController {
                 queue,
                 format,
                 device_name,
+                requested_device_name,
+                device_fell_back,
                 running: false,
                 is_exclusive: exclusive,
                 stream,
@@ -617,7 +678,7 @@ impl NativeOutputController {
 
         #[cfg(not(windows))]
         {
-            let _ = (target_device_name, exclusive, capacity_frames);
+            let _ = (target_device_name, exclusive, capacity_frames, strict);
             Err(NativeOutputError::UnsupportedPlatform)
         }
     }
@@ -662,6 +723,8 @@ impl NativeOutputController {
         NativeOutputSnapshot {
             format: self.format,
             device_name: self.device_name.clone(),
+            requested_device_name: self.requested_device_name.clone(),
+            device_fell_back: self.device_fell_back,
             running: self.running,
             is_exclusive: self.is_exclusive,
             queued_frames: self.queued_frames(),
@@ -683,6 +746,8 @@ impl NativeOutputController {
 
         self.format = new_controller.format;
         self.device_name = new_controller.device_name;
+        self.requested_device_name = new_controller.requested_device_name;
+        self.device_fell_back = new_controller.device_fell_back;
         self.is_exclusive = new_controller.is_exclusive;
         #[cfg(windows)]
         {
@@ -945,6 +1010,15 @@ impl NativeAudioDecoder {
         }
     }
 
+    /// Local-file twin of `StreamDecoder`'s inline packet conversion in
+    /// `crates/aurora-audio/src/stream_decoder.rs` (`decode_next_chunk`).
+    ///
+    /// The two are deliberately *not* merged: this one takes the format from the
+    /// track and divides unconditionally, while the streaming path guards
+    /// `channels > 0` because a partially probed remote track can report zero
+    /// channels. Sharing one helper would have to reintroduce that guard here,
+    /// and a local file with zero channels is a real error that must not be
+    /// silently flattened to zero frames.
     fn chunk_from_audio(format: PcmFormat, audio: GenericAudioBufferRef<'_>) -> DecodedPcmChunk {
         let mut samples = vec![0.0; audio.samples_interleaved()];
         audio.copy_to_slice_interleaved(&mut samples);
@@ -964,12 +1038,21 @@ pub enum NativePlaybackStatus {
     Paused,
     Playing,
     Ended,
+    /// The worker stopped on a decode error.
+    ///
+    /// This used to be reported as [`Self::Ended`], which is indistinguishable
+    /// from a track that played to completion — a corrupted file looked like a
+    /// finished one, and the caller had no reason to retry or report.
+    Error,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativePlaybackSnapshot {
     pub status: NativePlaybackStatus,
+    /// Why the engine reached [`NativePlaybackStatus::Error`].
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
     pub position_ms: u64,
     pub duration_ms: Option<u64>,
     pub format: PcmFormat,
@@ -1092,6 +1175,7 @@ struct NativeWorkerState {
     status: NativePlaybackStatus,
     position_frames: u64,
     skip_frames: u64,
+    last_error: Option<String>,
 }
 
 /// A complete local-file playback session for native adapters.
@@ -1121,6 +1205,24 @@ impl std::fmt::Debug for NativePlaybackEngine {
     }
 }
 
+/// Reason a decoded chunk cannot be fed to the output stage.
+///
+/// A decoder that changes its output format mid-stream invalidates every
+/// downstream assumption at once: the resample ratio, the interleaved frame
+/// size and the skip_frames arithmetic all assume source_format. The worker
+/// used to report this as Ended, which is indistinguishable from a track that
+/// played to completion, so callers advanced to the next track instead of
+/// surfacing a broken stream. Returns None when the chunk matches.
+fn chunk_format_mismatch(expected: PcmFormat, actual: PcmFormat) -> Option<String> {
+    if expected == actual {
+        return None;
+    }
+    Some(format!(
+        "decoder switched output format mid-stream: expected {} ch @ {} Hz, got {} ch @ {} Hz",
+        expected.channels, expected.sample_rate, actual.channels, actual.sample_rate
+    ))
+}
+
 impl NativePlaybackEngine {
     pub fn open(path: impl AsRef<Path>) -> Result<Self, NativePlaybackError> {
         let path = path.as_ref().to_path_buf();
@@ -1139,6 +1241,7 @@ impl NativePlaybackEngine {
                     status: NativePlaybackStatus::Paused,
                     position_frames: 0,
                     skip_frames: 0,
+                    last_error: None,
                 }),
                 Condvar::new(),
             )),
@@ -1159,6 +1262,7 @@ impl NativePlaybackEngine {
         let position_frames = state.position_frames.saturating_add(consumed_source_frames);
         NativePlaybackSnapshot {
             status: state.status,
+            last_error: state.last_error.clone(),
             position_ms: position_frames
                 .saturating_mul(1_000)
                 .saturating_div(u64::from(self.source_format.sample_rate)),
@@ -1187,6 +1291,7 @@ impl NativePlaybackEngine {
         {
             let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             state.status = NativePlaybackStatus::Playing;
+            state.last_error = None;
         }
         wake.notify_all();
         if self.worker.is_none() {
@@ -1217,6 +1322,7 @@ impl NativePlaybackEngine {
         state.status = NativePlaybackStatus::Idle;
         state.position_frames = 0;
         state.skip_frames = 0;
+        state.last_error = None;
         self.decoder = Some(NativeAudioDecoder::open(&self.path)?);
         Ok(())
     }
@@ -1243,6 +1349,7 @@ impl NativePlaybackEngine {
             .map_or(target, |duration| target.min(duration));
         state.skip_frames = state.position_frames;
         state.status = NativePlaybackStatus::Paused;
+        state.last_error = None;
         drop(state);
         self.decoder = Some(decoder);
         if was_playing {
@@ -1300,10 +1407,14 @@ impl NativePlaybackEngine {
                     break;
                 }
                 Ok(Some(chunk)) => {
-                    if chunk.format != format {
+                    if let Some(reason) = chunk_format_mismatch(format, chunk.format) {
                         let mut state =
                             lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                        state.status = NativePlaybackStatus::Ended;
+                        // A format switch is a broken stream, not a finished
+                        // one: Ended would let the caller advance to the next
+                        // track and never learn that audio stopped mid-file.
+                        state.status = NativePlaybackStatus::Error;
+                        state.last_error = Some(reason);
                         wake.notify_all();
                         break;
                     }
@@ -1325,9 +1436,13 @@ impl NativePlaybackEngine {
                     wake.notify_all();
                     break;
                 }
-                Err(_) => {
+                Err(error) => {
                     let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-                    state.status = NativePlaybackStatus::Ended;
+                    state.status = NativePlaybackStatus::Error;
+                    // `play` refuses to start from `Ended`, so reporting a
+                    // decode failure as `Ended` also made it look final; the
+                    // message is what tells the caller it can be retried.
+                    state.last_error = Some(error.to_string());
                     wake.notify_all();
                     break;
                 }
@@ -1520,6 +1635,91 @@ mod tests {
         ));
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn device_selection_reports_missing_device_instead_of_silently_falling_back() {
+        const MISSING: &str = "aurora-audio-no-such-device-9f3c";
+
+        // Lenient path: still opens something, but the substitution is visible.
+        let lenient = super::NativeOutputController::open_device(Some(MISSING), false, 1024)
+            .expect("the system default device must still open");
+        let snapshot = lenient.snapshot();
+        assert!(
+            snapshot.device_fell_back,
+            "opening the default device in place of a named one must be flagged"
+        );
+        assert_eq!(snapshot.requested_device_name.as_deref(), Some(MISSING));
+        assert_ne!(snapshot.device_name.as_deref(), Some(MISSING));
+
+        // Strict path: refuses instead of substituting.
+        match super::NativeOutputController::open_device_strict(Some(MISSING), false, 1024) {
+            Err(super::NativeOutputError::DeviceNotFound(name)) => assert_eq!(name, MISSING),
+            other => panic!("expected DeviceNotFound for a missing device, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn playback_engine_reports_decode_failure_as_error_with_reason() {
+        // The header promises far more audio than the file contains, so the
+        // probe succeeds and the failure lands inside the worker's decode step
+        // - exactly the path that used to be reported as `Ended`.
+        let path = std::env::temp_dir().join(format!(
+            "aurora-audio-truncated-{}-{}.wav",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock before epoch")
+                .as_nanos()
+        ));
+        let declared_data_len: u32 = 400_000;
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(36u32.saturating_add(declared_data_len)).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&44_100u32.to_le_bytes());
+        bytes.extend_from_slice(&176_400u32.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&declared_data_len.to_le_bytes());
+        bytes.extend_from_slice(&[0u8; 200]);
+        fs::write(&path, &bytes).expect("write truncated wav");
+
+        let opened = super::NativePlaybackEngine::open(&path);
+        let mut engine = match opened {
+            Ok(engine) => engine,
+            Err(error) => {
+                let _ = fs::remove_file(&path);
+                panic!("the probe must accept the header, got: {error}");
+            }
+        };
+        engine.play().expect("play should start the worker");
+
+        let mut snapshot = engine.snapshot();
+        for _ in 0..400 {
+            if matches!(snapshot.status, super::NativePlaybackStatus::Error) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            snapshot = engine.snapshot();
+        }
+
+        let reason = snapshot.last_error.clone();
+        drop(engine);
+        let _ = fs::remove_file(&path);
+
+        assert!(
+            matches!(snapshot.status, super::NativePlaybackStatus::Error),
+            "a decode failure must not be reported as Ended, got {:?}",
+            snapshot.status
+        );
+        let reason = reason.expect("the decode failure reason must survive into the snapshot");
+        assert!(!reason.is_empty(), "the failure reason must not be empty");
+    }
+
     #[test]
     fn decodes_small_pcm_wav_without_loading_the_track() {
         let path = std::env::temp_dir().join(format!(
@@ -1566,5 +1766,74 @@ mod tests {
         assert!(decoded.iter().all(|sample| (-1.0..=1.0).contains(sample)));
 
         fs::remove_file(path).expect("remove test wav");
+    }
+}
+/// Guards the worker branch that used to report a mid-stream format switch as
+/// `Ended`. The check reads the shipped source so a regression that rewrites
+/// the branch is caught even though a real decoder cannot be made to switch
+/// formats on demand.
+#[cfg(test)]
+mod format_mismatch_tests {
+    use super::chunk_format_mismatch;
+    use super::PcmFormat;
+
+    #[test]
+    fn matching_format_reports_no_problem() {
+        let format = PcmFormat {
+            sample_rate: 44_100,
+            channels: 2,
+        };
+        assert_eq!(chunk_format_mismatch(format, format), None);
+    }
+
+    #[test]
+    fn mismatched_format_names_both_expected_and_actual() {
+        let expected = PcmFormat {
+            sample_rate: 44_100,
+            channels: 2,
+        };
+        let actual = PcmFormat {
+            sample_rate: 48_000,
+            channels: 1,
+        };
+        let reason = chunk_format_mismatch(expected, actual).expect("a mismatch must report");
+        assert!(
+            reason.contains("expected 2 ch @ 44100 Hz"),
+            "expected format missing from {reason}"
+        );
+        assert!(
+            reason.contains("got 1 ch @ 48000 Hz"),
+            "actual format missing from {reason}"
+        );
+    }
+
+    #[test]
+    fn format_switch_branch_reports_error_not_ended() {
+        let source = include_str!("lib.rs");
+        let branch_start = source
+            .find("Ok(Some(chunk)) => {")
+            .expect("the worker chunk branch must exist");
+        let rest = &source[branch_start..];
+        let branch_end = rest
+            .find("Ok(None) => {")
+            .expect("the worker end-of-stream branch must follow the chunk branch");
+        let branch = &rest[..branch_end];
+
+        assert!(
+            branch.contains("chunk_format_mismatch(format, chunk.format)"),
+            "the worker must check the chunk format before using it"
+        );
+        assert!(
+            branch.contains("NativePlaybackStatus::Error"),
+            "a format switch must surface as Error"
+        );
+        assert!(
+            !branch.contains("NativePlaybackStatus::Ended"),
+            "a format switch must not be reported as a finished stream"
+        );
+        assert!(
+            branch.contains("state.last_error = Some(reason)"),
+            "the reason must reach the snapshot instead of being dropped"
+        );
     }
 }

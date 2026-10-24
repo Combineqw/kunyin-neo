@@ -170,6 +170,8 @@ pub struct StreamDecoder {
     state: StreamDecodeState,
     decoded_frames: u64,
     min_probe_bytes: usize,
+    /// Consecutive `ResetRequired` rebuilds since the last successful decode.
+    reset_recoveries: u32,
 }
 
 impl StreamDecoder {
@@ -192,6 +194,7 @@ impl StreamDecoder {
             state: StreamDecodeState::AwaitingHeader,
             decoded_frames: 0,
             min_probe_bytes: 44, // Minimal WAV header size, MP3/FLAC will expand naturally
+            reset_recoveries: 0,
         }
     }
 
@@ -407,23 +410,36 @@ impl StreamDecoder {
             return Ok(StreamDecodeOutput::NeedMoreData);
         }
 
-        let format_reader = match &mut self.format_reader {
-            Some(reader) => reader,
-            None => return Ok(StreamDecodeOutput::NeedMoreData),
-        };
-
         loop {
-            let packet = match format_reader.next_packet() {
+            // The reader borrow stays inside this statement so that the
+            // ResetRequired arm below can rebuild the decoder on `self`.
+            let next_packet = match &mut self.format_reader {
+                Some(reader) => reader.next_packet(),
+                None => return Ok(StreamDecodeOutput::NeedMoreData),
+            };
+
+            let packet = match next_packet {
                 Ok(Some(packet)) => packet,
                 Ok(None) => {
                     self.state = StreamDecodeState::EndOfStream;
                     return Ok(StreamDecodeOutput::EndOfStream);
                 }
                 Err(SymphoniaError::ResetRequired) => {
-                    self.state = StreamDecodeState::EndOfStream;
-                    return Ok(StreamDecodeOutput::EndOfStream);
+                    // Symphonia's contract for ResetRequired is "re-examine the
+                    // track list, re-create every decoder, then continue" - not
+                    // "the media ended". Reporting EndOfStream here truncated
+                    // chained / format-switching streams at the first segment.
+                    self.rebuild_decoder_after_reset()?;
+                    continue;
                 }
-                Err(SymphoniaError::IoError(_)) => {
+                Err(SymphoniaError::IoError(error)) => {
+                    if error.kind() == io::ErrorKind::WouldBlock {
+                        // The cache has a hole at the cursor, not an end: this
+                        // is the retryable signal StreamCache::read emits for an
+                        // unbuffered HTTP Range gap.
+                        self.state = StreamDecodeState::Underflow;
+                        return Ok(StreamDecodeOutput::NeedMoreData);
+                    }
                     if at_eof {
                         self.state = StreamDecodeState::EndOfStream;
                         return Ok(StreamDecodeOutput::EndOfStream);
@@ -461,6 +477,9 @@ impl StreamDecoder {
                         0
                     };
                     self.decoded_frames = self.decoded_frames.saturating_add(frames as u64);
+                    // Real progress: a chained stream may legitimately reset
+                    // once per segment, so only *consecutive* resets are capped.
+                    self.reset_recoveries = 0;
                     self.state = StreamDecodeState::Decoding;
                     return Ok(StreamDecodeOutput::Chunk(DecodedPcmChunk {
                         format: pcm_format,
@@ -477,6 +496,64 @@ impl StreamDecoder {
                     self.state = StreamDecodeState::Failed;
                     return Err(err.into());
                 }
+            }
+        }
+    }
+
+    /// Maximum number of *consecutive* decoder rebuilds tolerated without a
+    /// single decoded packet.
+    const MAX_RESET_RECOVERIES: u32 = 8;
+
+    /// Re-create the decoder after `ResetRequired`.
+    ///
+    /// Symphonia raises `ResetRequired` when the track list changes mid-stream
+    /// (chained streams, container or codec switches). Its documented contract
+    /// is to re-examine the tracks, rebuild every decoder and keep decoding, so
+    /// this must never be reported as end-of-stream. The rebuild count is
+    /// bounded so a container that resets on every packet cannot spin forever;
+    /// the counter is cleared as soon as a packet decodes.
+    fn rebuild_decoder_after_reset(&mut self) -> Result<(), StreamDecodeError> {
+        if self.reset_recoveries >= Self::MAX_RESET_RECOVERIES {
+            self.state = StreamDecodeState::Failed;
+            return Err(StreamDecodeError::Decoder(format!(
+                "stream asked for more than {} decoder rebuilds without producing a packet",
+                Self::MAX_RESET_RECOVERIES
+            )));
+        }
+        self.reset_recoveries += 1;
+
+        // Scoped so the reader borrow ends before the decoder is replaced.
+        let (track_id, codec_params) = {
+            let format_reader = self.format_reader.as_mut().ok_or_else(|| {
+                StreamDecodeError::Invalid("cannot rebuild a decoder before the stream is probed".to_string())
+            })?;
+            let track = format_reader
+                .default_track(TrackType::Audio)
+                .ok_or(StreamDecodeError::NoAudioTrack)?;
+            let codec_params = track
+                .codec_params
+                .as_ref()
+                .and_then(|params| params.audio())
+                .cloned()
+                .ok_or_else(|| {
+                    StreamDecodeError::Unsupported("track has no audio parameters".to_string())
+                })?;
+            (track.id, codec_params)
+        };
+
+        let made = symphonia::default::get_codecs()
+            .make_audio_decoder(&codec_params, &AudioDecoderOptions::default());
+
+        match made {
+            Ok(decoder) => {
+                self.track_id = track_id;
+                self.decoder = Some(decoder);
+                self.state = StreamDecodeState::Ready;
+                Ok(())
+            }
+            Err(error) => {
+                self.state = StreamDecodeState::Failed;
+                Err(StreamDecodeError::Unsupported(error.to_string()))
             }
         }
     }
@@ -540,6 +617,7 @@ impl StreamDecoder {
             self.decoded_frames = (target_ms * u64::from(info.format.sample_rate)) / 1000;
         }
 
+        self.reset_recoveries = 0;
         self.state = StreamDecodeState::Ready;
         Ok(())
     }
@@ -708,6 +786,86 @@ mod tests {
         let output2 = decoder.decode_next_chunk().unwrap();
         assert!(matches!(output2, StreamDecodeOutput::Chunk(_)));
         assert_eq!(decoder.state(), StreamDecodeState::Decoding);
+    }
+
+    #[test]
+    fn stream_decoder_rebuilds_decoder_after_reset_required_instead_of_ending() {
+        let wav_data = build_test_wav_bytes(80);
+        let mut cache = StreamCache::new("test-reset", 1024 * 1024, None);
+        cache.set_total_length(wav_data.len() as u64);
+        cache.write_chunk(0, &wav_data).unwrap();
+
+        let (mut decoder, _shared) = StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
+        let info = decoder.try_probe().unwrap().unwrap();
+        let track_id_before = decoder.track_id;
+        assert_eq!(decoder.state(), StreamDecodeState::Ready);
+
+        // This is the branch ResetRequired now takes: it must rebuild and keep
+        // the stream alive rather than reporting EndOfStream.
+        decoder.rebuild_decoder_after_reset().unwrap();
+        assert_eq!(decoder.state(), StreamDecodeState::Ready);
+        assert_eq!(decoder.track_id, track_id_before);
+        assert_eq!(decoder.info().map(|i| i.format), Some(info.format));
+
+        // And the rebuilt decoder still decodes the rest of the file.
+        let mut frames = 0;
+        while let Ok(output) = decoder.decode_next_chunk() {
+            match output {
+                StreamDecodeOutput::Chunk(chunk) => frames += chunk.frames,
+                StreamDecodeOutput::EndOfStream | StreamDecodeOutput::NeedMoreData => break,
+            }
+        }
+        assert_eq!(frames, 40);
+    }
+
+    #[test]
+    fn stream_decoder_caps_consecutive_reset_rebuilds() {
+        let wav_data = build_test_wav_bytes(80);
+        let mut cache = StreamCache::new("test-reset-cap", 1024 * 1024, None);
+        cache.set_total_length(wav_data.len() as u64);
+        cache.write_chunk(0, &wav_data).unwrap();
+
+        let (mut decoder, _shared) = StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
+        decoder.try_probe().unwrap().unwrap();
+
+        for attempt in 1..=StreamDecoder::MAX_RESET_RECOVERIES {
+            assert!(
+                decoder.rebuild_decoder_after_reset().is_ok(),
+                "rebuild {attempt} should still be allowed"
+            );
+        }
+        let error = decoder.rebuild_decoder_after_reset().unwrap_err();
+        assert!(
+            error.to_string().contains("without producing a packet"),
+            "unexpected error: {error}"
+        );
+        assert_eq!(decoder.state(), StreamDecodeState::Failed);
+    }
+
+    #[test]
+    fn stream_decoder_treats_cache_underrun_as_need_more_data() {
+        let wav_data = build_test_wav_bytes(200);
+        let mut cache = StreamCache::new("test-underrun", 1024 * 1024, None);
+        // No total length: exactly the production shape of a remote stream.
+        cache.write_chunk(0, &wav_data[..44]).unwrap();
+
+        let (mut decoder, shared) = StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
+        decoder.set_min_probe_bytes(16);
+        assert!(decoder.try_probe().unwrap().is_some());
+
+        // The cache answers WouldBlock for the hole behind the header; the
+        // decoder must translate that into a retry, never into end-of-stream.
+        let output = decoder.decode_next_chunk().unwrap();
+        assert_eq!(output, StreamDecodeOutput::NeedMoreData);
+        assert_eq!(decoder.state(), StreamDecodeState::Underflow);
+
+        // Filling the hole resumes decoding.
+        {
+            let mut guard = shared.lock().unwrap();
+            guard.write_chunk(44, &wav_data[44..]).unwrap();
+        }
+        let output2 = decoder.decode_next_chunk().unwrap();
+        assert!(matches!(output2, StreamDecodeOutput::Chunk(_)));
     }
 
     #[test]
