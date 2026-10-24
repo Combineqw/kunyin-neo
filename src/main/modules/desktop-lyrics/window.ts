@@ -5,7 +5,7 @@
  * 置顶刷新、任务栏切换、位置尺寸持久化与屏幕边界限制；歌词渲染继续使用坤音的
  * music-lyric-player 动画栈。
  */
-import { BrowserWindow, ipcMain, screen, type Rectangle } from 'electron'
+import { BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
 import { IpcChannels, type AppSettings, type DesktopLyricState, type MiniPlayerCommand } from '@common'
@@ -13,6 +13,7 @@ import { getSettings, updateSettings } from '../../store/settings'
 import { getMainWindow } from '../../windows/main'
 import { appEvent } from '../../core/events'
 import { sendToAllRenderers } from '../../ipc/helpers'
+import { installWindowBoundary } from '../../windows/navigation-guard'
 
 let lyricWindow: BrowserWindow | null = null
 /** 最近一次状态，新窗口打开时立即回灌 */
@@ -168,6 +169,19 @@ function createLyricWindow(): BrowserWindow {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
       backgroundThrottling: false
+    }
+  })
+
+  // 导航边界：本窗口加载同源本地页面，页面内跳转/服务端重定向一律默认拒绝，
+  // 外链只放行 http/https 并交给系统浏览器（原先这里没有任何 window.open 守卫）。
+  installWindowBoundary(win, {
+    windowLabel: 'desktop-lyric',
+    isDev: is.dev,
+    devServerUrl: process.env['ELECTRON_RENDERER_URL'] ?? null,
+    rendererRoot: join(__dirname, '../renderer'),
+    openExternal: (url: string): Promise<void> => shell.openExternal(url),
+    onDiagnostic: (event: string, details: Record<string, unknown>): void => {
+      console.error('[desktop-lyric]', event, details)
     }
   })
 
