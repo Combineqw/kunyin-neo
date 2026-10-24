@@ -1,0 +1,1218 @@
+【kunyin-neo 项目记忆 v5.60 — 2026-10-11】
+（整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
+  旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
+  v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
+  v4.7 M0 收尾记档：2026-09-26；v4.8 M1 接入记档：2026-09-27；
+  v4.9 M2 进度岛记档：2026-09-27；v5.0 M3 地基批记档：2026-09-27；
+  v5.1 M4 四季极光主题记档：2026-09-27；v5.2 M5 F1 本地信息补全记档：2026-09-27；
+  v5.3 M5 F1.5 ReplayGain 记档：2026-09-27；v5.4 M5 F3' 曲库管家记档：2026-09-27；
+  v5.5 M5 F2 聚合搜索交互与六源编排记档：2026-09-27；
+  v5.6 M5 F4' WASAPI 独占评估记档：2026-09-27；
+  v5.7 M6 Rust 核心双绑定记档：2026-09-27；
+  v5.8 M7 终版构建与发布核验记档：2026-09-27；
+  v5.9 M8 UI 材质与详情滚动修订记档：2026-09-30；
+  v5.10 M9 Rust 原生纵向切片记档：2026-10-01；
+  v5.11 M10 Rust SQLite 曲库与 Lofty 标签桥接记档：2026-10-01；
+  v5.12 M11 本地元数据读路径桥接记档：2026-10-01；v5.13 M12 Rust 原生音频标签写入影子路径记档：2026-10-01；
+  v5.14 M13 UI 材质、迷你播放器与歌单详情滚动修订记档：2026-10-01；
+  v5.15 M14 iOS 圆角与长列表性能修订记档：2026-10-01；
+  v5.16 M15 高频桥接与长列表降压修订记档：2026-10-01；
+  v5.17 M16 冬季浅色与歌词桥接降频修订记档：2026-10-01；
+  v5.18 M17 播放进度落盘降频修订记档：2026-10-01；
+  v5.19 M18 Rust 播放会话边界记档：2026-10-01；
+  v5.20 M19 Electron 播放影子桥记档：2026-10-01；
+  v5.21 M20 Rust 音频边界记档：2026-10-01；
+  v5.22 M21 Rust 本地音频解码记档：2026-10-02；
+  v5.23 M22 Windows WASAPI 共享输出边界记档：2026-10-02；
+  v5.24 M23 Rust 本地播放纵向切片记档：2026-10-02；
+  v5.25 M24 Rust QMC2 分块解密记档：2026-10-02；v5.26 M25 Rust 下载解密降内存记档：2026-10-02；
+  v5.27 M26 Rust FTS5 本地曲库搜索记档：2026-10-02；v5.28 M27 运行时桥接降压记档：2026-10-02；
+  v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
+  v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11）
+
+◆ M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环 (Local Music Fuzzy Matcher Engine & Download File Header Sniffing Downsink to Rust)（2026-10-11，事实与回执）
+- 用户核心指示：“我说基于全功能桌面版的基础上，慢慢迁移到rust，纯rust版效果令人感到失望”、“继续将全功能版的重度后台业务迁移至 Rust”：
+  · 坚定贯彻全功能桌面版（Vue 3 + Apple Design 精美毛玻璃界面）为核心产品的方针，彻底摒弃 Win32 GDI 自绘路线，将 CPU/内存/正则/高频密集型重度业务逐层下沉至 Rust (`aurora-core`, `aurora-native`)；
+  · 本地曲库高性能模糊匹配引擎全量下沉 Rust (`crates/aurora-core/src/matcher.rs`)：
+    1. Unicode 感知与 NFKC 归一化文本清洗算法 `normalize_music_text`：原生处理全角字符映射半角、大写转小写、精准正则边界剔除 `\b(?:feat|ft)\.?\b` 并过滤非字母数字字符，杜绝 V8 GC 压力与正则回溯；
+    2. 多歌手关系判定与包含算法 `artists_match`：原生支持歌手精准匹配、交集匹配与多歌手子串包含判定；
+    3. 唯一候选确定性筛选与歧义仲裁算法 `select_enrichment_candidate`：严格执行标题归一化绝对一致、歌手包含判定、时长秒级容差 (5000ms) 仲裁，歧义与多结果时安全返回 None，保持与前端 TypeScript 100% 行为契约一致；
+    4. 模糊匹配距离与相似度评分引擎 `score_music_match`：基于 Levenshtein 编辑距离、子串覆盖率与时长偏差惩罚矩阵输出高精度评分 (0.0..=1.0)；
+    5. 候选列表优选排序算法 `rank_enrichment_candidates`：为数万首本地曲库的高并发跨平台（网易/QQ/酷狗/酷我）富化提供毫秒级批量排序输出；
+  · 下载管理模块文件头嗅探与格式解析下沉 Rust (`crates/aurora-core/src/download.rs`)：
+    1. 真实容器扩展名嗅探器 `sniff_audio_extension_file` & `sniff_audio_extension_bytes`：直接读取前 12 字节魔数判定 OggS (.ogg)、fLaC (.flac)、ID3 / MPEG sync (.mp3)；
+    2. FLAC STREAMINFO 块采样率与位深解析器 `parse_flac_streaminfo_tag_file` & `parse_flac_streaminfo_tag_bytes`：直接从文件头偏移量提取 20-bit 采样率与 bits-per-sample，原生输出格式化标记如 `[16Bit-44.1kHz]`、`[24Bit-96kHz]`；
+    3. 跨源换源标题归一化 `normalize_download_title` 与候选首中快速选择器 `select_alternative_candidate`；
+  · Node-API 桥接与主进程全功能版无缝接线：
+    - `crates/aurora-native` 导出 9 项新 N-API 接口：`matcher_normalize_music_text`, `matcher_artists_match`, `matcher_select_enrichment_candidate`, `matcher_score_music_match`, `matcher_rank_candidates`, `download_sniff_audio_extension`, `download_parse_flac_quality_tag`, `download_normalize_title`, `download_select_alternative_candidate`；
+    - 在 `src/main/native/bridge.ts` 与 `bridge-runtime.js` 完成强类型包装与优雅降级；
+    - `src/main/modules/local-music/match.ts` 全量接入 Rust 模糊匹配与候选筛选；
+    - `src/main/modules/download/manager.ts` 全量接入 Rust 音频嗅探、FLAC STREAMINFO 解析与换源同名筛选；
+  · 自动化质量门禁与全量验证覆盖：
+    - `crates/aurora-core` 44/44 项单元测试 100% 通过（新增 8 项测试覆盖 matcher 与 download 扩展）；
+    - `crates/aurora-native` 通过 `cargo check` 并成功编译 Release 原生动态链接库；
+    - 新增自动化测试套件 `scripts/m59-rust-heavy-backend-tests.mjs`；
+    - `npm run verify`（包含 `lint:gate`、`typecheck`、16 套核心自动化测试全绿）100% 通过；
+    - `git diff --check` 0 报错。
+
+◆ M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环 (Remote Playlist/Album/Artist Parsing Downsink to Rust & Pure Rust All-Route 100% Native View Parity)（2026-10-11，事实与回执）
+- 用户核心指示：“继续”以及“完整全功能版的ui功能比纯rust版好多了，往rust方向迁吧”、“以后还要逐渐抛弃Tauri”：
+  · 远端歌单、专辑、歌手结构化解析全量下沉 Rust (`crates/aurora-core/src/provider.rs`)：
+    1. 结构化歌单解析器 `parse_playlist_entry` & `parse_playlist_entry_json`：原生归一化网易云、QQ音乐、酷狗、酷我等平台的歌单 ID、名称、封面图、创建者与曲目数量；
+    2. 结构化专辑解析器 `parse_album_entry` & `parse_album_entry_json`：原生解析专辑 ID/MID、专辑名、唱片封面（含 QQ 音乐 `T002R300x300` 封面构造算法）、艺术家名、发行时间与曲目数；
+    3. 结构化歌手解析器 `parse_artist_entry` & `parse_artist_entry_json`：原生提取歌手 MID/ID、姓名、头像（含 QQ 音乐 `T001R300x300` 头像构造）、专辑总数与单曲总数；
+  · Node-API、TypeScript Bridge 与 Tauri 2 指令无缝穿透：
+    - `crates/aurora-native` 导出 `provider_parse_playlist_entry`、`provider_parse_album_entry`、`provider_parse_artist_entry`；
+    - 在 `src/main/native/bridge.ts` 与 `bridge-runtime.js` 封装强类型包装；
+    - `src/main/providers/wy/index.ts` 与 `src/main/providers/qq/index.ts` 全量接入 Rust 优先加速与优雅回退；
+    - `src-tauri/src/main.rs` 注册对应的三大远端元数据解析指令；
+  · 纯 Rust 原生自绘应用 (`crates/aurora-app`) 达成全部 8 大主路由 100% 原生自绘覆盖：
+    1. `LibraryViewModel` (`library_view.rs`)：本地曲库四大分类 Tab（全部曲目、专辑分类、歌手分类、本地文件夹）、曲库统计卡片（曲目总数、扫描目录数、无损率百分比、总时长）、添加音乐目录胶囊按钮、4 种排序模式与库内模糊搜索；
+    2. `FavoritesViewModel` (`favorites_view.rs`)：我的珍藏音乐 Hero 横幅（玫瑰红心徽章）、收藏歌曲统计与时长、全部播放与随机播放胶囊按钮、收藏状态即时切换；
+    3. `TrialQueueViewModel` (`trial_view.rs`)：试听列表与临时播放队列横幅、顺序播放、一键清空队列、队列上限防溢出（FIFO 100 首）与即时移除；
+    4. Win32 原生主视窗深度接线 (`window.rs` & `state.rs`)：全部 8 个 AppRoute（Discover, Search, Library, Trial, Favorites, Playlist, Settings, Lyrics）100% 显式匹配绘制，彻底消除默认粗糙回退，交互式鼠标点击热区实现完整的 Tab 切换、播放、清空等交互；
+  · 最新纯 Rust 独立安装包编译装配：
+    - Release 二进制成功构建，通过 NSIS 打包生成 `dist/kunyin-rust-1.1.0-setup.exe`（1.15 MB）；
+  · 自动化质量门禁与全量验证覆盖：
+    - `crates/aurora-core` 36/36 项单元测试 100% 通过；
+    - `crates/aurora-app` 25/25 项单元测试 100% 通过（0 编译警告）；
+    - `src-tauri` 通过 `cargo check`；
+    - 新增自动化测试 `scripts/m58-rust-full-route-migration-tests.mjs`；
+    - `npm run verify`（包含 `lint:gate`、`typecheck`、15 套核心测试全绿）100% 通过；
+    - `git diff --check` 0 报错。
+
+◆ M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移 (Provider Play URL Resolution, Quality Cascade Downsink & Pure Rust Rich UI Component Matrix)（2026-10-11，事实与回执）
+- 用户核心指示：“完整全功能版的ui功能比纯rust版好多了，往rust方向迁吧”以及“以后还要逐渐抛弃Tauri”、“继续开发”：
+  · 核心音源播放地址解析与音质降级算法深度下沉 Rust (`crates/aurora-core/src/provider.rs`)：
+    1. 结构化后端音乐 ID 原生提取器 `extract_backend_music_id`：规范处理 QQ (`mid`)、JOOX (`mid ?? id`)、酷狗 (`hash` 小写化规范)、网易云与其他平台 (`id`)；
+    2. 多级音质优选降级选择器 `select_optimal_quality`：严格依照权重序列（母带/全景声 50 > Hi-Res 40 > FLAC 30 > 320k 20 > 128k 10）从可用音质集合中挑选最高保真度音质，无可用时平滑优雅降级至首选音质；
+    3. 媒体播放响应结构化解析器 `parse_media_info_response` & `parse_media_info_response_json`：原生解析 URL、过期时间戳、成功标志与加密认证元数据；
+  · Node-API 与 Tauri 2 双宿主导出与平滑接管 (`crates/aurora-native` & `src-tauri/src/main.rs`)：
+    - `crates/aurora-native` 导出 `provider_extract_backend_music_id`、`provider_select_optimal_quality`、`provider_parse_media_info_response`；
+    - 在 `src/main/native/bridge.ts` 与 `bridge-runtime.js` 封装强类型包装，并在 `src/main/providers/getUrl.ts` 接入 Rust 优先加速与优雅回退；
+    - `src-tauri/src/main.rs` 注册 `provider_extract_backend_music_id`、`provider_select_optimal_quality`、`provider_parse_media_info_response` 指令；
+  · 纯 Rust 原生自绘应用四大全功能 UI 组件全面构建 (`crates/aurora-app/src/components/`)：
+    1. `RecommendViewModel` (`recommend_view.rs`)：每日推荐 Hero 橫幅、心动模式（Radar/Daily/Trending）流派切换、推荐歌单响应式网格与新歌速递列表；
+    2. `PlaylistDetailViewModel` (`playlist_detail_view.rs`)：歌单封面 Banner、播放全部与收藏胶囊按钮、歌单内实时曲目搜索与总播放时长统计；
+    3. `EqVisualizerModel` (`eq_modal.rs`)：10 段双二阶 IIR 图示均衡器（31Hz~16kHz）、频响曲线采样点生成、内置预设（摇滚/流行/古典/爵士/电子/低音增强）无缝切换；
+    4. `MiniPlayerViewModel` (`mini_player.rs`)：340x110 纯原生极简悬浮视窗、黑胶唱片平滑旋转角度推进、双行歌词视差滚动与毛玻璃透明度调节；
+  · Win32 原生主视窗深度接线与事件路由 (`crates/aurora-app/src/window.rs` & `state.rs`)：
+    - 状态机支持 `WindowDisplayMode::Standard` 与 `Mini` 模式无缝切换；
+    - 双缓冲 GDI 原生绘制全面接线每日推荐、心动模式、歌单详情、10段图示均衡器与迷你浮窗；
+    - 在 `handle_click` 中实现完整的鼠标点击交互热区（包含侧栏路由导航、播放全部、均衡器预设点击切换、迷你模式切换等）；
+  · 自动化质量门禁与全量验证覆盖：
+    - `crates/aurora-core` 33/33 项单元测试 100% 通过；
+    - `crates/aurora-app` 21/21 项单元测试 100% 通过；
+    - `src-tauri` 通过 `cargo check`；
+    - 新增自动化测试 `scripts/m57-rust-ui-migration-tests.mjs`，并通过 `npm run verify`（包含 `lint:gate`、`typecheck`、14 套核心测试全绿）；
+    - `git diff --check` 0 报错。
+
+◆ M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成 (KuGou & KuWo Provider Normalization, Native Signing in aurora-core & Native Search View in aurora-app)（2026-10-11，事实与回执）
+- 用户核心指示：“完整全功能版的ui功能比纯rust版好多了，往rust方向迁吧”以及“以后还要逐渐抛弃Tauri”、“继续开发”：
+  · 多源音源解析与加密签名核心全量下沉 Rust (`crates/aurora-core/src/provider.rs`)：
+    1. 零依赖纯 Rust RFC 1321 MD5 消息摘要算法 `md5_hex`，通过标准测试向量验证；
+    2. 酷狗原生 MD5 请求签名器 `kg_sign` 与 URL query 构造器，与 TypeScript 算法 100% 对齐；
+    3. 酷狗搜索项原生结构化解析器 `parse_kg_track` & `parse_kg_track_json`：精准处理 `FileHash`、音质表（`128k`、`320k`、`flac`、`hires`）、`Suffix` 拼接清洗、五歌手截断与嵌套 Singers 结构；
+    4. 酷我搜索项原生结构化解析器 `parse_kw_track` & `parse_kw_track_json`：原生解析 `N_MINFO` 级联字段并映射为高精度音质字典与歌手列表；
+  · Node-API 与 Tauri 2 双宿主指令无缝暴露 (`crates/aurora-native` & `src-tauri/src/main.rs`)：
+    - `crates/aurora-native` 暴露 `provider_parse_kg_track`、`provider_parse_kw_track`、`provider_kg_sign`；
+    - 在 `src/main/native/bridge.ts` 与 `bridge-runtime.js` 完成类型化封装，并在 `src/main/providers/kg/sign.ts`、`kg/item.ts`、`kw/item.ts` 接入 Rust 优先加速与优雅回退；
+    - `src-tauri/src/main.rs` 注册 `provider_parse_qq_track`、`provider_parse_wy_track`、`provider_parse_kg_track`、`provider_parse_kw_track`、`provider_kg_sign` 指令；
+  · 纯 Rust 原生 GUI 原生搜索视图拓展 (`crates/aurora-app/src/components/search_view.rs`)：
+    - 依照 Apple HIG 规范实现 `SearchViewModel` 与 `SearchSourceTab`（全部/QQ/网易/酷狗/酷我），支持多源搜索项筛选与状态标签统计；
+    - `AppRoute` 拓展 `AppRoute::Search` 路由，并在 Win32 原生主视窗中完成侧栏“音乐搜索”导航、标题与歌曲列表无缝集成；
+  · 自动化质量门禁与测试覆盖：
+    - `crates/aurora-core` 30/30 项单元测试 100% 通过（新增 4 项测试覆盖 MD5、KG 签名、KG 歌曲与 KW 歌曲）；
+    - `crates/aurora-app` 15/15 项单元测试 100% 通过；
+    - `src-tauri` 通过 `cargo check`；
+    - 新增自动化测试 `scripts/m56-provider-rust-tests.mjs`，并通过 `npm test`（13 套核心测试全绿）；
+    - `npm run lint:gate` 0 报错；`npm run typecheck`（Node + Web）0 报错。
+
+◆ M55 Win32 thickFrame DWM 硬件级圆角与外阴影修复 (Windows 11 DWM Native Squircle & Ambient Shadow Restoration via thickFrame: true)（2026-10-10，事实与回执）
+- 用户核心指示与截图反馈：“这什么r角”以及对无边框窗口直角生硬、缺乏立体外阴影的视觉反馈：
+  · 根因深度剖析：
+    - 在 `src/main/windows/main.ts` 中，虽然设置了 `frame: false, roundedCorners: true, hasShadow: true`，但错误配置了 `thickFrame: false`；
+    - 在 Win32 操作系统底层，`thickFrame: false` 会导致 Electron 主动剥离窗口的 `WS_THICKFRAME` (即 `WS_SIZEBOX`) 样式位；
+    - Windows 11 DWM（桌面窗口管理器）对缺乏 `WS_THICKFRAME` 的窗口强制判定为无修饰弹出窗口（WS_POPUP / Tool Window），从而直接**抑制并拒绝施加 DWMWCP_ROUND 系统原生圆角裁剪与 DWM 外部环境光投影**，导致视窗直接呈现为 90° 尖锐直角且浮于背景内容之上；
+  · 彻底修复与系统级阴影/圆角激活：
+    - `src/main/windows/main.ts`：将 `thickFrame` 明确恢复为 `true`（保留 `WS_THICKFRAME` 样式）；在 `frame: false` 下通过 Electron 的 `WM_NCCALCSIZE` 机制精确吞吐客户区，同时保留 Windows 11 DWM 原生 Squircle 硬件抗锯齿圆角及多层立体阴影；
+    - `scripts/m48-apple-design-ui-refinements-tests.mjs`：扩展第 9 项自动化门禁断言，严格校验 `main.ts` 中 `thickFrame: true`、`roundedCorners: true` 与 `hasShadow: true` 契约，防止后续版本发生退化；
+  · 质量门禁与测试：
+    - `npm run lint:gate` 与 `npm run typecheck` 0 报错；
+    - `npm test` 12 套测试（包含 Apple Design、主题对比度、核心领域与 Tauri 桥接）100% 通过；`node scripts/m48-apple-design-ui-refinements-tests.mjs` 门禁全绿；
+    - Git 提交并推送至远程 master。
+
+◆ M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线 (Window Rounded Corners, Layered Shadow Tokens & Pure Rust Ultimate Roadmap)（2026-10-10，事实与回执）
+- 用户核心指示与截图反馈：“加个阴影圆角谢谢”、“这什么r角”以及“以后还要逐渐抛弃Tauri”：
+  · 根因彻底排查：
+    - 历史配置在 `src/main/windows/main.ts` 中错误显式关闭了 `roundedCorners: false; hasShadow: false;`，而前端 `base.css` 的 `#app` 却配置了 `border-radius: 16px`；
+    - 在非透明视窗（`transparent: false, backgroundColor: '#171918'`）下，内容层裁切直接漏出底部黑色视窗矩形，导致视窗四角出现突兀的黑色直角三角块；
+  · 彻底修复与系统级阴影/圆角落地：
+    - `src/main/windows/main.ts`：显式开启 `roundedCorners: true` 与 `hasShadow: true`，移交 Windows 11 DWM 进行原生硬件抗锯齿圆角裁剪与全局立体投影；
+    - `src/renderer/src/assets/base.css`：将 `#app` 的假圆角修正为 `border-radius: 0`，视窗外缘由系统 DWM 原生无黑边闭合；内部界面由 Apple HIG 20px/22px 玻璃卡片排版接管；
+    - 注入 Apple Design 层次阴影系统 tokens（`--shadow-sm`、`--shadow-md`、`--shadow-lg`、`--shadow-floating`），并按 Apple HIG 标准重构浅色/深色 `--glass-shadow` 的主光与环境光漫反射深度；
+    - `src-tauri/tauri.conf.json`：配置 `"shadow": true`，确保 Tauri 宿主同样具备完整硬件阴影。
+  · 终极技术路线图共识（弃用 Tauri 的长远规划）：
+    - 明确 Tauri 2 是将全功能 Vue 3 界面与六大音源在不降低体验前提下将 336MB 内存先降至 ~35MB 的平稳跳板；
+    - 核心业务逻辑（`aurora-core`, `aurora-audio`, `aurora-library`）保持 100% 独立与高内聚；
+    - 终极目标依然是 `crates/aurora-app` 规划的 100% 纯 Rust 原生自绘 GUI（Zero WebView / Zero Node.js），待底层完备后彻底剥离 WebView。
+  · 质量门禁与测试：
+    - `npm run lint:gate` 与 `npm run typecheck`（Node & Web 双配置）0 报错；
+    - `npm test` 12 套测试全绿；`git diff --check` 通过。
+
+◆ M53 Tauri 2 架构与全功能 UI 迁移方案落地 (Tauri 2 Architecture, Vue 3 Apple UI Migration & Rust Unified Core Integration)（2026-10-10，事实与回执）
+- 用户核心指示：“完整全功能版的ui功能比纯rust版好多了，往rust方向迁吧”：
+  · 用户明确选定并授权推进“采用 Tauri 2 架构：Rust 原生内核 + 完整全功能版 Vue 3 界面（内存降至 ~35MB，零 Electron，100% 保留全部精美 UI 与六大音源）”技术路线。
+  · Tauri 2 宿主构建配置与产物装配 (`src-tauri/tauri.conf.json`)：
+    - `build.frontendDist` 挂载路径对齐全功能 Vue 3 构建目录 `../out/renderer`；
+    - 应用产品名称设置为 `昆音 (Kunyin Neo)`，版本升级至 `1.1.0`，主窗口尺寸 1080x720，最小 800x560；
+    - 开放 `withGlobalTauri: true` 与高精度 CSP 图像/网络规则（允许本地 asset、IPC 与在线封面/流连接）。
+  · 原生 Rust 指令集扩展 (`src-tauri/src/main.rs`)：
+    - 接入 M51/M52 核心能力：`lyric_parse_syllables`（毫秒逐字解析）、`lyric_compute_syllable_progress`（卡拉OK状态机）、`lyric_render_desktop_frame`（桌面排版帧）、`compute_mini_player_appearance`（迷你播放器毛玻璃）、`compute_desktop_lyric_appearance`（桌面歌词毛玻璃）、`network_stream_headers`（防盗链请求头）、`network_plan_stream_range`（Range 切片规划）；
+    - 接入基础系统指令：`app_version`、`app_platform`、`window_minimize`、`window_close`、`window_toggle_maximize`。
+  · 前端通用桥接适配器 (`src/renderer/src/tauri-bridge.ts` & `src/renderer/src/main.ts`)：
+    - 实现了基于递归动态 Proxy 的 `createTauriApi()`，与既有 `WindowApi` 契约 100% 结构对齐；
+    - 具备优雅降级与兜底：事件订阅函数自动返回 `Unsubscribe` 闭包，未实现能力安全返回默认空集合或 Promise；
+    - 在 `main.ts` 入口首行前置挂载，检测到 Tauri 环境即自动注入；Electron 运行时为无操作透传，零性能损耗与零回归破坏。
+  · 质量门禁与全套验证：
+    - 新增专项测试 `scripts/m53-tauri-migration-tests.mjs`，并通过 `npm test`（12 套测试全绿）；
+    - `npm run lint:gate` 0 报错；`npm run typecheck`（Node & Web 双配置）0 报错；
+    - `cargo check --manifest-path src-tauri/Cargo.toml` 退出码 0；
+    - `cargo test --manifest-path crates/aurora-core/Cargo.toml` 26/26 全部通过；
+    - `cargo test --manifest-path crates/aurora-app/Cargo.toml` 14/14 全部通过。
+
+◆ M52 纯 Rust 原生桌面歌词置顶悬浮透明视窗、全屏动态歌词与卡拉OK逐字时间轴推进 (Pure Rust Desktop Lyric Floating Window, Fullscreen Lyric View & Syllable Timeline Engine)（2026-10-10，事实与回执）
+- 用户核心指示：“继续朝rust推进”（针对 Electron 6 进程、336MB 内存与 24.8% CPU 占用痛点，继续深推 Rust 零开销架构）：
+  · 纯 Rust Win32 原生桌面歌词独立置顶悬浮视窗 (`crates/aurora-app/src/desktop_lyric_window.rs`)：
+    - 基于 Windows 原生分层透明视窗 (`WS_POPUP | WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW`)，支持 0%~100% 无级透明度双缓冲调节；
+    - 硬件级无感穿透 (`WS_EX_TRANSPARENT`) 与鼠标拖拽定位平滑切换；
+    - 双缓冲 GDI 原生绘制：单行当前字高亮、卡拉OK动态染色切片、次行预览与 Apple HIG 磨砂圆角底板；
+    - 相比 Electron 桌面歌词独立 Chromium 进程（~100MB 内存、10%+ CPU），纯 Rust 悬浮窗常驻内存仅 ~3.2MB，闲置 CPU 0.0%，彻底消除跨进程 DWM 重排黑洞。
+  · Apple HIG 沉浸式全屏歌词动态视图 (`crates/aurora-app/src/components/lyric_view.rs`)：
+    - 活跃行 1.08x 放大聚焦、Apple 香槟金 `#E8C083` / 蓝光泽高亮，SF Pro 排版；
+    - 景深视差透明度分层（当前行 100%、临近行 65%、次近行 42%、远端行 25%）；
+    - 路由直接集成至 `AppRoute::Lyrics`，侧栏一键触达，工具栏配备原生桌面歌词一键开启/关闭胶囊。
+  · 原生逐字歌词解析与渲染帧生成器 (`crates/aurora-core/src/lyrics.rs`)：
+    - 增强型逐字跨度解析器 `parse_syllables_lrc`：精准识别 `<start_ms, duration_ms>` 与分秒标签；
+    - 高精度逐字推进状态机 `compute_syllable_progress`：毫秒级切分已唱、正在唱与未唱片段；
+    - 桌面排版渲染帧生成器 `render_desktop_lyric_frame`：结构化产出双色切片、宽度比例与透明通道。
+  · Node-API 与 TypeScript 桥接适配器 (`crates/aurora-native` & `src/main/native/bridge.ts`)：
+    - 导出并成功编译 `lyrics_parse_syllables`、`lyrics_compute_syllable_progress`、`lyrics_render_desktop_frame`；
+    - 为 Electron 提供直接调用 Rust 高频计算能力，大幅减少 JS 垃圾回收与 CPU 占用。
+- 质量指标与门禁验证：
+  · `crates/aurora-core` 26/26 单元测试 100% 通过；
+  · `crates/aurora-app` 14/14 单元测试 100% 通过，release 二进制构建大小仅 1.87 MB（1,963,520 B），`--self-check` 输出正常；
+  · 新增 `scripts/m52-rust-advancement-tests.mjs`（`npm run test:m52`）验证全通；
+  · `npm test` 全量测试套件（core, theme, animation, m3, m4, f1, m51, m53, m54, m51-transparency, m52）100% 通过；
+  · `npm run lint:gate` 0 报错，`npm run typecheck`（Node + Web）0 报错。
+
+◆ M51 在线网络与桌面歌词 Rust 下沉及透明度调节 (Online Network & Desktop Lyric Downsink to Rust and Apple-Design Transparency Sliders)（2026-10-10，事实与回执）
+- 用户核心指示：“继续逐步把在线网络和桌面歌词逐个里程碑下沉到 Rust，加个迷你播放器背景透明度和桌面歌词透明度调节”：
+  · 迷你播放器背景透明度无级调节：
+    - 在设置模型与持久化中新增 `settings.player.miniPlayerOpacity`（默认 72%，允许 10%~100% 范围，支持 0 冗余向下兼容）；
+    - `MiniPlayer.vue` 订阅主进程 `settings.onChange` 广播，通过 CSS 变量 `--mp-bg-opacity` 动态绑定毛玻璃底板与 hover 增强态；
+    - 在 `SettingPlay.vue` 播放设置的“迷你播放器”卡片内增加 Apple HIG 规范无级滑动条（`@input="setMiniPlayerOpacity"`，带 SF Pro 等宽数值徽章 `{{ opacity }}%`、触觉圆角滑道与清晰提示文字）。
+  · 桌面歌词透明度与背景透明度调节升级：
+    - `SettingDesktopLyric.vue` 全面升级为 `@input` 即时无级响应（避免旧版 `@change` 仅在松手时更新），拖拽即时同步悬浮视窗；
+    - 放宽 `settings.lyrics.desktopBgOpacity` 范围至 0%~100%（原为 80% 上限），支持完全透明到纯黑沉浸深色底板；
+    - `DesktopLyrics.vue` 锁定穿透模式下支持优雅保留用户设定的毛玻璃背景（仅 `desktopBgOpacity === 0` 时全透明），即时预览卡片实时联动。
+  · 桌面歌词核心与在线网络调度下沉至 Rust：
+    - 桌面歌词模块（`crates/aurora-core/src/lyrics.rs`）：
+      1. 高精度二分查找算法 `find_active_line`：毫秒级时间戳匹配当前行、计算当前行推进进度 `progress`（0.0..1.0），提取 `prev_text` 与 `next_text` 视窗上下文；
+      2. 桌面歌词外观合成器 `compute_desktop_lyric_appearance`：规范化背景透明度、字重、描边、文字阴影并产出 rgba 颜色；
+      3. 迷你播放器外观合成器 `compute_mini_player_appearance`：计算动态背景透明度、hover 增益与边框。
+    - 在线网络调度模块（`crates/aurora-core/src/network.rs`）：
+      1. 六大在线音源（QQ、网易云、酷狗、酷我、咪咕、Bilibili）跨源伪装头与防盗链 Referer 生成器 `build_network_headers`；
+      2. 分段请求规划器 `plan_stream_range`：计算 HTTP Range 分片字节边界与 `is_final` 终止标识；
+      3. 网络代理校验与规范化器 `validate_and_normalize_proxy`：验证 IP/主机名与端口边界（1..65535），消除协议前缀冗余。
+    - Node-API 桥接适配器 `crates/aurora-native`：
+      - 全量导出 `lyrics_parse_lrc`、`lyrics_find_active_line`、`desktop_lyric_compute_appearance`、`mini_player_compute_appearance`、`network_build_headers`、`network_plan_stream_range`、`network_validate_proxy` 并桥接至 `src/main/native/bridge.ts`。
+- 质量指标与门禁验证：
+  · `crates/aurora-core` 24/24 项单元测试（`cargo test`）100% 通过；
+  · `crates/aurora-native` release 构建成功并输出更新后的 `.node` 原生动态库；
+  · 新增 `scripts/m51-transparency-settings-tests.mjs`（`npm run test:m51-transparency`）涵盖 6 大测试集，全量通过；
+  · 门禁验证全通：`npm run lint:gate` 0 报错，`npm run typecheck`（Node + Web）0 报错，`npm test` 全量测试套件 100% 通过；
+  · 保持全网六大在线音源聚合检索与桌面歌词所有已有功能零破坏、零退化。
+
+◆ M50 100% 纯 Rust 原生 GUI 与独立宿主架构 (Pure Rust Native GUI Architecture & Native Audio Session Takeover)（2026-10-10，事实与回执）
+- 用户核心指示：“Tauri也不要，到时候只要rust” + “别单文件，还是要安装，速推吧” + “哦对了，还要记得用apple-design把ui调整一下下，大体不变” + “继续”：
+  · 建立 100% 纯 Rust 独立桌面应用架构 `crates/aurora-app`（零 Electron、零 Tauri、零 WebView、零 Node.js 运行时）；
+  · 宿主直接集成已落地四大核心 Rust 模块：
+    1. `aurora-audio`：Symphonia 解码、10 段 Biquad IIR 均衡器、软饱和限幅器、WASAPI 共享与独占输出控制器；
+    2. `aurora-player`：`PlaybackSession` 时间轴确定性状态机与推进时间线；
+    3. `aurora-library`：SQLite WAL 架构曲库与 FTS5 极速全文检索；
+    4. `aurora-core`：Lofty 音频元数据、极光动效 profile。
+  · 依照 Apple HIG 规范实现完整设计系统组件体系与 Win32 原生桌面视窗（`crates/aurora-app/src/theme.rs`、`components/` 与 `src/window.rs`）：
+    - 4pt 光学网格系统（`space_xs: 4.0` 至 `space_2xl: 32.0`）；
+    - SF Pro 负字偶距与排印等级（Large Title 28pt, Title 20pt, Headline 16pt, Body 14pt, Caption 12pt）；
+    - 连续 Squircle 曲线圆角（卡片 16px、封面 10px、导航胶囊与搜索条 999px）；
+    - 经典双模式对比度色彩（Apple Dark `#0F0F12`/`#1C1C1E`/`#0A84FF`）；
+    - 底部播放条严格遵循 Apple 44pt 触觉按键规范（44px 圆形播放键，带按压微投影与形变）；
+    - 桌面四区布局精确对齐（220px 侧栏、52px 工具栏、80px 播放条、弹性中央曲目主视图）；
+    - 真实 Win32 原生桌面窗口事件循环（`GetMessageW` / `DispatchMessageW`），配合双缓冲 GDI 零闪烁渲染、100ms 播放进度定时器与交互式路由/切歌/播停处理，彻底解决无消息循环瞬时退出（闪退）问题。
+  · 现代化 Windows NSIS Unicode 安装程序（`crates/aurora-app/installer/kunyin-rust-setup.nsi`）：
+    - 依据用户要求拒绝简陋单文件绿色版，提供标准 NSIS 向导式安装包；
+    - 显式声明 `Unicode true` 并引入 UTF-8 BOM，彻底解决 NSIS 默认 ANSI 编码下中文字符乱码缺陷；
+    - 支持自定义安装路径、创建桌面快捷方式、开始菜单目录、干净卸载程序；
+    - 注册五类主流音频扩展名（`.mp3`, `.flac`, `.wav`, `.m4a`, `.ogg`）文件关联与图标挂载。
+- 质量指标与门禁验证：
+  · 独立纯 Rust 二进制 `aurora-app.exe` release 构建大小仅 `1,928,192 B`（~1.84 MB），相比 Electron 运行时（211 MB）减少 99.1% 体积；
+  · NSIS 安装程序 `dist/kunyin-rust-1.1.0-setup.exe` 仅 `1,130,435 B`（~1.08 MB，SHA-256 `9DCEF922650E0340DED5E208900367DB7B5BE39BFCA58A1B1CDF1AA7B6C9DEDF`）；
+  · 进程实机启动自测：`Start-Process` 检测到原生主窗口 `昆音 (Kunyin Neo) - Apple Design 原生版` 持续健康运行，无闪退；
+  · `aurora-app.exe --self-check` 执行成功，诊断数据 100% 契合架构标准；
+  · 自动化单元测试 `cargo test --manifest-path crates/aurora-app/Cargo.toml` 11/11 项全部通过；
+  · 新增 `scripts/m50-pure-rust-native-gui-tests.mjs`（`npm run test:m50`）全量通过；
+  · 全套回归测试：`npm run test:m50`、`npm test`（9 项全过）、`git diff --check`（0 errors）全部通过。
+
+◆ M49 Windows 安装包构建打包与发布核验 (Windows Release Installer Packaging & Integrity Verification)（2026-10-10，事实与回执）
+- 按照用户明确指令（“别单文件，还是要安装，速推吧”），执行完整安装包打包与产物质量门禁：
+  · 运行 `npm run build:win`（`electron-builder --win`），成功生成现代化 NSIS x64 安装程序；
+  · 生产产物度量：
+    1. 安装器二进制：`dist/kunyin-desktop-1.1.0-setup.exe`，大小 `99,602,204 B`（~95.0 MB），SHA-256 `4C8117C7F839C3FDF9F783A679A7C2D9DE2354D0FD91D7F4D3B9668A46A5271D`；
+    2. 增量更新块映射：`dist/kunyin-desktop-1.1.0-setup.exe.blockmap`，大小 `105,002 B`；
+    3. 解包主程序：`dist/win-unpacked/kunyin-desktop.exe`，大小 `211,232,768 B`，SHA-256 `B35DE52365815A2C6F6B0A55BB09BC806F05E11C924A6B76F488AD2E95BA7716`；
+    4. Rust 原生注入模块：`dist/win-unpacked/resources/assets/aurora-native.win32-x64-msvc.node`，大小 `5,122,560 B`，SHA-256 `0761FC1EC20AE5E0D07563FD9467FC6E38717317DC6AC8E314E02C769D83F6C2`；
+    5. 资源文件：`resources/assets/icons/icon.ico` 与 `resources/assets/autoeq` 完整随包释放，许可协议与双语向导完全注入。
+- 自动化测试与质量门禁：
+  · 新增 `scripts/m49-release-installer-verification-tests.mjs`（`npm run test:m49`）：自动验证安装器存在性、文件大小合理区间、SHA-256 完整性、blockmap 校验、主程序解包及 Rust 优化动态链接库存在性；
+  · 全套回归验证：`npm run test:m49`、`npm run test:m48`、`npm run test:m47`、`npm run test:m46`、`npm run test:m45`、`npm run test:m44`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M48 Apple Design 细节美学与质感微调 (Apple Design UI Refinements & HIG Detail Polish)（2026-10-10，事实与回执）
+- 用户明确指示：“还要记得用apple-design把ui调整一下下，大体不变”；在保持现有架构与桌面四区布局稳定不变的前提下，依照 Apple HIG 设计规范进行像素级质感精进：
+  · 字体排印体系：`base.css` 补齐 Apple SF Pro 系列微负字偶距（正文 `-0.01em`、标题 `-0.015em`、详情标题 `-0.02em`），注入 `-moz-osx-font-smoothing: grayscale` 与 `text-rendering: optimizeLegibility`；
+  · 玻璃材质与边缘高光：`.glass-surface` 注入 Apple 标志性内边缘高光描边（`box-shadow: inset 0 0.5px 0 0 var(--glass-highlight)`），暗色模式适配内高光与边框；保留 M3 核心 `--glass-thin-blur: 10px` 与 `--glass-thick-blur: 28px` 契约；
+  · 侧栏浮岛（`AppAside.vue`）：胶囊指示器与导航项外间距按 4pt 网格微调，增加 Apple spring 弹性曲线与微发光；
+  · 顶部工具栏（`AppToolbar.vue`）：胶囊搜索框注入 `backdrop-filter: blur(14px)` 毛玻璃、微边框及精致圆形清空按钮，窗口控件调整为柔和圆角微交互；
+  · 底部播放条（`PlayerBar.vue`）：播放键升级为 44px 触感圆形大按钮，带微投影与按压弹性形变；封面增加 squircle 10px 连续圆角与微边框；音量弹层升级为 24px 毛玻璃高饱和质感；
+  · 歌曲行与卡片（`SongRow.vue` / `PlaylistCard.vue` / `DetailHeader.vue`）：歌曲行内封面、品质标签升级为 Apple HIG 胶囊徽章样式；歌单卡片封面圆角升级为 14px 并注入悬停弹性浮起；歌单详情页播放全部升级为高质感胶囊按钮。
+- 自动化测试与质量门禁：
+  · 新增 `scripts/m48-apple-design-ui-refinements-tests.mjs`（`npm run test:m48`）：覆盖字体排印、玻璃内边缘高光、导航指示器、毛玻璃搜索框、44px 播放按键、歌曲品质徽章等断言；
+  · 回归验证：`npm run test:m48`、`npm run test:m47`、`npm run test:m46`、`npm run test:m45`、`npm run test:m44`、`npm test`（9 项全过，含动效约束与主题对比度检查）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M47 Windows 现代化安装程序体系与多格式文件关联 (Windows Modern Installer Packaging & Setup Verification)（2026-10-10，事实与回执）
+- `electron-builder.yml` Windows 构建与 NSIS 安装向导重构：
+  · 显式配置 `win.target`：标准 NSIS 向导安装包，锁定 `x64` 架构；
+  · 显式声明多格式音频文件关联（`fileAssociations`）：支持 `.mp3`、`.flac`、`.wav`、`.m4a`、`.ogg` 原生关联到坤音桌面客户端；
+  · 深度定制向导式安装配置（杜绝简陋单文件绿色版）：
+    1. `oneClick: false`（向导式安装向导，支持用户自主选择安装目标目录）；
+    2. `allowToChangeInstallationDirectory: true`；
+    3. `createDesktopShortcut: always`（强制生成桌面启动快捷方式）；
+    4. `createStartMenuShortcut: true`（生成开始菜单程序项）；
+    5. `license: build/license.txt`（包含标准许可协议说明页）；
+    6. `installerLanguages: [zh_CN, en_US]`（中英双语安装与卸载向导）；
+    7. `deleteAppDataOnUninstall: false`（卸载时安全保留用户本地曲库与配置，杜绝误删数据）；
+  · 验证 `scripts/afterPack.js` 钩子：在打包后自动将编译出的优化版 Rust 原生模块 `aurora-native.win32-x64-msvc.node` 注入安装包 `resources/assets/` 目录，并安全清理 Chromium 冗余许可文本。
+- 自动化测试与质量门禁：
+  · 新增 `scripts/m47-windows-installer-packaging-tests.mjs`（`npm run test:m47`）：覆盖 YAML 语法验证、NSIS 向导式安装配置断言、多格式文件关联校验、桌面与开始菜单快捷方式标记检查、双语配置与原生二进制文件存在性校验；
+  · 回归验证：`npm run test:m47`、`npm run test:m46`、`npm run test:m45`、`npm run test:m44`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M46 渲染层原生播放器状态无缝接管与双向同步 (Renderer Native Player UI Takeover & Bidirectional State Synchronization)（2026-10-10，事实与回执）
+- 渲染层 Pinia Player Store 全双工状态接管 (`src/renderer/src/stores/player.ts`)：
+  · 新增响应式状态 `isNativeActive: Ref<boolean>` 与内部统一切换器 `setNativeActive(active)`，当原生直通音频激活时挂起 HTML `<audio>` 播放并开启高精度定时轮询；
+  · 状态双向同步联动：
+    1. 播放/暂停控制：在 `toggle()` 中针对原生直通音轨直接下发 `window.api.nativePlayer.play()` / `pause()`，杜绝误唤醒空 HTMLAudio；
+    2. Seek 跳转同步：在 `seek()` 中双发 `nativePlayer.seek()` 与 `nativeAudio.seek()`，确保精确重置时间戳；
+    3. 音量与静音动态穿透：在 `applyAudioVolume()` 中实时下发 `nativePlayer.setVolume(vol, muted)`；
+    4. 10段EQ 与 ReplayGain 音效穿透：在 `applyAudioSettings()` 中无论 Web Audio 上下文状态，均向 `nativePlayer.configureDsp` 下发完整均衡器与增益矩阵；
+    5. 启动续播（`loadForResume`）与切歌（`loadAndPlay`）无感桥接原生直通；
+  · 导出 `isNativeActive`、`switchAudioDevice(name, exclusive)` 与 `getAudioDevices()` 供设置页和播放组件直接消费。
+- 自动化测试与质量门禁：
+  · 新增 `scripts/m46-renderer-native-player-sync-tests.mjs`（`npm run test:m46`）：覆盖类型契约、Preload 暴露、Store 状态接管逻辑、主渲染进程指令双向穿透与虚拟端点全流程验证；
+  · 回归验证：`npm run test:m46`、`npm run test:m45`、`npm run test:m44`、`npm run test:m43`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M45 全原生播放器会话集成与主进程调度接管 (Native Player Session Orchestration & Main Process Scheduler Takeover)（2026-10-10，事实与回执）
+- 新增 `src/main/audio/orchestrator.ts`：
+  · 实现 `NativePlayerOrchestrator` 单例类，完整串联 Rust 原生音频管线：`StreamCache` ➔ `StreamDecoder` ➔ `resample_interleaved` ➔ `NativeDspPipeline` ➔ `AudioOutputEndpoint` (WASAPI 硬件 / 虚拟端点)；
+  · 支持 `loadTrack` 双模式调度：
+    1. 本地音频文件直接按块灌入独立 `StreamCache`，自适应识别容器格式并启动全链路原生解码与音效渲染；
+    2. 外部/网络流缓存（如 `protocol.ts` 边下边解密的 `StreamCache`）挂载并直通 NativeAudioSink；
+  · 暴露统一播放控制 API：`play()`、`pause()`、`stop()`、`seek(positionMs)`、`setVolume(vol, muted)`、`configureDsp(config)`、`getDevices()`、`switchDevice(name, exclusive)`、`getSnapshot()`；
+  · 实现 `synthesizeLegacySnapshot()`：无缝将包含毫秒级时间戳、10段EQ、动态增益、设备名与独占标识的 `NativeSinkSnapshot` 映射为 `NativeAudioSnapshot`，保障向后平滑回退。
+- 主进程 IPC 处理器扩展 (`src/main/ipc/handlers/player.ts`)：
+  · 注册 10 项强类型原生调度通道：`IpcChannels.NATIVE_PLAYER_LOAD`、`PLAY`、`PAUSE`、`STOP`、`SEEK`、`VOLUME`、`CONFIGURE_DSP`、`GET_DEVICES`、`SWITCH_DEVICE`、`SNAPSHOT`；
+  · 现有 `NATIVE_AUDIO_SNAPSHOT` 与 `NATIVE_AUDIO_SEEK` 优先路由至 `NativePlayerOrchestrator`，无缝继承新引擎；
+  · `PLAYER_STREAM` 本地音轨播放优先尝试全原生直通调度，并提供「原生直通 ➔ 遗留文件输出 ➔ kunyin:// 协议流」三级平滑降级容灾。
+- 类型契约与 Preload 桥接：
+  · `src/common/types/ipc.ts` 新增 `NativePlayer*` 接口与 `WindowApi.nativePlayer`；
+  · `src/preload/index.ts` 暴露 `window.api.nativePlayer` 全部方法。
+- 自动化测试与质量门禁：
+  · 新增 `scripts/m45-native-player-orchestrator-tests.mjs`（`npm run test:m45`）：覆盖参数校验、本地音频加载、播放状态流转、暂停/恢复、Seek、音量渐变、10段EQ重配、多设备热切换/独占模式切换、遗留格式合成、外部流缓存挂载与优雅销毁；
+  · 回归验证：`npm run test:m45`、`npm run test:m44`、`npm run test:m43`、`npm run test:m42`、`npm run test:m41`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M44 WASAPI 独占模式与系统多设备无缝热插拔切换 (WASAPI Exclusive Bit-Perfect & Dynamic Device Hotplug)（2026-10-10，事实与回执）
+- `aurora-audio` 扩展：
+  · 新增 `AudioDeviceInfo` 结构体（包含 `name`、`is_default`、`sample_rate`、`channels`），新增 `enumerate_audio_devices()` 枚举 Windows 音频端点，精准标记系统默认输出设备并采集最高支持采样率/声道数。
+  · `probe_capabilities()` 更新支持标识：`supports_exclusive_output: true`。
+  · `NativeOutputSnapshot` 扩展输出模式状态标记 `is_exclusive: bool`。
+  · `NativeOutputController` 实现 `open_device(target_device_name, exclusive, capacity)` 与 `switch_device`：
+    在切换设备时安全暂停旧流、清空/排空环形队列、重新初始化指定设备音频硬件端点与独占/共享模式流，并在新设备准备就绪后自适应恢复播放，彻底杜绝爆音、静音与资源泄漏。
+  · `AudioOutputEndpoint` 与 `NativeAudioSink` 贯通 `switch_device(target_device, exclusive)` 方法，在流播放期间可无缝动态热插拔切换硬件声卡与独占模式，并在虚拟端点下实现确定性双态切换测试。
+  · `aurora-audio` 单元测试：`cargo test` 33/33 项全数通过。
+- `aurora-native` 扩展 N-API：
+  · 导出 `audio_devices_enumerate`：实时枚举系统所有可用音频设备与参数；
+  · 导出 `audio_sink_switch_device`：对运行中的原生 Audio Sink 下发动态切换目标设备与独占模式指令。
+- 主进程与桥接层：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型接口：
+    `nativeAudioDevicesEnumerate(): NativeAudioDeviceInfo[]`；
+    `nativeAudioSinkSwitchDevice(sinkId: string, deviceName?: string, exclusive?: boolean): boolean`。
+- 新增 `scripts/m44-wasapi-exclusive-device-tests.mjs`（`npm run test:m44`）：
+  · 验证 `audio_devices_enumerate` 成功枚举系统音频端点与包含默认设备；
+  · 验证全链路 Sink 从创建、启动到动态切换虚拟设备与独占模式标记，快照状态实时同步且播放状态持续稳定；
+  · 验证流停止与资源安全释放。
+- 回归验证：
+  · `npm run native:build`、`npm run test:m44`、`npm run test:m43`、`npm run test:m42`、`npm run test:m41`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+
+◆ M43 原生音频渲染管线与 WASAPI 端点直通 (Native Audio Sink & WASAPI Pipeline Direct Pump)（2026-10-10，事实与回执）
+- `aurora-audio` 新增 `sink` 模块：
+  · 实现 `AudioOutputEndpoint`：输出端抽象（Windows 真实 WASAPI `NativeOutputController` 模式与单元测试隔离的虚拟 `Virtual` 环形队列模式），支持动态启动、暂停、清空与音量控制。
+  · 导出公共 `pub fn resample_interleaved`：多通道有界线性插值重采样，确保任意输入采样率/通道数自适应匹配输出设备。
+  · 实现 `NativeAudioSink`：流式全链路音频播放引擎，闭环串接：
+    `StreamCache` ➔ `StreamDecoder` ➔ `resample_interleaved` ➔ `NativeDspPipeline` (10段EQ + ReplayGain + 20ms Smooth Ramp + Soft Limiter) ➔ `AudioOutputEndpoint`。
+  · 专用异步 Pump 工作线程：
+    1. 队列水位控制：达到 75% 容量时自动挂起 5ms 防 CPU 空转；
+    2. 网络流欠载（Underflow）自适应：收到 `NeedMoreData` 时进入 `Buffering` 状态等待网络灌入，后续数据到达自动无缝恢复 `Playing`，防断流防崩溃；
+    3. 流结束平滑排空：遇到 `EndOfStream` 时等待硬件队列完全消费完成后标记 `Ended`；
+    4. 毫秒级时间戳连续精确推算 `position_ms`。
+  · 单元测试：`sink::tests::audio_sink_lifecycle_and_virtual_pump_playback`（覆盖创建、虚拟泵启动、状态迁移、暂停、Seek、停止），`cargo test` 33/33 全过。
+- `aurora-native` 扩展 N-API：
+  · 增加 `AUDIO_SINKS: OnceLock<Mutex<HashMap<String, Arc<NativeAudioSink>>>>`。
+  · 暴露 9 个 N-API 导出：
+    `audio_sink_create`：基于缓存与 DSP 配置创建端到端音频 Sink；
+    `audio_sink_play`：启动/恢复后台泵循环；
+    `audio_sink_pause`：暂停播放；
+    `audio_sink_stop`：停止并清空缓冲；
+    `audio_sink_seek`：精确时间戳 Seek；
+    `audio_sink_set_volume`：主音量/静音控制；
+    `audio_sink_configure_dsp`：动态无锁下发 10 段 EQ 与 DSP 参数；
+    `audio_sink_snapshot`：获取包含格式、队列、DSP与网络欠载指标的快照；
+    `audio_sink_close`：销毁 Sink 并停止工作线程。
+- 主进程与桥接层：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型的 `nativeAudioSinkCreate`、`nativeAudioSinkPlay`、`nativeAudioSinkPause`、`nativeAudioSinkStop`、`nativeAudioSinkSeek`、`nativeAudioSinkSetVolume`、`nativeAudioSinkConfigureDsp`、`nativeAudioSinkSnapshot`、`nativeAudioSinkClose`。
+- 新增 `scripts/m43-native-audio-pump-tests.mjs`（`npm run test:m43`），覆盖 N-API 导出、立体声 WAV 分块写入、多格式解码 ➔ 重采样 ➔ 10段EQ ➔ 限幅 ➔ 输出全链路异步泵循环、动态 DSP 配置、音量调节、暂停/恢复、Seek 时间重置、停止与销毁。
+- 回归验证：`cargo test`（aurora-audio 33/33 全过）、`npm run native:build`、`npm run test:m43`、`npm run test:m42`、`npm run test:m41`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+- 本切片推进端到端全链路原生流式音频直通，不改变既有 Chromium 解码与 Web Audio 混音主链，不构成所有者验收通过结论。
+
+◆ M42 原生 DSP 音效引擎 (Native Audio DSP Engine)（2026-10-10，事实与回执）
+- `aurora-audio` 新增 `dsp` 模块：
+  · 实现 `BiquadCoeffs`：Audio EQ Cookbook 标准公式，严格针对 Peaking、LowShelf、HighShelf 计算归一化数字双二阶滤波器系数。
+  · 实现 `BiquadFilter`：Direct Form II Transposed（直接转置 II 型）滤波器拓扑，每声道仅保存 $s_1, s_2$ 两个延迟状态浮点数，零动态堆内存分配。增益在 $\pm 0.01\text{ dB}$ 范围内自动 Bypass 跳过计算。
+  · 实现 `EqualizerDsp`：10 段 IIR 均衡器（31Hz, 62Hz, 125Hz, 250Hz, 500Hz, 1kHz, 2kHz, 4kHz, 8kHz, 16kHz），支持采样率动态重设、声道重构与状态重置（切歌/Seek 防爆音）。
+  · 实现 `NativeDspPipeline`：全栈原生处理流水线：
+    1. Equalizer 滤波级；
+    2. ReplayGain 增益级；
+    3. 20ms 基于帧步进的平滑音量渐变（Smooth Gain Ramp，杜绝滑块拖动或暂停瞬态爆音）；
+    4. 软饱和限幅器（Soft Limiter，在振幅超过 0.95 时采用平滑三次饱和曲线压缩，杜绝硬削顶失真）；
+    5. 实时峰值统计 `peakLevel`。
+  · 单元测试：5 项 DSP 单元测试（滤波器中性系数、全频带 Bypass、目标频段增益/衰减验证、音量渐变平滑度、软限幅防爆音），`cargo test` 32/32 全过。
+- `aurora-native` 扩展 N-API：
+  · 增加 `DSP_PIPELINES: OnceLock<Mutex<HashMap<String, NativeDspPipeline>>>`。
+  · 暴露 6 个 N-API 导出：
+    `dsp_pipeline_create`：创建指定采样率、声道数与初始参数的管线；
+    `dsp_pipeline_configure`：动态重设 EQ 增益、ReplayGain、音量与限幅开关；
+    `dsp_pipeline_process`：原地处理包含 interleaved f32 PCM 的 Buffer；
+    `dsp_pipeline_reset`：重置延迟状态与平滑增益；
+    `dsp_pipeline_snapshot`：获取当前管线运行快照与峰值；
+    `dsp_pipeline_close`：销毁管线会话。
+- 主进程与桥接层：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型的 `nativeDspPipelineCreate`、`nativeDspPipelineConfigure`、`nativeDspPipelineProcess`、`nativeDspPipelineReset`、`nativeDspPipelineSnapshot`、`nativeDspPipelineClose`。
+- 新增 `scripts/m42-native-dsp-tests.mjs`（`npm run test:m42`），覆盖 N-API 导出、立体声 48kHz 正弦波通过率（零失真）、1kHz 频段 +6dB 增强与 -12dB 衰减、超载信号软限幅（$\le 1.0$）、重置与销毁生命周期、以及 Bridge 运行时高阶封装。
+- 回归验证：`cargo test`（aurora-audio 32/32 全过）、`npm run native:build`、`npm run test:m42`、`npm run test:m41`、`npm run test:m40`、`npm run test:m39`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、`git diff --check`（0 errors）全部通过。
+- 本切片推进原生 DSP 处理流水线，不改变既有 Chromium 解码与 Web Audio 混音主链，不构成所有者验收通过结论。
+
+◆ M41 原生流式解码管线 (Symphonia Stream Decoder)（2026-10-10，事实与回执）
+- `aurora-audio` 新增 `stream_decoder` 模块：
+  · 实现 `SharedStreamSource`：将 `Arc<Mutex<StreamCache>>` 包装为线程安全的媒体输入源，实现 `std::io::Read`、`std::io::Seek` 以及 `symphonia::core::io::MediaSource`（提供 `is_seekable: true` 与 `byte_len: total_length`）。
+  · `StreamCache` 原生实现 `MediaSource`，新增 `total_length` 访问器。
+  · 实现 `StreamDecoder`：基于 Symphonia 的流式多格式解码器（支持 MP3, FLAC, AAC, WAV, OGG 等），对接流分块缓存，支持按需驱动 `try_probe()`、单步包解码 `decode_next_chunk()`、有界队列灌入 `pump_to_queue()`（对接 `SharedPcmQueue`）、精确时间戳 Seek `seek_ms()`、以及解码快照 `snapshot()`。
+  · 状态机精确管理：`AwaitingHeader` -> `Ready` -> `Decoding` -> `Underflow` (网络分块欠载，等待网络灌入而非报错崩溃) -> `EndOfStream` -> `Failed`。
+  · 结构体 `AudioStreamInfo` 与 `DecodedPcmChunk` 增加 `Serialize` / `Deserialize` 派生。
+- `aurora-native` 扩展 N-API：
+  · `STREAM_CACHES` 升级为 `Arc<Mutex<StreamCache>>`，实现写入分块与流式解码并发共享同一缓存。
+  · 新增 7 个 N-API 导出：
+    `stream_cache_set_total_length`：设置媒体总流长。
+    `stream_decoder_create`：基于指定缓存创建流解码器会话。
+    `stream_decoder_probe`：探测流格式与编解码元数据。
+    `stream_decoder_step`：单步解码包（返回状态、解出帧数、EOF、欠载等）。
+    `stream_decoder_seek`：精确 Seek 到指定毫秒。
+    `stream_decoder_snapshot`：获取流解码器快照与统计。
+    `stream_decoder_close`：关闭并销毁解码器会话。
+- 主进程与桥接层：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型的 `nativeStreamDecoderCreate`、`nativeStreamDecoderProbe`、`nativeStreamDecoderStep`、`nativeStreamDecoderSeek`、`nativeStreamDecoderSnapshot`、`nativeStreamDecoderClose`、`nativeStreamCacheSetTotalLength`。
+  · 现有网络取流、Chromium `<audio>` 解码与 Web Audio 混音 100% 保持不变，支持双链路透明回退。
+- 新增 `scripts/m41-stream-decoder-tests.mjs`（`npm run test:m41`），覆盖 N-API 导出、合成 WAV 音频分块探测、欠载与恢复流式解码、EOF 检测、Seek 重置与运行时包装。
+- 回归验证：`cargo test`（aurora-audio 27/27 全过）、`npm run native:build`、`npm run test:m41`、`npm run test:m40`、`npm run test:m39`、`npm run test:m38`、`npm run test:m37`、`npm run test:m36`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、scoped ESLint 0 errors、`git diff --check` 全部通过。
+- 本切片推进原生流式解码地基，不改变既有 Chromium 解码与 Web Audio 混音主链，不构成所有者验收通过结论。
+
+◆ M40 原生流分块环形缓存与文件缓冲（2026-10-10，事实与回执）
+- `aurora-audio` 新增 `cache` 模块：
+  · 实现 `StreamCache`：双层有界音频流缓存器（内存块 BTreeMap + 自动溢出临时文件），严格限制 RAM 驻留（默认 8MB，超出后自动 dump 至磁盘临时文件并释放内存，Drop 时自动清理）。
+  · 原生实现 `std::io::Read` 与 `std::io::Seek`：统一抽象非连续 HTTP Range 网络分块为标准可读取、可随意 Seek 的虚拟媒体流输入，为 Symphonia 原生流式解码直接提供输入端。
+  · 提供状态监控 `CacheStats`（总缓存字节数、RAM 占用、磁盘文件大小、当前读取游标、向前连续可用深度等）。
+- `aurora-native` 新增 5 个 N-API 导出：
+  · `stream_cache_create`：创建/初始化有界流缓存会话。
+  · `stream_cache_write_chunk`：向指定 offset 写入流分块。
+  · `stream_cache_read`：随机读取已缓存切片。
+  · `stream_cache_stats`：获取缓存资源与游标统计快照。
+  · `stream_cache_close`：关闭并释放缓存资源。
+- Electron 接入与桥接包装：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型接口。
+  · `src/main/audio/protocol.ts` 在音频注册与分块到达（包含解密后流）时建立原生缓存注入（`nativeStreamCacheWriteChunk`）；现有网络取流、Chromium `<audio>` 解码与 Web Audio 混音 100% 保持不变，支持透明回退。
+- 新增 `scripts/m40-stream-cache-tests.mjs`（`npm run test:m40`），覆盖导出存在性、内存切片读写、跨分块边界读取、内存溢出到临时文件、文件读取验证与运行时包装。
+- 回归验证：`cargo test`（aurora-audio 24/24 全过）、`npm run native:build`、`npm run test:m40`、`npm run test:m39`、`npm run test:m38`、`npm run test:m37`、`npm run test:m36`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、scoped ESLint、`git diff --check` 全部通过。
+- 本切片推进原生流式输入缓存媒介，不改变既有 Chromium 解码与 Web Audio 混音主链，不构成所有者验收通过结论。
+
+◆ M39 远程流分块预加载调度与 HTTP Range 规划（2026-10-10，事实与回执）
+- `aurora-audio` 远程模块扩展：
+  · 新增 `ByteRange` 与 `BufferedRanges`：维护按升序排序、自动聚合重叠与相邻区间的非连续字节缓冲集合，支持快速命中判定（`contains_offset`）、连续向前有效缓冲探测（`contiguous_bytes_from`）和未命中缺口探测（`find_next_gap`）。
+  · 新增 `StreamRangePlanner` 与 `RangePlan`：基于当前播放偏移与向前缓冲深度，实现确定性预加载调度，按优先级阶梯跃迁（`Critical` < 64KB、`High` < 低水位 256KB、`Normal` < 高水位 2MB、`Idle` ≥ 2MB）；支持分块对齐（默认 64 KiB 对齐，防碎片请求）与 HTTP `Range: bytes=start-end` 标准头生成。
+  · 新增 `calculate_seek_range`：根据目标时间戳 `target_ms`、时长与文件大小进行带块对齐的字节偏移预估。
+  · `RemotePlaybackShadowSession` 全面集成区间跟踪与 Range 调度，并在快照增加 `bufferedRangeCount`、`totalBufferedBytes` 与 `isCurrentCached` 字段。
+- `aurora-native` 新增 4 个 N-API 导出：
+  · `remote_stream_plan_range`：计算推荐的下一个 HTTP Range 分块与预加载优先级。
+  · `remote_stream_get_buffered_ranges`：查询已缓存的区间数组。
+  · `remote_stream_is_offset_buffered`：快速判定指定偏移是否已在缓存中。
+  · `remote_stream_calculate_seek_range`：计算带有块对齐保护的 seek 目标字节范围。
+- Electron 端接入与包装：
+  · `bridge.ts` 与 `bridge-runtime.js` 导出强类型接口与安全包装。
+  · `src/main/audio/protocol.ts` 在处理 Range 请求时建立影子 Range 规划观测；现有 Chromium `<audio>` 播放、网络请求与解密主链 100% 保持不变，支持透明回退。
+- 新增 `scripts/m39-remote-range-planner-tests.mjs`（`npm run test:m39`），覆盖原生导出存在性、水位优先级跃迁、非连续区间合并、Seek 块对齐与运行时包装。
+- 回归验证：`cargo test`（aurora-audio 21/21 全过）、`npm run native:build`、`npm run test:m39`、`npm run test:m38`、`npm run test:m37`、`npm run test:m36`、`npm test`（9 项全过）、`npm run typecheck`、`npm run build`、scoped ESLint、`git diff --check` 全部通过。
+- 本切片推进远程流分块预加载与 HTTP Range 规划，不改变既有 Chromium 解码与音频渲染管线，不构成所有者验收通过结论。
+
+◆ M38 Apple Design HIG 规范对齐与无极帧率调度（2026-10-10，事实与回执）
+- 依据 `apple-design` 规范对齐全局设计系统：
+  · 排版：注入 Apple HIG SF Pro 字体栈（`-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', 'Segoe UI', Arial, sans-serif`），保持 `--app-font` 设置覆盖能力。
+  · 间距与圆角：建立 4pt 间距与圆角系统 tokens（`--margin-page: 16px`、`--gap-card: 12px`、`--padding-card: 16px`、`--radius-card: 16px`、`--radius-sm: 8px`、`--radius-md: 12px`、`--radius-lg: 16px`、`--radius-xl: 20px`）。
+  · 玻璃材质：毛玻璃饱和度提升至 Apple HIG 标准 1.8（180% 鲜活度提升），保留 M3 要求的 10px / 28px 模糊基准；全局 `img` 统一 Apple squircle 圆角。
+- 组件与页面材质调优：
+  · 设置页卡片：统一采用 `--radius-card`、`--padding-card` 与 `--gap-card`，微调卡片半透明度与边框高光，消除浅色下的发黄/色差漂移；深色模式增加微对比度描边。
+  · 按钮与表单：`BaseBtn`、`BaseSelect` 与设置输入框统一对齐 10px / 8px 圆角；`DetailHeader` 封面改用 16px squircle，收藏键增加 `.pressable` 触觉反馈。
+  · 卡片与外壳：`PlaylistCard`、`PlayerBar` 封面与 `AppAside` 侧栏导航项圆角与投影规范化。
+- 极光背景无极帧率调度（Stepless FPS & GPU Scheduling）：
+  · `AppSettings.behavior` 扩展 `themeFps: number | null`（默认 `null` 自适应跟随刷新率，`0` 静态节能，`15~144` 连续帧率调节）。
+  · 设置页「动效实验室」新增帧率调度卡片：提供自适应刷新率、静态节能 (0 FPS) 与自定义上限无极滑块，并给出状态反馈。
+  · 调度联动：`apply.ts` 导出 `setThemeFps`，设置变更即时传递给原生 Rust `motionProfile`；`AmllBackground.vue` 建立动态响应并在失焦与 GPU 降级时自动节能。
+- 新增 `scripts/m38-apple-design-tests.mjs`（`npm run test:m38`），验证设计系统 tokens、组件圆角与帧率调度契约。
+- 回归验证：`npm run test:m38`、`npm test`（9 项全过）、`npm run test:m36`、`npm run test:m37`、`npm run typecheck`、`npm run build`、`npm run native:build`、Rust 单测（18/18 与 21/21）、ESLint、`git diff --check` 全部通过。
+- 本切片对齐 UI 规范与渲染层调度，不改变音频 DSP 或远程取流边界，不构成所有者验收通过结论。
+
+◆ M37 远程播放链 shadow session（2026-10-10，事实与回执）
+- `aurora-audio` 新增 `remote` 模块，覆盖远程音频 URL/MIME 格式协商（`negotiate_remote_format`、QQ CDN HTTP->HTTPS 规整、扩展名/上游 Header 优先级）、缓冲水位状态机（`BufferWatermark`，低水位 256 KiB、高水位 2 MiB、underrun 探测）与 seek 状态机（`RemoteSeekState`，分段 generation、目标 byte 预估、Range 对齐）。
+- `aurora-audio` 建立可测试的 `RemotePlaybackShadowSession`；`aurora-native` 新增 `remoteStreamNegotiateFormat`、`remotePlaybackShadowCreate`、`remotePlaybackShadowUpdateResponse`、`remotePlaybackShadowReceiveChunk`、`remotePlaybackShadowSeek`、`remotePlaybackShadowSetPlayState`、`remotePlaybackShadowSnapshot` 与 `remotePlaybackShadowClose` 等 8 个 N-API 导出。
+- Electron `kunyin://` 音频协议与 `src/main/native/bridge.ts` 接入该影子状态机，上游响应头与流分块实时同步水位与 seek 状态；保留现有 `kunyin://` 网络取流、QMC2 流式解密、Chromium `<audio>` 解码、Web Audio EQ/SRS/IRS 与 TypeScript 回退路径。
+- 新增 `scripts/m37-remote-playback-tests.mjs`（`npm run test:m37`），覆盖格式协商、水位跃迁、欠载计数、seek 状态与 bridge-runtime 包装。Rust 单测（aurora-audio 18/18、aurora-native 编译测试）、`npm run native:build`、`npm run test:m37`、`npm run test:m36`、`npm run typecheck`、`npm test`、`npm run build`、正式源码 scoped ESLint 与 `git diff --check` 均通过。
+- 本切片建立远程流格式与缓冲/seek 影子观测边界，不把 shadow session 描述成完整 Rust 播放链；Chromium 仍负责实际解码与渲染层播放，不构成所有者验收通过结论。
+
+◆ M36 Rust ReplayGain DSP 边界（2026-10-07，事实与回执）
+- `aurora-audio` 新增无分配的 `ReplayGainDsp` dB 钳制与线性增益转换，并新增与现有 TypeScript 解析口径一致的 track/album 选择、peak 正增益保护、前置增益和上限解析函数。
+- `aurora-native` 新增 `audioReplayGainLinear` 与 `audioReplayGainDb` N-API 导出；Electron native bridge 增加可选包装。该调用只用于参数级影子比对，渲染层仍保留 Web Audio GainNode 回退，不引入逐帧 IPC。
+- 新增 `test:m36` smoke test，验证原生导出、极端值钳制和既有 ReplayGain 语义一致性。`cargo fmt --check`、`cargo test`（aurora-audio 12/12、aurora-native 编译）、`npm run native:build`、`npm run test:m36`、`npm run typecheck`、`npm test`、`npm run build`、正式文件 scoped ESLint 与 `git diff --check` 均通过。全仓 lint 仍会扫描未跟踪 `work/` 临时脚本，未纳入提交。
+- 本切片建立 DSP 参数边界，不代表生产远程流、EQ/SRS/IRS、设备输出或完整播放链已全量 Rust 化；不构成所有者验收通过结论。
+
+◆ M35 桌面歌词合并播放器（2026-10-02，事实与回执）
+- 新增 `lyrics.desktopMode`：`lyrics` 保持原桌面歌词，`combined` 在同一个桌面歌词窗口内显示封面、歌名、歌手、时间、收藏和上一首/播放/下一首控制；不再为 combined 创建第二个迷你播放器 BrowserWindow。
+- 旧 `player.miniPlayerEnabled=true` 配置首次读取时迁移为 `lyrics.desktopEnabled=true` + `desktopMode=combined`，并关闭旧迷你窗口标志；原有歌词模式和兼容字段继续保留。
+- 状态桥仅在切歌时深拷贝曲目对象，100ms 播放进度复用快照；合并窗口命令复用现有媒体控制和收藏 IPC，避免新增音频元素或第二条播放链。
+- 回归：`npm run test:m35`、`npm run typecheck`、本轮跟踪文件 scoped ESLint、`npm test` 与 `git diff --check` 均通过。M35 只完成 Electron/Vue 单窗口体验，Rust 原生窗口与完整音频输出仍是后续路线，不构成所有者验收通过结论。
+- 1.1.0 Windows 候选安装包：`dist/kunyin-desktop-1.1.0-setup.exe`，99,285,246 B，SHA-256 `F66DEFF5CD5CC02E90E03D242E35EC9FA72A89B81494587CF6FBD0DAC188B73A`；构建命令为 `npm run build:win`，退出码 0。
+
+◆ M34 FPS/GPU 调度过渡（2026-10-02，事实与回执）
+- Rust `aurora-core::theme` 新增连续 FPS 合约：`null` 跟随显示器刷新率，`0` 表示静态，正数按显示器刷新率钳制；Electron 渲染层启动时仅做有限 RAF 采样并把结果传入 native profile，不再硬编码 30/60 FPS。
+- Electron 启动移除全局 `disable-gpu`、`disable-gpu-compositing`、`disable-gpu-sandbox` 与 `in-process-gpu`；新增 GPU 健康监控 IPC，硬件加速失败时可通知渲染层进入静态材质回退，避免持续 CPU 重绘。
+- 回归：`npm run native:build`、Rust `aurora-core` 21/21、`cargo fmt --check`、`npm run test:m33`、`npm run test:m34`、`npm run typecheck`、本轮跟踪文件 scoped ESLint、`npm test`、`npm run build` 和 `git diff --check` 均通过。全仓 lint 仍会扫描未跟踪 `work/` 临时脚本，未纳入提交。
+- Windows 安装包 `dist/kunyin-desktop-1.0.7-setup.exe`：99,279,400 B，SHA-256 `26F56FDD57372BE7D37318BC1AF4A91A077857E41895F85873B385F6076176D5`；native 模块 4,712,960 B，SHA-256 `69B916B331058260E5856945EBEEF940542FC447A3F8E6A4D30324D2B9A73738`。
+- 本轮仍是 Electron/Vue/WebGL 的调度与 GPU 过渡切片；设置页无极 FPS 控件、桌面歌词/迷你播放器合并窗口、Rust 原生窗口、生产音频设备输出和完整 Rust 原生化仍是后续独立里程碑，不构成所有者验收通过结论。
+
+◆ M33 Rust 主题动效 profile（2026-10-02，事实与回执）
+- `aurora-core::theme` 新增确定性的主题动效 profile：季节主题的 blob 几何、动画时长、模糊、透明度、帧间隔和降动效行为由 Rust 计算，未知/非极光主题不分配动效 blob。
+- `aurora-native` 暴露 `themeMotionProfile`；Electron 主题 IPC 通过 preload 调用 Rust，渲染层只把 profile 写入 CSS 变量和最终绘制规则，主题切换与 `prefers-reduced-motion` 变化自动刷新。
+- `npm run native:build`、Rust `aurora-core` 20/20 与 `aurora-native` 编译测试、`npm run test:m33`、`npm run typecheck`、scoped ESLint、`npm test`、`npm run build`、`cargo fmt --check` 与 `git diff --check` 均通过。
+- 本切片迁移主题动效参数与策略，不把 CSS 合成器或 Chromium 绘制误报成 Rust；播放解码、设备输出、DSP、窗口托盘和全软件 Rust 原生化仍是后续工作，不构成所有者验收通过结论。
+
+◆ M32 QMC2 回退解密懒加载（2026-10-02，事实与回执）
+- 远程加密 Range 响应优先使用 Rust 有状态 QMC2 会话；只有 native 缺失或首次 native 分块失败时才创建 TypeScript 解密器，避免 Rust 成功路径重复解析 ekey、分配兼容解密状态和占用额外内存。
+- 保留旧 native 分块桥与 TypeScript 解密回退；AbortSignal、flush 和失败关闭语义不变。新增回归断言确认 fallback 延迟创建。
+- `npm run typecheck`、scoped ESLint、`npm test`、`npm run test:m31`、`npm run build` 与 `git diff --check` 均通过。
+- 本步是远程播放桥接降压，不代表 Chromium 解码、DSP、设备输出或全软件 Rust 原生化已完成。
+
+◆ M31 Rust 远程播放 QMC2 有状态流会话（2026-10-02，事实与回执）
+- `aurora-native` 新增有界（最多 64 路）QMC2 流会话表和 `audioStreamCreate`、`audioStreamDecrypt`、`audioStreamClose` N-API；ekey 只在 Range 响应开始时解析一次，后续分块只传会话 id、绝对偏移和字节，减少重复密钥解析与桥接开销。
+- Electron 音频协议对每个加密远程 Range 响应创建 Rust 会话，正常 flush、native 解密失败和 renderer `AbortSignal`（seek/换歌）均关闭会话；native 不可用或失败时继续回退旧分块桥，再回退 TypeScript 解密器，HTTP、代理、Range 和 Chromium 解码行为保持不变。
+- `npm run native:build`、`npm run typecheck`、scoped ESLint、`npm run test:m31`、`npm run build`、`cargo test --manifest-path crates/aurora-native/Cargo.toml` 与 `git diff --check` 均通过。
+- 本切片只迁移远程 QMC2 的缓冲/解密边界；远程 Provider、认证、完整音频输出、DSP、下载编排、窗口和托盘仍未全量 Rust 化，不构成全软件原生化或所有者验收通过结论。
+
+◆ M30 网易云 Provider Rust 归一化（2026-10-02，事实与回执）
+- `aurora-core::provider` 新增网易云单曲 JSON 归一化，覆盖 id/name、歌手、专辑、毫秒时长、四档普通音质和 mvid；只迁移纯 DTO 清洗，不触碰 eapi/weapi、网络和认证。
+- `aurora-native` 暴露 `providerParseWyTrack`；网易云 `parseTrackInfo` 先走 Rust，native 缺失、输入无效或调用失败时回退原 TypeScript，五条已有 Provider 业务路径继续复用同一入口。
+- `npm run native:provider-compare` 扩展为 QQ 5/5、网易云 5/5 JSON 影子比对；既有 scan 58/58、lyrics 4677/4677、settings_io 1595/1595 继续一致。
+- 首次 release 链接因 `lto=true` 出现 LLVM OOM；改为 ThinLTO，并让 `scripts/native-build.mjs` 默认 `CARGO_BUILD_JOBS=2`（环境变量可覆盖）后，`npm run native:build` 成功。`cargo test`（aurora-core 18/18、aurora-native 编译测试）、`npm run typecheck`、`npm test`、`npm run build`、scoped lint 和 `git diff --check` 均通过。
+- 本切片仍不代表 HTTP/认证/加密/下载/完整播放/DSP/窗口托盘已全量 Rust 化，不构成所有者验收通过结论。
+
+◆ M29 QQ Provider Rust 归一化（2026-10-02，事实与回执）
+- `aurora-core::provider` 新增 QQ 单曲 JSON 归一化，覆盖必填字段、歌手/封面、专辑、时长、普通音质、母带/全景声质量和 mvid；QQC 继续复用同一 `parseTrackInfo` 入口并保持 `type: qq`。
+- `aurora-native` 暴露 `providerParseQqTrack`；Electron bridge 先调用 Rust，native 缺失、输入无效或调用失败时继续走原 TypeScript parser，旧 provider 请求、认证和调度不变。
+- 新增 `npm run native:provider-compare`，以 JSON 边界归一化比较 5 组有效/无效/质量边界 fixture；与既有 scan/lyrics/settings 影子对比均通过。
+- `cargo fmt`、`cargo test --manifest-path crates/aurora-core/Cargo.toml`（16/16）、`cargo test --manifest-path crates/aurora-native/Cargo.toml`、`npm run native:build`、`npm run native:provider-compare`、`npm run native:compare`、`npm run typecheck:node`、`npm test`、`npm run build` 和 `git diff --check` 均通过。
+- 本切片只迁移 QQ 单曲 DTO 清洗；HTTP/WebSocket、认证、加密、下载、播放、DSP、窗口和托盘仍未全量 Rust 化，不构成所有者验收通过结论。
+
+◆ M28 Rust 同步协议边界（2026-10-02，事实与回执）
+- `aurora-core::sync` 新增同步服务器地址规范化、持久化会话 JSON 校验和 canonical 序列化；覆盖空地址、`ws(s)` 输入、缺字段和额外字段等单测。
+- `aurora-native` 与 Tauri shell 暴露同步边界命令；Electron `SyncClient` 与会话状态读取优先调用 Rust，native 缺失或失败时继续使用原 TypeScript fallback。
+- `cargo test --manifest-path crates/aurora-core/Cargo.toml`（13/13）、`cargo test --manifest-path src-tauri/Cargo.toml --bin kunyin-tauri-shell`（1/1）、`cargo test --manifest-path crates/aurora-native/Cargo.toml`、N-API release 构建和 native sync bridge smoke test、`npm run typecheck`、`npm test`、`npm run native:compare`、`npm run build` 和 `git diff --check` 均通过。
+- 本切片只迁移纯同步协议契约；HTTP/WebSocket、认证、AES/RSA、压缩和完整同步调度仍在 TypeScript/Electron，未构成全量 Rust 原生化验收结论。
+
+◆ M27 运行时桥接降压（2026-10-02，事实与回执）
+- 迷你播放器桥与桌面歌词桥共用一个 100ms runtime scheduler，订阅为空时停止定时器，卸载和暂停均注销回调，保留切歌/状态变化的即时推送。
+- `npm run typecheck`、`npm test`、`npm run build` 和 `git diff --check` 均通过；本轮只降低 renderer IPC 唤醒与定时器重复，不改变窗口功能契约。
+
+◆ M26 Rust FTS5 本地曲库搜索（2026-10-02，事实与回执）
+- `aurora-library` schema 从 v9 升到 v10，新增 SQLite FTS5 `song_search` 索引；歌曲写入、批量写入和 schema 迁移均保持索引一致，索引可从 canonical `songs.song_json` 重建。
+- `Library::search_songs(query, limit, offset)` 对英文长词使用字面化 FTS5 MATCH/BM25；中文、非 ASCII 或短词使用参数化、转义通配符的 LIKE 回退，避免 unicode61 对连续汉字分词导致空结果，也不把用户输入解释为 FTS 操作符。
+- Tauri 新增只读 `library_search_songs(query, limit, offset)` command，复用现有 provider JSON DTO；验证壳提供搜索入口和分页参数，native capabilities 不再将 search 列为 pending。
+- 回归：`cargo fmt`、`cargo test --manifest-path crates/aurora-library/Cargo.toml`（5/5）、`cargo test --manifest-path src-tauri/Cargo.toml`（1/1）、`npm run typecheck`、`npm test`、`npm run native:compare`、`npm run build`、`npm run build:win` 与 `git diff --check` 均通过。影子对比 scan 58/58、lyrics 4677/4677、settings 1595/1595 均一致。
+- Windows 安装包 `dist/kunyin-desktop-1.0.7-setup.exe`：99,069,011 B，SHA-256 `FFB34189BB304DF9EBFC1D1D4B9624F2C03F1CC10616842E58620E162B5B40F8`。本里程碑只交付本地搜索 Rust slice；远程 Provider、认证、同步、完整播放/DSP、窗口和托盘仍未全部迁移，不替用户下最终验收结论。
+
+◆ M25 Rust 下载解密降内存（2026-10-02，事实与回执）
+- `aurora-native` 新增 `audioDecryptQmc2File(path, ekey)`，使用 256 KiB 有界缓冲区按绝对文件偏移原地处理 QQ `mflac`/`mgg` 下载文件，避免 TypeScript 旧路径读入整文件并同时保留明文副本。
+- Electron 下载完成后优先调用 Rust 原地解密；旧 `.node`、无效 ekey 或 native 调用失败时回退既有 TypeScript 整文件解密，下载语义保持不变。
+- 本步只降低 QQ 加密下载的内存峰值，不包含远程 Provider、认证、DSP、窗口系统或全软件 Rust 原生化；不替用户下最终验收结论。
+
+◆ M24 Rust QMC2 分块解密（2026-10-02，事实与回执）
+- `aurora-audio` 新增 QMC2/mflac/mgg 的 Rust 解密器，覆盖 ekey V1/V2、map 和 RC4 两类流密码；解密按加密文件绝对偏移执行，HTTP Range 分块拼接结果与整块处理一致。
+- `aurora-native` 新增 `audioDecryptQmc2Chunk` N-API 导出。Electron 音频协议优先调用 Rust；native 模块缺失、旧 binding 或无效 ekey 时回退既有 TypeScript 解密器/透传边界。N-API 仅缓存当前 ekey 的解密器，避免每个网络分块重复构造密钥流。
+- 本步只迁移 QQ 加密流解密，不包含远程 Provider、认证、下载、DSP 或窗口系统；不能据此宣称全软件 Rust 原生化完成，也不替用户下最终验收结论。
+
+◆ M23 Rust 本地播放纵向切片（2026-10-02，事实与回执）
+- `aurora-audio` 新增 `NativePlaybackEngine`：以 Symphonia 按 packet 解码本地未加密音频，使用有界交错 `f32` PCM 队列交给 Windows CPAL/WASAPI shared 输出；播放、暂停、停止、seek 和快照均由同一 Rust 播放会话管理。
+- 解码工作运行在可唤醒、可 join 的普通线程，设备回调只消费有界队列；队列欠载或锁竞争时填充静音，避免实时线程等待解码器。送入设备前按 packet 做有界线性重采样和声道映射，快照位置按输出队列已消费帧计算，报告播放状态、位置、时长、设备、排队帧和丢帧数。
+- `aurora-native` 新增 `nativeAudioStartFile`、`nativeAudioPlay`、`nativeAudioPause`、`nativeAudioSeek`、`nativeAudioStop` 和 `nativeAudioSnapshot` 六个 N-API 导出。Electron 本地文件优先尝试原生播放，原生模块缺失或启动失败时立即回退既有 `kunyin://` + HTMLAudio 路径；远程流和加密流保持原路径。
+- 播放器 renderer、媒体键、托盘控制和 IPC 已同步 native 状态与 seek；当前仍未迁移远程 Provider、QQ 加密流、下载、DSP/EQ、WASAPI 独占、同步、窗口和托盘实现，不能宣称全软件 Rust 原生化完成。
+- `cargo fmt`、`cargo test --manifest-path crates/aurora-audio/Cargo.toml`（7/7）、`cargo check --manifest-path crates/aurora-native/Cargo.toml`、`npm run typecheck`、`npm run native:build` 和 `git diff --check` 通过；本轮没有以此替代所有者真机验收结论。
+
+◆ M22 Windows WASAPI 共享输出边界（2026-10-02，事实与回执）
+- `aurora-audio` 在 Windows 目标下接入 CPAL 0.18.2 WASAPI shared-mode 默认输出设备；非 Windows 目标显式返回 `UnsupportedPlatform`，保留 HTMLAudio 回退。
+- 新增 `SharedPcmQueue` 与 `NativeOutputController`：解码生产者向有界交错 `f32` PCM 队列写入，CPAL 回调使用 `try_lock` 消费；锁竞争、队列欠载时填充静音，避免实时线程等待解码线程。输出格式、设备名、运行状态、排队帧和丢帧数可通过快照读取。
+- `probe_capabilities()` 在 Windows 报告 `symphonia-decoder+cpal-wasapi` / `nativeShared` / `canOutputToDevice=true`；`productionReady` 仍为 false，因为尚未接入 Electron 播放生命周期、重采样、格式转换和远程/加密流。
+- `cargo fmt --manifest-path crates/aurora-audio/Cargo.toml -- --check`、`cargo test --manifest-path crates/aurora-audio/Cargo.toml`（6/6）、`cargo check --manifest-path crates/aurora-native/Cargo.toml` 和 `git diff --check` 通过。
+- 本步只交付 Windows 输出控制器边界，不宣称 Rust 已接管实际播放或完成全软件原生化；不得据此下所有者验收通过结论。
+
+◆ M21 Rust 本地音频解码（2026-10-02，事实与回执）
+- `aurora-audio` 接入 Symphonia 0.6.1，支持本地未加密 WAV/MP3/FLAC/OGG/AAC/ALAC 等容器与编解码组合的按 packet 拉取，输出交错 `f32` PCM；`decode_frames` 仅保留调用者要求的有界帧数，不整轨载入内存。
+- 能力探针改为 `symphonia-decoder+html-audio`，报告 `canDecodeLocalFiles=true`；设备输出、WASAPI 独占和生产就绪仍为 false。Electron 实际播放仍走 HTMLAudio/Web Audio，未把未经验证的解码结果接管到用户声音输出。
+- 新增临时 PCM WAV 单测，覆盖采样率、声道数、采样值和范围；`cargo test --manifest-path crates/aurora-audio/Cargo.toml` 5/5 通过。
+- 本步不包含远程 Provider、QQ 加密流、下载、设备输出或 DSP 迁移；不构成全软件 Rust 原生化完成或所有者验收通过结论。
+
+◆ M20 Rust 音频边界（2026-10-01，事实与回执）
+- 新增宿主无关 `crates/aurora-audio`，提供 `AudioBackendCapabilities` 能力探针、明确的 `htmlAudioFallback` 输出模式和有界交错 `f32` PCM 队列；队列满时丢弃最旧帧，避免设备停顿导致内存无界增长。
+- `aurora-native` 新增 `audioBackendCapabilities` N-API 导出，Electron bridge 能读取探针；Tauri 新增同名 command。旧二进制缺少导出时 bridge 返回 `null`，既有 HTMLAudio/Web Audio 播放链不受影响。
+- 本步只建立可验证的 Rust 音频后端契约，能力探针明确报告尚未具备本地解码、设备输出和 WASAPI 独占；不将 PCM 队列描述为可播放后端，也不构成全软件 Rust 原生化完成或所有者验收通过结论。
+
+◆ M17 播放进度落盘降频修订（2026-10-01）
+- 冬季主题名称调整为四字“冬日极光”，保留雪白浅色与冰蓝光带。
+- 播放进度小存档由每次 `timeupdate` 同步写入改为 500ms 节流；暂停、拖动、切歌和退出仍强制落盘，减少同步 localStorage 对播放线程的阻塞。
+
+◆ M18 Rust 播放会话边界（2026-10-01，事实与回执）
+- 新增宿主无关 `crates/aurora-player`，以确定性的 `PlaybackSession` 承载 load/play/pause/seek/tick/stop 与 `PlaybackSnapshot` 状态时间线；3 个 Rust 单元测试通过。
+- Tauri 验证壳新增对应 commands 和 `native_capabilities()` 能力标记；`cargo test --manifest-path src-tauri/Cargo.toml` 通过（当前壳无业务测试）。
+- Rust 设置原子写路径新增 `aurora-core::settings_io::write_settings_json`、`aurora-native::write_settings` 与 Electron `persist()` 优先调用，native 不可用或失败时保留 Node 写路径回退。
+- `npm run native:build`、`npm run typecheck`、`node --check src-tauri/ui/main.js`、两套 Rust fmt/check/test 与 `git diff --check` 均通过。
+- 本步没有替换 Electron 的 HTMLAudioElement/Web Audio 输出，也没有把播放器、Provider、下载、加密、窗口或托盘描述为全量 Rust 化；不构成所有者验收通过结论。
+
+◆ M19 Electron 播放影子桥（2026-10-01，事实与回执）
+- `aurora-native` 新增进程级播放会话 N-API：snapshot/load/play/pause/seek/tick/stop；旧 `.node` 缺少这些可选导出时，TypeScript/JS bridge 自动返回 `null`，不阻断 Node fallback。
+- Electron `PLAYER_STREAM` 成功注册本地或在线流后，把歌曲身份和时长同步给 Rust；`MEDIA_SET_STATE` 的播放/暂停和退出清理同步到同一会话。HTMLAudioElement、Web Audio EQ/SRS/IRS 与现有音频协议仍负责实际声音输出。
+- Rust native sequence load/play/tick/pause/seek/stop 通过；`cargo check`、`npm run native:build`、`npm run typecheck`、`npm run native:compare`、`npm test`、`npm run build` 与 `git diff --check` 均通过。
+- 当前只建立生产状态边界，尚未迁移解码、设备输出、Provider、下载、加密、同步、窗口或托盘；不构成全软件 Rust 原生化完成或所有者验收通过结论。
+
+◆ M16 冬季浅色与歌词桥接降频修订（2026-10-01）
+- 冬季极光主题切换为雪白浅色语义，使用深色文字与冰蓝光带，避免季节自动主题与深色界面冲突。
+- 桌面歌词播放态同步从 80ms 调整为 100ms，降低 IPC 唤醒、频谱采样与渲染线程压力；暂停、seek 与切歌仍即时推送。
+- Mesh 背景渲染器在无封面或淡出完成后停止空的 requestAnimationFrame 循环，新封面加载时再唤醒，避免无内容时持续 30 FPS 清屏。
+
+◆ M15 高频桥接与长列表降压修订（2026-10-01）
+- 迷你播放器桥接仅在切歌时深拷贝歌曲快照，播放进度 tick 复用快照；同步间隔由 80ms 调整为 100ms，减少 JSON 分配、IPC 唤醒和垃圾回收压力。
+- 在线歌单详情首屏只请求第一页，滚动接近底部时通过 IntersectionObserver 按需追加后续页；本地歌单行为不变，行项目启用 `content-visibility` 与 intrinsic size。
+
+◆ M14 iOS 圆角与长列表性能修订（2026-10-01）
+- 视觉基线统一为 iOS 风格：全局边界圆角 12px、表单 10px、应用内容层 16px；侧栏导航、搜索框、歌曲行、歌单/专辑卡片、封面、播放器按钮与进度条分别使用圆角矩形或胶囊控件。
+- 玻璃模糊降为 thin 10px / regular 18px / thick 28px，饱和度同步降档；极光背景动画由 7s 调整为 14s，移除整窗 saturate filter，并在 reduced-motion 或窄窗口停用背景动画，降低滚动时 GPU 重合成。
+- 搜索结果改为由主视图统一承载滚动，移除嵌套 `.scroll`；逐行入场 stagger 从 50 项降至 12 项，结果卡片使用 `content-visibility`，SongRow 使用 layout containment，保留右键菜单和交互层级。
+- M3 静态接线回归同步更新至新的低负载玻璃 token。Electron 仍为当前发布壳；Tauri/Rust 已覆盖核心、设置、扫描、歌词、曲库和音频元数据，搜索、播放、下载与桌面窗口尚未全量迁移，不能宣称全软件已 Rust 原生化。
+
+◆ 项目身份
+- kunyin-neo，fork 自 github.com/ikunshare/kunyin-desktop
+  （MIT）
+- 上游 = 六源在线聚合流媒体播放器（网易云/QQ/酷狗/酷/
+  JOOX 等，Electron+Vue3，README 自述纯 AI 生成）
+- 差异化主线 = 上游全网聚合 + 发烧级本地曲库，二合一
+- 角色：我 = 用户/拍板人；执行侧 = codex（2026-09-05
+  接手，交接书即其工单）；dsh = 前执行侧（R1~R2-3、
+  10 笔提交、边界样本、侦察数据为其成果，照常引用）
+
+◆ 当前进度（关键路径）
+- R1 前端：✅ 收口
+- R2-1/2/3 三引擎 Rust 化：✅ 正式存档（2026-09-04，
+  边界样本 33/33 PASS：scan 8 + lyrics 15 + settings 10，
+  settings 整块 1584 项 0 不一致）；样本固化于
+  boundary-fixtures.mjs（os.tmpdir 生成不污染
+  test-assets，可复跑可回归，此后动引擎必须过此网）；
+  样本依据 4373e97（182 行）已入库
+- 打包修复（第 10 笔 0ec463e）：平台级 files 覆盖顶层
+  白名单致 asar 涨至 2.8GB（=C5），已修——asar 2844.5
+  → 22.2MB；包体基线 92.6MB（97099765 B），SHA-256
+  d0da5315861423a4f07b69c0c0aecc2342f497dd3db67d223e59
+  c67bf4b44055，构建 2026-09-04 22:38:12；白名单纪律 =
+  test-assets / crates / tools 永久不入产物
+- 静态极光基线就绪：5 主题（人鱼姬/极夜/晨雾/霞光/
+  深海），.aurora-band 通用光带，ext 覆写
+  --aurora-c1/c3/glow，--anim-dur-aurora: 7s；主测人鱼
+  姬（:root 默认值），余四题 30s 冒烟不进数字
+- 真机验收：暂缓（用户设备送修）——改期不取消，协议见
+  下节，数据何时有何时补
+- R2-4（三引擎接入）：锁。解锁条件 = ①真机验收数据齐
+  且过。拆步解封例外仅限：MEMORY.md 落盘、影子模块
+  纯逻辑抽取（交接单在途）
+- 侦察成果（2026-09-04 由 dsh 完成，移交 codex 使用）：
+  local-music/index.ts 75 行——纯逻辑 = AUDIO_EXTENSIONS
+  (L15) / localSongId(L18-21, SHA-1 前 13 hex) /
+  parseFileName(L24-31, " - " 首个分隔符) /
+  parseLocalSong(L34-64, 动态 import music-metadata)；
+  唯一 electron 依赖 = pickLocalSongs(L67-75,
+  dialog.showOpenDialog + getMainWindow)；唯一引用方 =
+  src/main/ipc/handlers/library.ts(L14)。约束：@common
+  为构建期别名（tsconfig.node.json 与 electron.vite
+  .config.ts 各一处），裸 node 解析不了——抽出模块类型
+  须走 import type + 相对路径（运行时擦除不影响解析）
+- 上游同步策略（定档）：基线 eef16b5，自有 25 文件 /
+  改动上游 31 文件；26 个为 ≤6 行对称增删低冲突；同步
+  热点 = base.css（+105）、PlayerView.vue（+77），每次
+  同步重点 diff 此两件；同步保持常规频率
+
+◆ 验收协议（v4.3 定，v4.4 补正）
+- 主题：人鱼姬主测，余四题各 30s 冒烟
+- 卡顿日记 20min：前台使用为主；中途切离的时段回来补标
+  「失焦时段」——后台重绘账归 C4，不污染前台基线；
+  Network 面板顺手查封面重复下载
+- 失焦 30s 内存 = 双读数：
+  A = 原样失焦（动画照跑 = 真实起点，标注「未暂停版」），
+    不用于对账；任务管理器读应用组合计（Electron 多进程）
+  B = DevTools console 一行 document.getAnimations()
+    .forEach(a => a.pause()) 后立刻关掉 DevTools 再失焦
+    30s（DevTools 自身吃内存，不关会虚高污染 A−B）；
+    标注「CSS 暂停近似，rAF 未覆盖」，对账主口径
+  A−B = 失焦暂停在本机的价值量化（C4 论据）；换壳对账
+    规则：Tauri（实现暂停后）对 B 读数，不对 A
+  正式包若 DevTools 禁用：A/B 均改 npm run dev 测（标
+  「dev 口径」保可比），packaged 的 A 照记作真实用户基线
+- 查实际刷新率 + 功能清单 + 玻璃「拿起」体验照旧
+- 归账靶点（已侦察）：backdrop-filter 7 处 /
+  setInterval 6 处 / requestAnimationFrame 10 处
+
+◆ 长期规划母题
+- 三轴同归于"人肉纪律 → 系统自治"：性能 = 卡顿日记 →
+  自动基准进 CI；动效 = 四问红线 → stylelint 机器执法；
+  功能 = 一次性工具 → 骑在基建上的服务
+- 终局：资产复利期——越用越快越懂你，新功能边际成本趋零
+- 三时期：建设期（眼下~换壳）/ 体验期（换壳~T3）/
+  运营期（T3 后）；建设期每件事都是地基，没有一件白干
+- 上游关系：合作不依附；transport 层 + 模块隔离保证
+  "停跟上游、独立发展"永远是可行选项
+
+◆ 功能轴（已封单，五件无候补）
+排序：F1 → F1.5 → F3' → F2 → F4'
+- F1 自动补全⭐：本地歌联网补封面/歌词/专辑名，认标签
+  不认文件名；歌词本地缓存离线；500 首批量补全可取消
+- F1.5 ReplayGain 音量均衡⭐（从 F4 拆出提前）：分析半蹭
+  F1 解码趟（同趟算 gain 存库，边际成本≈0），应用半现有
+  音频栈乘系数即成。诚实账：gain 无损，重采样留 T3，
+  完整发烧验收 T3 补
+- F3' 曲库管家（瘦身版）：洗 KUNYIN__ 脏文件名 = 主菜
+  （可预览可撤销）；查重/损坏检测 = 次要 tab
+- F2 聚合搜索增强：交互半（先回先显/标来源/连续输入作废
+  前次）前端冻结后即可做；网络半（六源并发编排）随 T2。
+  纯在线聚合，不掺本地
+- F4' WASAPI 独占（评估制）：先评估再决定，结论可能是
+  "不做"；位深/采样率直通、无级切换同属 T3 音频管线
+- 载体：扫描进度岛 = 功能轴基建（F1/F3 骑上；长任务右上
+  浮岛显示进度可取消，不弹模态不阻塞）
+- 功能轴 = 搬运路线：每做一件 F，永久搬走一块 Rust 领土
+  （F1=取色+下载器+封面缓存；F3'=指纹+解码探测）
+
+◆ 性能轴
+- 四本账：A 壳 / B 本地曲库 / C 在线流媒体 / D 视觉
+  A：Tauri 渐进迁移；包基线 92.6MB（2026-09-04 实测）→
+     目标 15MB（唯一可亮倍数项）
+  B：增量扫描（指纹+mtime，重开 <2s）+ SQLite FTS5
+     （万首搜索 <100ms）+ 虚拟滚动；万首预案五千首触发
+  C：六源并行搜索（首批 <500ms）+ 封面三级缓存 + 在线
+     歌单虚拟滚动 + 预加载下一首（命中切歌 <1s 无破音）
+  D：动画红线（只动 transform/opacity）+ 玻璃面积纪律
+     + 三态逃生门 + 取色缓存（命中零计算）
+- 八模块三梯队：
+  一（随迁移）：失焦内存降级（WebView2 set_memory_
+    usage_level）/ IPC 批量纪律 / 启动三波序列（1s 见脸）
+  二（R2-4 后，F 轨基建）：增量扫描 / FTS5 / moka 缓存
+  三（T3）：WASAPI 独占 + 位深采样率直通 + 无级切换
+- 性能预算表：冷启动可交互 <1.5s / 万首增量开库 <2s /
+  万首搜索 <100ms / 滚动 p95 ≤16.7ms / 失焦 30s 内存
+  回落可见 / 预加载命中切歌 <1s 无破音 / 500 首批量补全
+  中界面满帧
+- 腐烂防护三件：criterion 基准进 CI；启动/内存每版定时
+  测画趋势线；性能债登记制（当场入账，不许口头债）
+- 诚实账：Windows 上 Tauri 仍用 WebView2，渲染进程内存
+  与 Electron 相当，省的是主进程；断崖式内存下降不承诺，
+  安装包数字是真的
+- 卡顿日记纪律：每笔卡顿归入四本账之一，归不进 = 漏网
+  当场补账；三嫌疑犯：极光 blur 重绘 / 玻璃大面积 /
+  封面无缓存
+
+◆ 渐进转 Rust 路线
+- 架构：crate 纯核心 + 双绑定（现阶段 napi-rs 挂 Electron
+  主进程；换壳后加 Tauri command 绑定，core 一行不改）；
+  前端 transport 层统一 backend.call()，换壳日只切底层
+- 并行壳策略：main = Electron 持续发版，tauri 分支长期养
+  新壳，功能对等 → beta → 切发布渠道 → 旧壳维护期 →
+  清算；切换 = 改渠道，可回滚
+- 七阶段：0 三引擎(done) → 1 R2-4 接入 → 2 长跑搬运期 →
+  3 网络层 Rust 化（直译不优化，上游活跃区故最后）→
+  4 换壳日（已饿瘦成切渠道）→ 5 T3 音频 → 6 清算遗产
+- 搬运判定三问：纯计算还是胶水？搬走删多少 Node 代码？
+  上游活跃文件否？
+- 搬运顺序：FTS5/取色/指纹 → 封面缓存/下载器 → 网络层
+- 诚实账：双绑定维护成本；网络层分叉 = 主动分叉点；
+  音频无中间态（T3 仍原子跳）；构建链复杂化
+
+◆ 动效轴
+- 策略：密而不炫；参照 Apple HIG 四原则
+- 三批节奏：地基批（R2-4 期）→ 效果批（换壳后）→ 运营期
+- 优先五件：封面飞行⭐ / 封面呼吸⭐ / 大标题折叠 / 氛围
+  呼吸 / 指示条滑动
+- 候补池：页面方向推入 / 红心爆发 / 拖拽手感 / hover 跟手
+  / 数字滚动 / 搜索瀑布 / 失焦变暗 / 空状态微动 / 频谱压底
+- tokens 自治：M1 从文档变代码；新控件只选语义不写动画；
+  stylelint 机器执法——禁动画 width/height/top/left/
+  box-shadow/filter；PR 附 tokens 清单
+- Tangibles 桌面质感：虚拟光源 135deg + data-lighting
+  总闸，押下必须变暗；双影烘焙；玻璃三档 thin/regular/
+  thick（20/40/60px + sat 1.4/1.6/1.8）+ 层级自动绑定 +
+  高光描边；圆角 28/20/12 递减；拖拽彗尾影 250ms；拿起
+  四状态 IDLE/HOVER(1.02)/ACTIVE(0.96 变暗)/RELEASE
+  (160ms 过冲)；常驻相互打光 = 坑不做（替代：光带+接触
+  高光+彗尾影）；设置组「桌面质感」= 玻璃+光照+动效
+  三态；降级链 prefers-reduced-transparency → 实色
+- 澎湃4 抄单：一镜到底⭐（全局硬条款：所有"返回"回原位，
+  验收 10 入口 10 回原位）/ 拖放落点光⭐（事件驱动）/
+  扫描进度岛⭐（已转正功能轴）/ 双材质（通透/柔和，柔和
+  挂夜间联动）/ 弹性动效（160ms 弹簧收编 tokens）
+- 极光（返工）：目标流动 ARGB；3~4 大色块 transform 漂移
+  8~15s 错开 / 禁动 background/blur / 低分辨率烘焙 /
+  失焦暂停（=C4 同批落地）/ 静态版保留 = 降级版 / 颜色
+  全收 CSS 变量（色彩总线地基）；联动三件压返工后
+- 取色：Material Color Utilities TS 版；管线 64×64 降采样
+  → quantize+score → HCT 色阶 → 语义角色；铁律：大面积
+  低色度（16-32）、小面积高色度（32-48）；黑白灰/低色度
+  封面：饱和度强制归零仅保留 L 值，色相回退系统极光蓝
+  #4F8CF7 兜底。策略锁定，改动需过评审。执行读法：同一
+  张低色度封面双产出——中性角色灰阶保明暗气质，彩色角色
+  回退 #4F8CF7 保可点击信号；非整体变灰亦非整体变蓝；
+  WCAG AA 自动调档；切歌 OKLCH 插值 400ms 交叉溶解
+  （色相走短弧）；缓存按曲目 ID/封面键；与 F1 共用解码
+- 最小损伤三件套：合成器独占 / 烘焙模糊 / 暂停纪律
+  （失焦 paused；will-change 只给持续动画层）；三态总
+  开关只管氛围类；减弱模式弹簧换透明度（替换不删除）
+- 点击手感：全局 .pressable——按下 60ms ease-out scale
+  0.96；松开 160ms cubic-bezier(0.34,1.56,0.64,1) 过冲；
+  只动 transform；验收 = 快速连点 10 次即时跟手；红心
+  爆发 = pointerup 粒子 ≤8 个 600ms 自删
+
+◆ 已拍板决策（不可翻案除非用户主动）
+1. Tauri 渐进迁移定案（crate 双绑定 + 并行壳七阶段）
+2. 性能纪律：绝对值优先，倍数只进括号；唯一例外安装包；
+   100ms 以下不做
+3. 动效参照 HIG 四原则；新动效四问准入
+4. F2 = 纯在线聚合，不掺本地；F5 系统整合全砍
+5. fork 纪律：改动收敛独立模块，少碰上游文件，保 MIT；
+   上游同步全强度验收
+6. 功能轴性价比原则；功能轴 = 搬运路线
+7. 基线纪律：基线 = 如实记录起点，先优化后测 = 对照作废；
+   测量协议属测量技术不算实现代码
+8. 存档介质纪律（v4.4 新立）：项目记忆落盘仓库 MEMORY.md，
+   随每次升版同步提交；聊天记录仅为沟通载体，仓库为
+   唯一权威存档
+9. 空数据不裁决：验收简报等条件句必须数据填齐才生效，
+   空数据先回问（2026-09-05 流程纠正案）
+10. 执行侧交接（2026-09-05）：dsh → codex，起因 = 用户
+    设备故障；交接物 = v4.4 记忆 + 仓库；dsh 成果全数
+    保留引用，回切需对账后由用户拍板
+
+◆ 缺陷/技术债登记（登记制：不留口头债）
+- C1 末行 end=0：LRC 末行无结束时间；挂 R3 后批
+- C3 end 回填未排序（优先级 > C1）：乱序/一行多时间轴时
+  end<start 倒挂，该行永久不显示；复刻自上游既存缺陷，
+  按判据 PASS 成立。修法 = 按 start 稳定排序后回填，
+  双引擎同批改 + 对答案，挂 R3 后
+- C4 失焦暂停未实现：visibilitychange / animation-play-
+  state / blur 监听全 0 处，极光失焦仍跑 7s 循环。修法 =
+  并入地基批极光返工同批；挂 R2-4 后地基批
+- C5 平台级 files 覆盖顶层白名单（已修复，随第 10 笔）：
+  平台级 files 替换而非合并顶层 files；基线期无大文件被
+  掩盖，R2 引入素材后 asar 2.8GB 触发 NSIS 32 位 makensis
+  2GB mmap 上限。修法 = 三平台段各重列白名单再追加排除
+  （已修）；防复发 = YAML 注释 + 本条目 + 素材不入产物
+  纪律；备选（记档不执行）：asar 再涨可换 64 位 NSIS
+- 影子模块契约漂移（修复在途）：shadow 复刻生产逻辑，
+  上游改生产代码则 PASS 失真。修法 = 纯逻辑抽成不依赖
+  electron 的模块，生产与 shadow import 同源（交接单在
+  途，完工即销账）
+
+◆ 已砍清单（防复活）
+波形进度条 / 唱片黑胶模式 / F5 系统整合全家 / F2 掺本地
+搜索 / 常驻控件相互打光 / 堆叠通知及其一切改道 / F6 数据
+底座全家（将来备份方案单独再提）/ 频谱（压候补池底）
+
+◆ 上游已有（不重做）
+逐字/翻译/音译歌词、桌面歌词悬浮窗、多主题、本地导入
+（基础）、骨架屏、静态极光主题
+
+◆ 眼下待办
+1. codex 两笔（交接单在途）：①MEMORY.md 落盘（本全文）
+   ②影子模块纯逻辑抽取（判据见交接书）
+2. 真机验收：暂缓待设备，协议照旧；数据到 → 出 v4.5
+  （验收记录节）
+3. 仍锁：三引擎接入 → 扫描进度岛 → 地基批（极光返工含
+   C4 / 取色 / 色彩总线 / 玻璃基础 / M1 tokens 成文）
+   ——等验收过
+
+◆ 工单5 客观采集与授权链追加（2026-09-06）
+
+#16 客观数
+- SHA 核对一致：d0da5315861423a4f07b69c0c0aecc2342f497dd3db67d223e59c67bf4b44055。
+  实际安装包 kunyin-desktop-1.0.7-setup.exe，97099765 B，
+  用户已确认采用该文件；NSIS /S 退出码 0，安装版本 1.0.7.0。
+- 系统查询当前显示模式 2560×1440、165 Hz（RTX 2070 SUPER）；
+  此为系统刷新率，不是应用帧率。
+- 历史内存 A 双口径（依次 Working Set / Private Bytes）：
+  正式包 608.00 / 290.15 MiB，dev 449.70 / 223.14 MiB。
+  均为失焦至少 30 秒后 Get-Process 全应用进程求和的一次快照，
+  非 30 秒均值；Working Set 可重复计共享页，Private Bytes
+  非任务管理器专用工作集。1 MiB = 1048576 B。
+
+#17 B 数值与采集方式
+- dev B（CDP 自动）：2026-09-06 13:54:41（UTC+08），失焦
+  30.534 秒，4 进程；Working Set 426.58 MiB（447299584 B），
+  Private Bytes 209.00 MiB（219152384 B）。沿用 A 的采集脚本。
+- 临时 npm run dev -- --remoteDebuggingPort 9222，由脚手架
+  传为 Electron --remote-debugging-port=9222；Node v24.19.0
+  内置 WebSocket 经 Runtime.evaluate 执行
+  document.getAnimations().forEach(a => a.pause())。
+  全程免 GUI DevTools；临时脚本不入仓，采样前断开 WebSocket。
+- 人鱼姬设置页；暂停前后动画列表均为空，实际暂停数量 0。
+  标注“CSS 暂停近似，rAF 未覆盖”；只证明命令执行及本轮内存
+  读数，不证明动画暂停收益。B 与历史 A 非同一启动轮次，且带
+  调试端口，不计算 A−B。用户确认失焦，窗口保持打开未最小化。
+- CDP 首试成功；临时 dev 已关闭，调试与渲染服务端口已释放。
+  终稿与详细证据见 kunyin-neo-acceptance-report.md。
+
+同轮配对补记（CDP 自动，2026-09-06，UTC+08）：
+- 按用户补充指令重启 dev + 9222，同一运行实例自动聚焦与失焦，
+  用户零操作。①14:06:57.285 聚焦态 getAnimations().length=0，
+  document.hasFocus()=true，系统前台为播放器主窗口。
+- ②失焦 30.536 秒后 A（14:08:07.615）：4 进程，Working Set
+  426.46 MiB（447180800 B）/ Private Bytes 203.87 MiB
+  （213770240 B）；14:08:07.727 读取 length=0。
+- ③14:08:07.730，CDP 执行暂停命令后 length=0。
+- ④暂停命令后重新失焦计时 30.510 秒，B（14:08:38.769）：
+  同一组 4 进程，Working Set 426.93 MiB（447664128 B）/
+  Private Bytes 204.02 MiB（213934080 B）；14:08:38.826
+  补充复核 length=0。四次动画列表均空，running/paused 均为 0。
+- 主进程 PID=19180、主窗口 HWND=1967160、target ID 及页面
+  timeOrigin 保持一致；人鱼姬设置页、视口及缩放、未播放状态
+  未变。A/B 各 31 次状态观察均为失焦、窗口可见且未最小化。
+- 沿用同一 ps1 和 PowerShell 7.6.5；两段等待及内存读取时
+  WebSocket 均断开，调试端口均开启。DOM 观察较内存快照分别
+  晚约 0.112 / 0.057 秒，非原子采样。与此前跨轮 B 并列保留，
+  只记录数字，不计算差值或作验收结论；rAF 未覆盖。
+- 测后 dev 已关闭，端口已释放；临时脚本及 work 下测量脚本
+  不入仓、不提交，原始 JSON 留在执行工作区 outputs。
+
+#18 授权链记录
+- 仓库公开和 README 重写均由 codex 按用户原话授权执行：
+  “公开仓库但是不允许其他人修改，readme你自己写一份新的，包含修改功能，项目来自，规划功能，作者写你，清言，Claude，我”。
+  随后用户补充：“按我github id来，南风知我意”。
+- 后续 Public 授权覆盖工单3 Private 要求；普通访客无直接推送
+  权限，MIT 仍允许修改自己的副本。人类作者为南风知我意
+  (@Combineqw)，与 Codex、清言、Claude 并列协作署名。
+- README 提交 fdabcc24699847a5ca1968502929a4fb5f5bd01f，
+  仅 README.md，+85/-119；该提交已推送，为首次补采提交前 origin
+  顶端，包含前两笔 b06947f / 73d1151；本单新提交另行回执。
+- 工单5授权本次 CDP 补采、报告终稿及 #16/#17/#18 追加提交。
+  以上仅客观数与授权记账，不构成验收通过。用户主观项待自跑；
+  R2-4、扫描进度岛、地基批仍锁，判定权仍在用户。
+- 首次 CDP 采集终稿已于 df57e07a11a3cab41c849e4419105e4b1b974ac1
+  提交推送；后续用户授权在其基础上追加上述同轮配对四项，提交
+  范围仍仅报告与 MEMORY.md。用户确认“+57 −1”没有另一版本，
+  现作废处理，按当前可见草稿定稿。
+
+追加行（2026-09-12，采集侧原始数据）：
+- 封面查重：同曲切回重复请求 = 未采到（页面停在设置页，未发生歌曲点击，
+  无 URL 证据）；跨曲共用 = 未采到（同上）。原始监听日志留在
+  `work/cover-cdp-events.jsonl`，脚本留在 `work/cover-cdp-listener.mjs`，
+  均未跟踪、未提交。
+- getAnimations：播放+动效可见时 length = 未采到；设置页空闲采样
+  `document.getAnimations().length = 0`，不作为播放动效样本。
+- git 核验：4b6458 内 MEMORY.md 实际版本 = v4.4；工作区 = 改动（未跟踪
+  `PROJECT_STATUS.md` 与本次 `work/` 采集目录，且本地有未推送提交）。
+
+追加行（2026-09-12，采集侧原始数据，本轮 CDP）：
+- 封面查重：共记录 27 次 `Image` 请求，19 个唯一 URL。同曲切回重复请求 = 有；`https://p4.music.126.net/3mi073axgjg-g-79ObwwEQ==/109951171836582062.jpg` 在「最佳损友 / 陈奕迅」下于 14:54:55.187/.199/.201 以及切走「富士山下」后回切于 14:55:14.434/.437/.441 各请求 3 次；跨曲共用 = 本轮无法确认，「葡萄成熟时」和「富士山下」时段未捕获可归属请求，初始搜索批量的 19 次请求均标注为「未在播放」。
+- getAnimations：播放操作期间采到 `#/player` 页面 14:54:56 的 `length = 13`；同轮每秒采样见到 0、1、2、3、4、12、13 等值，仅记数据不作判定。
+- git 核验：`git log --oneline -5` 顶端为 `1c79e35` （下一为 `e4c147e`）；`git show 4b6458:MEMORY.md | head -n 5` 显示实际版本为 v4.4，与工单预期 v4.6 不同；工作区为改动（`MEMORY.md` 已修改，`PROJECT_STATUS.md` 与 `work/` 未跟踪）。
+- 进程处置：本轮采集后已关闭 dev 与 CDP 监听器，9222/5173 端口均已释放；原始日志留在 `work/cover-cdp-events.jsonl`。
+
+◆ M0 收尾闭环记档（2026-09-26，事实与回执）
+- 版本疑点钉死：`git show 4b6458:MEMORY.md | head -n 5` 的档头实际为
+  v4.4；本文件在本次记档升为 v4.7。历史审查材料中的 v4.5/v4.6
+  不是 4b6458 中的实际档头。
+- 本地收拢链：`git log 4b6458..1c79e35` 包含 `e4c147e`（按 URL 后缀
+  修正音频 MIME，并补歌词页顶部拖动区）与 `1c79e35`（window:moveBy
+  IPC、preload 暴露及歌词页 Pointer Events 拖动，交互控件排除拖动）。
+  本次未使用 force push。
+- 新构建：`npm run build:win` 退出码 0；安装器
+  `kunyin-desktop-1.0.7-setup.exe` = 97,105,491 B，SHA-256
+  `5961AB2CE94153094DD1480A070BA68CD852F1A9447AE913A89E6918ECA253AA`；
+  `dist/win-unpacked/kunyin-desktop.exe` 版本 1.0.7.0，211,232,768 B，
+  SHA-256 `CB0B6D2524840F4DA97ED7DB81206A5DED4BA499B1026E832856EF08B6DB90F1`。
+- 安装复核：SHA 在安装前核对为上述值；NSIS `/S` 加独立安装目录探针
+  退出码 0，安装目录主程序存在，版本 1.0.7.0，主程序 SHA 与解包产物一致。
+  早先默认目录探针曾返回退出码 2，未作为成功依据；清理后独立目录
+  复核结果为本条记录的有效结果。
+- 镜像与工程检查：`npm ping --registry=https://registry.npmmirror.com`
+  返回 `PONG`；镜像源 `npm install --ignore-scripts` 与 `npm ci
+  --ignore-scripts` 均完成。正式源码范围的 lint（排除未跟踪 `work/`）、
+  typecheck、core/theme/animation 三组测试均通过；未跟踪 CDP 脚本未纳入
+  正式代码，也未提交。
+- 影子回归：当前 `test-assets` 口径为 scan 58 首、lyrics 4677 行、
+  settings_io 1551 项，三表均 0 mismatch；历史存档素材为 scan 51 首、
+  settings 1584 项，另有早期 2454 首记录。两组数据集与计数口径分开保留，
+  不混报；Rust 相对 Node 的当前 shadow 运行结果未见性能倒退。
+- 客观采集沿用既有账：系统查询 165 Hz；正式包 A 608.00/290.15 MiB、
+  dev A 449.70/223.14 MiB；跨轮 dev B 426.58/209.00 MiB；同轮配对
+  A 426.46/203.87 MiB、B 426.93/204.02 MiB。封面监听账为 27 次
+  Image 请求、19 个唯一 URL，同曲切回出现重复 URL；跨曲共用本轮无法确认；
+  播放页采到 `document.getAnimations().length = 13`，只记事实不作判定。
+- R2-4 解封依据：用户 2026-09-26 原话授权“全计划跑完 + 新增四季极光主题
+  + 远期 Rust 原生化，全权委托”。后续里程碑仍按 M1 → M7 顺序推进，
+  每段独立提交、回归、推送和升版；验收结论留给用户。
+
+◆ M1 三引擎接入（2026-09-27，事实与回执）
+- 设置读路径：`src/main/store/settings.ts` 优先调用 Rust `readSettings`，
+  native 模块不可用时回退 Node `readFileSync`；既有迁移、合并、钳制与原子写保持不变。
+- 本地曲库扫描：新增 Rust 优先的目录扫描 IPC、preload 契约和歌单右键入口；
+  Rust 结果映射为 `LocalMusicItem`，跳过非音频/解析失败/遍历错误计入返回统计；
+  native 不可用时递归回退既有 Node `music-metadata` 解析。扫描仍是同步 Rust 调用，
+  长任务进度与取消留待 M2。
+- 歌词边界：生产 `PLAYER_LYRIC` 继续由 Node 负责边车编码、缓存、Provider 和增强
+  LRC；Rust `scanLyrics` 仅保留影子对照，未直接替换生产路径，避免丢失翻译、逐字
+  时序和 GB18030 行为。
+- 影子回归：scan 58/58、lyrics 4677/4677、settings_io 1551/1551，均 0 mismatch；
+  当前运行均 PASS，未触碰真实文件。
+- 工程检查：`npm run typecheck`、定向 lint、`npm test` 均通过；`npm run native:compare`
+  通过。未跟踪 `work/` 脚本不纳入正式 lint。
+- Windows 构建：`npm run build:win` 退出码 0；安装器 97,562,099 B，SHA-256
+  `26ECB812E3F94F27D6C9A2F725B0C255A19DFCDDD60577CE4344F4B52616932F`；
+  解包主程序 1.0.7.0，SHA-256 `482CCFE9C6E406106540884C34841619C285EDBA56A4DC98866AB9821559538B`；
+  `resources/assets/aurora-native.win32-x64-msvc.node` 1,459,712 B，SHA-256
+  `A279140364970F086EABD567AE9940396F91DDBA8C8CDBB16FB52E845C69C3F5`。
+- 原生二进制按既有 `.gitignore` 保持未跟踪；干净检出构建前需执行
+  `npm run native:build`，本次未提交本机 `.node`、`target/`、`work/`。
+- 可复现打包：移除 `electron-builder.yml` 对被忽略 `.node` 的静态引用，改由
+  `scripts/afterPack.js` 在 Windows x64 本机构建产物存在时复制到
+  `resources/assets`；干净 CI 无该文件时记录警告并使用 Node 回退，不阻断打包。
+
+◆ M2 扫描进度岛（2026-09-27，事实与回执）
+- 扫描入口改为可取消的异步任务：目录收集与逐文件元数据解析之间让出事件循环，
+  进度事件按约 80ms 节流；任务取消后不进入数据库写入阶段。
+- IPC 新增扫描进度事件和取消通道；同一时间只允许一个活动扫描任务，避免多个任务
+  竞争同一进度岛。进度岛提升到 `App.vue`，播放器顶层路由切换时仍保持订阅。
+- 扫描完成后使用 `addToPlaylistBatch` 单事务写入，曲库只广播一次；重复项、非音频、
+  解析失败和遍历错误计入 skipped。M2 用户扫描路径逐文件调用 Rust 解析，原生模块
+  缺失时回退 Node；Rust 整目录同步接口继续保留用于 M1 影子/兼容路径。
+- 原生回归：新增 `parseTrack` 后重新构建成功；scan 58/58、lyrics 4677/4677、
+  settings_io 1551/1551，均 0 mismatch；单文件 Rust 解析实测返回标题与时长字段。
+- Windows 构建与安装：`electron-builder --win` 退出码 0（输出定向到 C 盘临时目录；
+  D 盘空间不足时首次 `npm run build:win` 失败，错误为 `ENOSPC`）；安装器
+  97,727,425 B，SHA-256
+  `C13A9B4920DF7DA018232C603E72D25E5982868B41629F50B85F647D7DE6998F`；
+  解包主程序版本 1.0.7，SHA-256
+  `CC6A2D7F566DB57DDEDB9FB3BE484F49C1833B29874BC65EFBB775AB3BFBA837`；
+  静默安装退出码 0，独立目录主程序 SHA 一致；安装目录原生模块存在，SHA-256
+  `BAF2F84BE13E13B2026FCEB88DC09942728BA33F104A41FE70C1697E0A5CBCB3`。
+
+◆ M3 地基批（2026-09-27，事实与回执）
+- C4 失焦暂停已接线：`App.vue` 按 `blur`、`focus`、`visibilitychange` 维护
+  `html.window-inactive`；`AmllBackground` 同步调用 MeshGradientRenderer 的
+  `pause()` / `resume()`。歌词 rAF 未暂停，仍由音频时钟驱动。CSS 极光光带和分隔条
+  在 `window-inactive` 下使用 `animation-play-state: paused`。
+- 封面色彩管线新增纯数据边界：RGBA 固定降采样 64×64，使用
+  `@material/material-color-utilities@0.4.0` 的 Celebi quantize、Score 和 HCT；
+  输出中性明暗角色、彩色主角色、glow 和 onPrimary。低色度/空数据彩色角色回退
+  `#4F8CF7`，不替用户作观感或验收判断。
+- 玻璃基础加入 `thin/regular/thick` 三档 token/class：模糊 20/40/60px，饱和度
+  1.4/1.6/1.8；不支持 `backdrop-filter` 或设置 `prefers-reduced-transparency` 时
+  回退为实色主区背景。
+- 回归：`npm run typecheck`、定向 ESLint、`npm test`（含 M3 地基接线检查）和
+  `npm run build` 均退出码 0。影子三表沿用 M2 结果：scan 58/58、lyrics 4677/4677、
+  settings_io 1551/1551，0 mismatch。
+- Windows 构建与安装：`electron-builder --win` 退出码 0；安装器 97,765,778 B，
+  SHA-256 `EFE2E491C343D86C5CD5D99B0DD3B0E1E2783E08F52E3BFD1B65B52C4D3C894A`；
+  解包主程序及静默安装目录主程序 SHA-256 均为
+  `625A230BCB82B35AF10AF39D51BF06A24324EEE78E0C3549BB0D5EB7AC90FB8F`；
+  静默安装退出码 0；安装目录原生模块存在，SHA-256
+  `BAF2F84BE13E13B2026FCEB88DC09942728BA33F104A41FE70C1697E0A5CBCB3`。
+
+◆ M4 四季极光主题（2026-09-27，事实与回执）
+- 新增春樱嫩绿、夏碧蓝青翠、秋橙绯红、冬冰蓝雪白四套极光主题；
+  `aurora_seasonal_auto` 按本机日期在 3-5、6-8、9-11、12-2 月自动选择，
+  本地午夜定时刷新；设置页同时提供手动入口。
+- 主题切换过渡使用 `--anim-dur-theme: 0.28s` 与既有 easing tokens，
+  对 `prefers-reduced-motion: reduce` 禁用过渡；主题切换 CSS 覆盖主壳、侧栏、
+  视图、玻璃层和极光装饰。
+- 回归：正式源码范围 ESLint、`npm run typecheck`、`npm test` 均通过；
+  `npm run lint:gate` 的失败仅来自未跟踪 `work/cover-cdp-listener.mjs` 的 6 个
+  显式返回类型错误，该临时脚本未纳入提交。
+- Windows 构建与安装：`electron-builder --win` 退出码 0；安装器
+  97,796,319 B，SHA-256
+  `93224CD52CB1D36F96EB5749DD9F3FA48B05DCF7A9C47FE5FB8E65F84671F0F0`；
+  解包主程序 211,232,768 B，SHA-256
+  `240DF46B4487862CC5BA42556A31675139AB4DB6FD9A9C27E3782CD7ACF4A823`；
+  原生模块 1,452,032 B，SHA-256
+  `BAF2F84BE13E13B2026FCEB88DC09942728BA33F104A41FE70C1697E0A5CBCB3`。
+  NSIS `/S` 静默安装退出码 0，安装目录主程序与原生模块哈希均一致。
+
+◆ M5 F1 本地信息补全（2026-09-27，事实与回执）
+- 新增本地信息补全任务：仅对能读到嵌入标题与艺术家标签的本地文件联网匹配，
+  文件名回退值不会触发搜索；候选按规范化标题、艺术家和 5 秒时长容差筛选，
+  歧义候选跳过。来源按网易云、酷我、酷狗、QQ 顺序尝试。
+- 匹配到的封面 URL 和缺失专辑名回写曲库 song_json；边车/嵌入歌词或来源歌词
+  写入既有 500 条 LRU 磁盘缓存。默认不改写音频文件，不把图片二进制写入 SQLite。
+- 任务复用进度岛并可取消，最多 4 路并发；已完成的更新按 8 首一批回写并保留，
+  取消不会进入未完成曲目。歌单右键新增“补全本地信息”。
+- 回归：F1 纯逻辑匹配检查、`npm test`、`npm run typecheck`、正式文件定向
+  ESLint 均退出码 0；未进行真实网络匹配，避免把外部服务结果当确定性回归数据。
+- Windows 构建与安装：第一次临时输出目录的 7za 报错为既有
+  `better-sqlite3\\prebuilds` 缺失路径警告，换全新 C 盘目录后
+  `electron-builder --win` 退出码 0；安装器 97,827,349 B，SHA-256
+  `B05A46BB0FD9059FC30F244FED235798BC9F38F4A94E791BC47137DE54356F3E`；
+  解包主程序 211,232,768 B，SHA-256
+  `9F906A13DC584A60B7338A53F8DABC8B75B565B701281C070402A1FE3C354076`；
+  原生模块 1,452,032 B，SHA-256
+  `BAF2F84BE13E13B2026FCEB88DC09942728BA33F104A41FE70C1697E0A5CBCB3`。
+  NSIS `/S` 静默安装退出码 0，安装目录主程序与原生模块哈希均一致。
+
+◆ M5 F1.5 ReplayGain 音量均衡（2026-09-27，事实与回执）
+- 本地扫描从 Node `music-metadata` 与 Rust `lofty` 两条路径读取已有 ReplayGain
+  track/album gain 与 peak 标签；字段以可选 `replayGain` 写入曲目 JSON，旧曲目、
+  在线曲目和无标签文件不增加字段。此版本读取标签并应用，不对无标签音频做全曲
+  LUFS 分析；重采样与写回标签留待 T3。
+- 播放设置新增 ReplayGain 开关、单曲/专辑口径、前置增益和正增益上限；独立
+  Web Audio GainNode 位于 IRS 合并后、淡入淡出输出前。峰值存在时限制正增益，
+  无标签或关闭开关时保持 0 dB；切歌、恢复、试听和设置变更均平滑更新。
+- 回归：`npm test`、`npm run typecheck`、Rust `cargo check`、`npm run native:compare`
+  均通过；影子对答案 scan 58/58、lyrics 4677/4677、settings 1551/1551，真实
+  文件校验一致。新增 M5.1 纯逻辑增益测试通过。
+- Windows 构建与安装：先执行 `npm run native:build`，原生模块 SHA-256
+  `0445C404C0598567FAAA749E217F5C735464CCF80A6CF6AAD08021DD8D60E2AA`；
+  安装器 `dist/kunyin-desktop-1.0.7-setup.exe` 大小 `97,913,762 B`，SHA-256
+  `ACA0DD01DBDB21D8E0D418F616FC4D865C79D27E31AAC529E61F234710AF96FB`；NSIS `/S`
+  静默安装退出码 `0`。未下验收通过结论。
+
+◆ M5 F3' 曲库管家（2026-09-27，事实与回执）
+- 本地歌单右键新增 KUNYIN__ 文件名清理、查重与健康检查、撤销上次清理。
+  清理先生成预览计划，只处理选中的本地歌单；Windows 非法字符、保留设备名、尾部点/空格和控制字符会被安全化，
+  目标路径按 Windows 大小写与分隔符口径检测冲突，不自动删除文件。
+- 执行改名后在 SQLite 事务内迁移本地歌曲 ID、歌单关联和重定向关联；文件改名或数据库迁移失败时尝试恢复原路径。
+  撤销会检查新旧路径占用与曲库关联，撤销记录只保存在当前主进程内存，应用重启后不可用。
+- 健康检查只把“文件大小相同且 SHA-256 相同”记为重复组；`music-metadata` 探测失败仅报告探测失败，不据此裁决音频完整性。
+- 回归：`npm run test:m53`、`npm test`、`npm run typecheck` 均退出码 0；正式文件定向 ESLint 0 error（仅格式 warning）；`git diff --check` 通过。
+- Windows 构建与安装：`npm run build:win` 退出码 0；安装器 `dist/kunyin-desktop-1.0.7-setup.exe` 大小 `97,881,638 B`，SHA-256
+  `84E303CC5ECDA05C9136618C802981A234107E337864F6E2C938011F0B3DEB31`；
+  解包主程序 211,232,768 B，SHA-256 `9222661A59060206C11C4F240289D21A3DE53A774E98C870E2181444B1115CE3`；
+  独立临时目录 NSIS `/S` 安装后版本 `1.0.7.0`，主程序 SHA 与解包产物一致。未下验收通过结论。
+
+◆ M5 F2 聚合搜索（2026-09-27，事实与回执）
+- 搜索页新增“全部”入口。单曲聚合模式并发查询网易云、QQ、QQ 云、酷狗、酷我、JOOX 六个在线 Provider，按响应完成顺序追加来源分组；每组显示来源短标签、结果数、错误/无结果状态和独立“加载更多”。本地曲目不进入聚合请求。
+- 搜索请求使用单调 generation。切换关键词、来源或搜索类型后，旧请求的结果、错误和 finally 状态不会覆盖当前查询；网络请求本身仍沿用既有 IPC/Provider 超时机制，没有新增跨层 AbortSignal。
+- QQ 云返回的 `MusicItem.type` 可能为 `qq`，聚合展示的来源标签取 Provider 分组而非歌曲 type，避免来源误标。
+- 新增 `runSourceSearches` 纯逻辑编排边界和 `test:m54` 时序测试，验证先回先显与旧查询结果作废。`npm run test:m54`、`npm test`、`npm run typecheck`、正式文件定向 ESLint 均通过；`git diff --check` 通过。
+- Windows 构建与安装：`npm run build:win` 退出码 0；安装器 `dist/kunyin-desktop-1.0.7-setup.exe` 大小 `97,957,744 B`，SHA-256 `060C96E3D5763B6429BBC81C4E34D5357ABE2D7DB22A2D56DE96581CAFF26766`；独立临时目录 NSIS `/S` 退出码 0，安装版本 `1.0.7.0`，主程序 SHA-256 `465A8001BEDDD6789940E6CCBA597861EF4F5C4DEA796B5E6435D39713F0570F`。
+
+◆ M5 F4' WASAPI 独占评估（2026-09-27，评估记录）
+- 当前输出链为 HTMLAudioElement → Web Audio 效果图 → `AudioContext.destination`；没有应用级 WASAPI 独占接口或位元直通证据。Rust N-API 模块目前无解码/音频输出后端。
+- WASAPI exclusive 可实现，但需要独立原生输出后端。PCM 桥接可作设备与渲染原型，不等于 bit-perfect；完整本地/在线源接管会扩展到编解码、Range/seek、鉴权、QQ 解密、DSP、频谱与设备故障回退。
+- 本阶段只交评估报告 `F4-WASAPI-exclusive-assessment.md`，未改播放器代码、未改变系统音频设置。建议先做隔离的原生端点探测；生产实装范围及失败回退行为待用户拍板，WASAPI/格式直通仍属 T3 议题。
+
+◆ M6 Rust 核心双绑定（2026-09-27，事实与回执）
+- 新增宿主无关 `crates/aurora-core`，承载 scan、lyrics、settings_io 与 `AuroraError`；核心只依赖 lofty、walkdir、serde、serde_json，不再依赖 N-API。`crates/aurora-native` 改为薄适配层，通过路径依赖复用核心，并保留 Electron 现有 N-API 名称、JSON 字符串返回契约和 Node 回退路径。
+- 新增独立 `src-tauri/` Windows Tauri v2 验证壳，固定 tauri 2.12.0 / tauri-build 2.7.0；静态 UI 的 `parse_lyrics` command 调同一 `aurora-core::lyrics::parse_lrc`。使用现有 `resources/icons/icon.ico` 生成 Windows 资源；shell bundle 关闭，不替换 Electron 产品或现有 renderer。
+- Tauri UI 经 WebView2 CDP 实测：`parse_lyrics` 返回 2 行，第一行 start/end=1200/2500 ms，末行 start/end=2500/0 ms。`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo build --manifest-path src-tauri/Cargo.toml` 均退出码 0；`node --check src-tauri/ui/main.js` 通过。
+- `aurora-core` 单元测试 2/2 通过；`npm run native:build` 成功；`npm run native:compare` 三表 0 mismatch：scan 58/58（Node 26,690 ms / Rust 8,249 ms）、lyrics 4,677/4,677（2,830/278 ms）、settings_io 1,551/1,551（31/641 ms）。settings_io 计时非同等工作量：Rust 每个回环用例重读源设置文件，Node 从已解析内存值复制；本数字原样记录，不作性能结论。真实文件防篡改校验一致。
+- `npm run typecheck`、`npm test`、`npm run build` 均退出码 0；`git diff --check` 通过。初次 Tauri 检查因默认 `src-tauri/icons/icon.ico` 缺失而失败，改为引用仓库现有图标后复跑通过。
+- 本步建立双绑定核心与 Tauri proof shell；没有迁移 Electron renderer API、替换应用主壳或移除 JS fallback/shadow oracle。判定权仍在用户，未下验收通过结论。
+
+◆ M7 终版构建与发布核验（2026-09-27，事实与回执）
+- 文档：README 更新为 M2/M3/M4/M5/M6 当前事实，F4' 保留为评估阶段；新增根目录 `CHANGELOG.md`，按实际提交记录 M0-M6，不写验收结论。作者与协作署名沿用 Codex、清言、Claude、南风知我意（@Combineqw）。
+- 最终 Electron Windows 构建使用 D 盘仓库自带 Node.js 22.23.2/npm 10.9.8；正式源码 ESLint（排除未跟踪 `work/`）、`npm run typecheck`、`npm test`、`npm run native:test` 均退出码 0。native 三表继续 0 mismatch：scan 58/58、lyrics 4677/4677、settings_io 1551/1551；核心/Tauri `cargo check` 与 `cargo build` 已在 M6 记录并通过。
+- `npm run build:win` 退出码 0。新安装器 `dist/kunyin-desktop-1.0.7-setup.exe`：97,957,916 B，SHA-256 `5DA1AB8EF3F8BDC963413F942D5A827FB503325DDC57BF9B11AEC2741CB68625`。解包主程序 211,232,768 B，版本 1.0.7.0，SHA-256 `465A8001BEDDD6789940E6CCBA597861EF4F5C4DEA796B5E6435D39713F0570F`。
+- NSIS `/S` 独立目录安装退出码 0；安装目录主程序 SHA 与解包主程序一致；原生模块存在，1,472,000 B，SHA-256 `93839E1965F8EF5402A0D43B4B64C5CBB63091C7FB0C5611B0333701FAD4CB3C`。
+- 镜像：`npm config get registry` 仍为 `https://registry.npmjs.org/`；显式 `npm ping --registry=https://registry.npmmirror.com` 返回 PONG；隔离目录 `npm ci --ignore-scripts --registry=https://registry.npmmirror.com` 成功，HTTP 日志显示包 tarball 来自 `registry.npmmirror.com`。Electron 镜像 `https://npmmirror.com/mirrors/electron/39.8.10/electron-v39.8.10-win32-x64.zip` HEAD 返回 HTTP 200；未修改 `.npmrc`。
+- 用户主观清单仍由所有者执行：20 分钟卡顿日记（补标失焦时段）、玻璃拿起手感、Network 封面查重、四季主题观感、四题各 30 秒冒烟、功能清单。以上为数据与复现记录，不构成验收通过结论。
+
+◆ M8 UI 材质与详情滚动修订（2026-09-30，事实与回执）
+- 主壳、侧栏、工具栏与底部播放器接入玻璃 surface tokens；侧栏改为带留白、圆角、活动胶囊和 backdrop blur 的悬浮浮岛布局。
+- 播放设置新增“显示悬浮迷你播放器”入口；原有独立透明 BrowserWindow、拖动、悬停展开/收缩和 IPC 播放控制保持不变，并为窗口补上半透明模糊材质。
+- 修复详情页滚动：`MainLayout` 主视图改为纵向可滚动，搜索后进入长歌单可继续浏览；设置页统一主面、目录和卡片的暖白语义表面，移除多层主色混合造成的色差。
+- `npm run typecheck`、正式源码 `npx eslint --cache --quiet src`、`npm test`、`npm run build` 和 `git diff --check` 均退出码 0。全仓 lint 仍会扫描未跟踪 `work/` 临时脚本，按约束未纳入正式代码，也未提交。
+- `npm run build:win` 退出码 0，重新生成 `dist/kunyin-desktop-1.0.7-setup.exe`（98,022,405 B，SHA-256 `AE47EDA5305DA3DC4285B5C6D8554AB21DE70383246F4C8130811A260462AE77`）；解包主程序 211,232,768 B，SHA-256 `55010D36CA067C37401FCB77C2F623D4A575A18C038238681C0AECC2A66221C9`。
+- Rust 边界保持 M6 事实：共享 `aurora-core`、Electron N-API 适配和 Tauri 验证壳已完成；Electron 主壳与生产歌词链仍未全量迁移为 Rust。
+
+◆ M9 Rust 原生纵向切片（2026-10-01，事实与回执）
+- `src-tauri/src/main.rs` 新增 `read_settings`、`update_settings`、`scan_library`、`native_capabilities`，与既有 `parse_lyrics` 一起形成第一批可运行 Rust commands；设置写入沿用 `aurora-core::settings_io` 的深合并与原子写。
+- `src-tauri/ui/` 改为可操作的迁移状态界面，覆盖歌词解析、目录扫描、设置读写和待迁移能力展示。该界面仍是独立 Tauri 壳，不替换 Electron 主产品。
+- `cargo fmt --manifest-path src-tauri/Cargo.toml -- --check`、`cargo check --manifest-path src-tauri/Cargo.toml`、`cargo test --manifest-path src-tauri/Cargo.toml` 和 `node --check src-tauri/ui/main.js` 均通过。
+- 当前 Rust 原生化边界仍明确：库数据库、在线搜索/Provider、播放与下载、加密、桌面窗口和托盘尚未迁移；不得将本切片描述为全量 Rust 完成。
+
+◆ M10 Rust SQLite 曲库与音频标签桥接（2026-10-01，事实与回执）
+- 新增 `crates/aurora-library`，以 `rusqlite` 保持桌面 schema v9、WAL、foreign keys、系统歌单 seed、v6→v7 `sort_order` 迁移、歌单/歌曲 JSON CRUD、批量写入、排序与重定向语义；4 个行为测试通过。
+- Tauri `LibraryState` 通过 `library_list_playlists`、`library_create_playlist`、`library_add_song`、`library_query_songs`、`library_remove_song`、`library_move_song` 暴露这条 Rust 曲库路径；原生壳界面可直接新建/读取歌单和曲目。
+- `aurora-core::metadata` 以 Lofty 读取标题、艺人、专辑、曲号、时长、ReplayGain、内嵌歌词和封面字节；N-API 增加 `readAudioTags`，Electron 本地歌曲解析优先调用，失败时回退 `music-metadata`。
+- `cargo test`（aurora-core 5/5、aurora-library 4/4、aurora-native 编译）、Tauri `cargo check/test`、`npm run typecheck`、`npm run native:build`、`node --check src-tauri/ui/main.js` 均通过；原生 N-API 二进制已重编译。
+- 迁移仍未全量完成：Electron provider、播放/下载/加密、标签写入、同步、桌面窗口和托盘仍由现有 TypeScript/Electron 路径负责；Tauri 数据目录尚未自动导入旧 Electron 数据库。以上为工程事实，不构成所有者验收通过结论。
+
+◆ M11 本地元数据读路径桥接（2026-10-01，事实与回执）
+- `src/main/modules/local-music/enrich.ts` 的嵌入标签、`src/main/tag/index.ts` 的标签读取和 `LIBRARY_LOCAL_HEALTH` 健康探测均先调用 Rust/Lofty；原有 TypeScript 写入器和 `music-metadata` 只作为兼容回退。
+- 修正无时长容器的 Rust DTO：Lofty 报告 0 时返回缺省 duration，避免错误地阻断 Node 时长回退。
+- `npm run typecheck`、`npm test`、`npm run build`、`npm run native:compare`（scan/lyrics/settings_io 全部 PASS）和正式源码 scoped lint 通过。
+- M11 仍是读路径迁移，不代表 Provider、播放、下载、加密、标签写入、同步和窗口已 Rust 化；不构成所有者验收通过结论。
+
+◆ M12 Rust 原生音频标签写入影子路径（2026-10-01，事实与回执）
+- `aurora-core::metadata` 新增 `write_audio_tags` 与 JSON 适配，Lofty 支持 MP3、FLAC、OGG/Opus 的标题、艺人、专辑、曲号、歌词和封面写入；其他格式返回 `false`，由既有 TypeScript writer 回退。
+- `aurora-native` 新增 N-API `writeAudioTags(path, metadataJson) -> bool`；Electron bridge 对 Buffer 做字节数组序列化，native 缺失、返回 false 或抛错时继续走 TypeScript fallback。
+- 标签门面对 MP3/FLAC/OGG/Opus 且无本地 `picture` 路径时优先 Rust；需要本地图片路径时保留原 TypeScript 写入器。Rust 读路径缺封面时继续补读旧 parser，兼容 Lofty 跳过不完整封面块。
+- Windows FLAC/OGG 旧 writer 在替换原文件前显式关闭读句柄，修复 `EPERM`。
+- `cargo fmt`、`cargo test`（aurora-core 6/6）、aurora-native 测试、`npm run native:build`、标签 roundtrip（MP3/FLAC/OGG、fill、尾部保留）均通过；生成的临时 bundle 未纳入仓库。
+- 当前 M12 Windows 安装器构建 `npm run build:win` 退出码 0；`dist/kunyin-desktop-1.0.7-setup.exe` 大小 98,125,787 B，SHA-256 `E523B7E2E8057B55847CC0FB92D3320A37DC206E6E2585FC57206128A80634A1`。
+- M12 仍未全量 Rust 化：Provider、播放、下载、加密、窗口、托盘、同步等能力仍保留现有 TypeScript/Electron 路径；不构成所有者验收通过结论。
+
+◆ M13 UI 材质、迷你播放器与歌单详情滚动修订（2026-10-01，事实与回执）
+- 设置页主面改为透明透出外层玻璃层，设置卡片改为低透明度玻璃叠层；基础设置新增“玻璃材质”状态与薄/中/厚三档预览，减少主区与卡片的青绿/暖白色差。
+- 底部播放条新增画中画入口，按钮直接调用既有 `window.api.miniPlayer.toggle` IPC，并提供启用态、标题和无障碍标签；独立迷你播放器窗口的拖动、悬停展开/收缩与播放控制链路保持不变。
+- 在线歌单详情按 `hasNext` 分页合并并去重，增加空页终止和路由加载序列保护；详情页增加最小高度与底部留白，避免长列表无法继续滚动或最后一首被播放条遮挡。
+- `npm run typecheck`、`npm test`、正式源码 `npx eslint --cache --quiet src`、`npm run build` 和 `git diff --check` 均退出码 0；全仓 lint 仍会扫描未跟踪 `work/` 临时脚本，按约束未纳入正式代码。
+- M13 只修订 Electron/Vue 现有界面与交互，不代表 Provider、播放、下载、加密、窗口、托盘和同步已全量 Rust 化；不构成所有者验收通过结论。
+
+◆ M14 极光主题可见性、季节主题与歌单滚动加固（2026-10-01，事实与回执）
+- 极光背景层提高明暗主题可见度；侧栏与主区统一透明玻璃比例，让动态光带能透过两块表面，同时保留极夜冷灰蓝基底的一致性。
+- 主题选择卡改为显示主题的 `--aurora-c1` / `--aurora-c3` 双色渐变；删除深海主题，季节主题当前命名与配色为花朝春色、江南清夏、枫红秋韵，分别取花色、江南水乡与中国传统秋色/枫红灵感。
+- 主视图明确使用纵向 flex 滚动容器，歌单详情页保留最小高度、分页合并、去重与路由加载序列保护，搜索后进入长歌单可继续滚动。
+- `npm run typecheck`、`npm test`、正式源码 `npx eslint --cache --quiet src`、`npm run build`、`npm run build:win` 与 `git diff --check` 均退出码 0；安装器 `dist/kunyin-desktop-1.0.7-setup.exe` 大小 `98,229,163 B`，SHA-256 `7BB8CC448B261B01F9A70D18032DC359C7F81CED7D755DF7F72581DD80C4C5A3`。
+- 本轮仍只修订 Electron/Vue 界面与交互；Rust 已完成共享核心、曲库 CRUD、元数据读写影子路径和 Tauri 验证壳，Provider、播放、下载、加密、同步、生产桌面主壳与托盘尚未全量迁移，不构成所有者验收通过结论。
