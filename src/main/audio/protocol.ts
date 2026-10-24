@@ -224,10 +224,18 @@ async function fetchUpstreamOnce(
   }
 }
 
-function parseRangeStart(range: string | null): number {
+/**
+ * 解析 Range 头的起始偏移。
+ * - 无 Range → 0（上游会从文件头开始给整段数据）；
+ * - `bytes=N-` / `bytes=N-M` → N；
+ * - 后缀区间 `bytes=-N`（只要文件末尾 N 字节）→ null：这段数据在文件里的真实偏移
+ *   只有上游知道，本地按 0 记账会让影子缓存命中错位数据；
+ * - 其它无法识别的形式 → null（宁可不动缓存，也不要写错位）。
+ */
+function parseRangeStart(range: string | null): number | null {
   if (!range) return 0
-  const m = /bytes=(\d+)-/.exec(range)
-  return m ? parseInt(m[1], 10) : 0
+  const m = /^bytes=(\d+)-/.exec(range.trim())
+  return m ? parseInt(m[1], 10) : null
 }
 
 /** 用 Web TransformStream 边下边解密（按文件偏移喂流密码，天然支持 Range） */
@@ -347,14 +355,12 @@ export function installAudioProtocol(): void {
     if (!spec.url) return new Response(null, { status: 404 })
 
     const headers: Record<string, string> = { 'User-Agent': UPSTREAM_UA, ...(spec.headers ?? {}) }
-    let upstreamStart = 0
-    if (range) {
-      upstreamStart = parseRangeStart(range)
-      headers['Range'] = range
-    }
-    if (spec.url) {
-      nativeRemoteStreamPlanRange(token, upstreamStart)
-    }
+    // Range 头始终原样转发给上游；只有拿到确定的起始偏移才谈得上本地记账。
+    const upstreamStart = range ? parseRangeStart(range) : 0
+    if (range) headers['Range'] = range
+    if (upstreamStart != null) nativeRemoteStreamPlanRange(token, upstreamStart)
+    // 偏移未知（后缀区间）时不写影子缓存，否则会把文件末尾的数据记在偏移 0 上。
+    const shadowToken = upstreamStart != null ? token : undefined
 
     let upstream: Response
     try {
@@ -434,13 +440,15 @@ export function installAudioProtocol(): void {
       body = decryptStream(
         body,
         fallbackFactory,
-        upstreamStart,
+        // 后缀区间拿不到真实偏移，解密器只能按 0 起步（与改动前一致）；
+        // 但影子缓存此时不写，见上面的 shadowToken。
+        upstreamStart ?? 0,
         spec.ekey,
         nativeStreamId,
         request.signal,
-        token
+        shadowToken
       )
-    } else if (spec.url) {
+    } else if (upstreamStart != null) {
       body = tapShadowStream(body, upstreamStart, token)
     }
 

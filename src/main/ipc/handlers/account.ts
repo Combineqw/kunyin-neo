@@ -32,8 +32,29 @@ const DISPLAY: Record<AccountProvider, string> = {
   kg: '酷狗音乐'
 }
 
-// qq 扫码当前的停止函数（同一时刻仅一个二维码会话）
+// qq 扫码当前的会话（同一时刻仅一个二维码会话）
 let qqStop: (() => void) | null = null
+let qqQrcodeId: string | null = null
+
+/** 扫码终态：qqConnectAndListen 收到这些状态后连接自行结束。 */
+const QQ_QR_TERMINAL_STATUSES: ReadonlySet<QQQRStatusEvent['status']> = new Set([
+  'confirmed',
+  'timeout',
+  'refused',
+  'error'
+])
+
+/**
+ * 结束并清空当前 QQ 扫码会话（幂等）。
+ * 显式 stop 与扫码自然结束都必须走这里：只清 stop 而不管自然结束的话，
+ * qqStop 会继续指向一条已经关闭的连接，下一次 stop 就去中止一个不存在的会话。
+ */
+function resetQqQrSession(): void {
+  const stop = qqStop
+  qqStop = null
+  qqQrcodeId = null
+  stop?.()
+}
 
 async function buildStatus(provider: AccountProvider): Promise<AccountStatus> {
   const loggedIn = loggedInKeys().includes(provider)
@@ -92,14 +113,14 @@ export function registerAccountHandlers(): void {
 
   // —— qq 扫码（MQTT over WS）——
   handle(IpcChannels.ACCOUNT_QQ_QR_START, async (): Promise<QQQRCodeInfo | null> => {
-    qqStop?.()
-    qqStop = null
+    resetQqQrSession()
     let qr: QQQRCodeInfo
     try {
       qr = await qqCreateQRCode()
     } catch {
       return null
     }
+    qqQrcodeId = qr.qrcodeId
     qqStop = qqConnectAndListen(qr.qrcodeId, (r) => {
       const evt: QQQRStatusEvent = {
         qrcodeId: qr.qrcodeId,
@@ -110,11 +131,15 @@ export function registerAccountHandlers(): void {
         saveCredential('qq', r.credentials as unknown as Record<string, unknown>)
       }
       sendToRenderer(IpcChannels.ACCOUNT_QQ_QR_EVENT, evt)
+      // 自然结束（成功/取消/超时/失败）也要清空会话；只清自己那一轮，
+      // 避免旧会话的迟到事件把新一轮的 qqStop 抹掉。
+      if (qqQrcodeId === qr.qrcodeId && QQ_QR_TERMINAL_STATUSES.has(r.status)) {
+        resetQqQrSession()
+      }
     })
     return qr
   })
   handle(IpcChannels.ACCOUNT_QQ_QR_STOP, () => {
-    qqStop?.()
-    qqStop = null
+    resetQqQrSession()
   })
 }

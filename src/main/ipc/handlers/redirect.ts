@@ -40,17 +40,13 @@ export function registerRedirectHandlers(): void {
   handle(
     IpcChannels.REDIRECT_KG_SEARCH,
     async (keyword: string, durationMs: number): Promise<KgLyricCandidate[]> => {
-      const candidates = await searchKgLyricCandidates(
-        keyword,
-        durationMs,
-        undefined,
-        undefined,
-        true
-      ).catch(() => [])
+      // 候选搜索失败要向上抛：渲染层有 try/catch 兜底（RedirectDialog.vue 的 lookup），
+      // 吞成空数组只会显示「没有找到候选歌词」，把网络故障说成「查无此歌」。
+      const candidates = await searchKgLyricCandidates(keyword, durationMs, undefined, undefined, true)
       // 并行探测内容类型（每条一次下载；候选一般 <20 条，可接受）
       await Promise.all(
         candidates.map(async (c) => {
-          c.typeBadges = await probeKgLyricTypes(c).catch(() => [])
+          c.typeBadges = await probeKgLyricTypes(c)
         })
       )
       return candidates

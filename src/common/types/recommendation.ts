@@ -2,8 +2,6 @@ import type { MusicItem, MusicSource } from './music'
 
 export interface RecommendationMetadata {
   tags: string[]
-  genre?: string
-  bpm?: number
 }
 
 export interface RecommendationStats {

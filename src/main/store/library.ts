@@ -563,8 +563,8 @@ export function migrateLocalSongPath(item: MusicItem, filePath: string): MusicIt
     )
     d.prepare(
       `INSERT OR REPLACE INTO ${TABLE_SONG_METADATA}
-       (song_id, source, tags_json, genre, bpm, updated_at)
-       SELECT ?, source, tags_json, genre, bpm, updated_at
+       (song_id, source, tags_json, updated_at)
+       SELECT ?, source, tags_json, updated_at
        FROM ${TABLE_SONG_METADATA} WHERE song_id = ? AND source = 'local'`
     ).run(newId, oldId)
     d.prepare(`DELETE FROM ${TABLE_SONG_METADATA} WHERE song_id = ? AND source = 'local'`).run(oldId)

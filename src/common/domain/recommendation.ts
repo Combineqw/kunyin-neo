@@ -25,11 +25,9 @@ function normalizedArtist(song: RecommendationSong): string {
   return song.item.artist.trim().toLocaleLowerCase()
 }
 
+/** 流派轴只来自标签：歌曲元数据表从不写 genre/bpm 两列，取它们恒为 undefined。 */
 function normalizedGenres(song: RecommendationSong): string[] {
-  return [song.genre, ...song.tags]
-    .filter((value): value is string => typeof value === 'string')
-    .map((value) => value.trim().toLocaleLowerCase())
-    .filter(Boolean)
+  return song.tags.map((value) => value.trim().toLocaleLowerCase()).filter(Boolean)
 }
 
 function weightedPick<T>(entries: readonly { value: T; weight: number }[], random: () => number): T | null {
@@ -108,7 +106,7 @@ export function createDailyRecommendations(
  * 计算两首歌的本地内容相似度。
  * @param seed 心动模式的种子歌曲。
  * @param candidate 待比较候选歌曲。
- * @returns 基于歌手、标签/流派和 BPM 的相似度分数。
+ * @returns 基于歌手与标签的相似度分数。
  */
 export function getSongSimilarity(seed: RecommendationSong, candidate: RecommendationSong): number {
   if (getRecommendationSongKey(seed) === getRecommendationSongKey(candidate)) return 0
@@ -118,11 +116,6 @@ export function getSongSimilarity(seed: RecommendationSong, candidate: Recommend
   const seedGenres = new Set(normalizedGenres(seed))
   const sharedGenreCount = normalizedGenres(candidate).filter((genre) => seedGenres.has(genre)).length
   score += sharedGenreCount * 4
-
-  if (seed.bpm != null && candidate.bpm != null) {
-    const bpmDelta = Math.abs(seed.bpm - candidate.bpm)
-    score += Math.max(0, 3 - bpmDelta / 12)
-  }
   return score
 }
 

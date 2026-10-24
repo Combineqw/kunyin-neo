@@ -87,12 +87,9 @@ function createSchema(d: Database.Database): void {
       song_id INTEGER NOT NULL,
       source TEXT NOT NULL,
       tags_json TEXT NOT NULL DEFAULT '[]',
-      genre TEXT,
-      bpm REAL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY(song_id, source)
     );
-    CREATE INDEX IF NOT EXISTS idx_song_metadata_genre ON ${TABLE_SONG_METADATA}(genre);
 
     CREATE TABLE IF NOT EXISTS ${TABLE_RECOMMENDATION_CACHE} (
       cache_key TEXT PRIMARY KEY,
