@@ -3,7 +3,7 @@
  *
  * 存于 `userData/data/settings.json`。敏感凭据不走这里，后续用 safeStorage 单独加密。
  */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { DEFAULT_SETTINGS, type AppSettings, type DeepPartial } from '@common'
 import { appDataPath } from '../core/paths'
 import { nativeReadSettings, nativeWriteSettings } from '../native/bridge'
@@ -23,22 +23,41 @@ function clampSetting(value: unknown, fallback: number, min: number, max: number
   return Math.max(min, Math.min(max, numberValue))
 }
 
-/** 深合并：以 base 为骨架，用 patch 覆盖（缺省项保留 base） */
+/** 深拷贝设置值：避免 DEFAULT_SETTINGS 的嵌套对象被调用方按引用共享 */
+function cloneValue<T>(value: T): T {
+  if (Array.isArray(value)) return value.map((entry) => cloneValue(entry)) as unknown as T
+  if (isObject(value)) {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value)) out[key] = cloneValue(value[key])
+    return out as T
+  }
+  return value
+}
+
+/** 深合并：以 base 为骨架，用 patch 覆盖（缺省项保留 base 的深拷贝） */
 function deepMerge(base: unknown, patch: unknown): unknown {
-  if (!isObject(base) || !isObject(patch)) return patch === undefined ? base : patch
-  const out: Record<string, unknown> = { ...base }
+  if (!isObject(base) || !isObject(patch)) {
+    return patch === undefined ? cloneValue(base) : cloneValue(patch)
+  }
+  const out: Record<string, unknown> = {}
+  for (const key of Object.keys(base)) out[key] = cloneValue(base[key])
   for (const key of Object.keys(patch)) {
     const bv = base[key]
     const pv = patch[key]
-    out[key] = isObject(bv) && isObject(pv) ? deepMerge(bv, pv) : pv
+    out[key] = isObject(bv) && isObject(pv) ? deepMerge(bv, pv) : cloneValue(pv)
   }
   return out
 }
 
 function load(): AppSettings {
+  const path = filePath()
+  if (!existsSync(path)) {
+    // 首次运行：没有配置文件是正常情况，直接用默认值，不产生任何备份。
+    return cloneValue(DEFAULT_SETTINGS)
+  }
   try {
-    const path = filePath()
-    const raw = nativeReadSettings(path) ?? readFileSync(path, 'utf-8')
+    const nativeRaw = nativeReadSettings(path)
+    const raw = typeof nativeRaw === 'string' && nativeRaw.length > 0 ? nativeRaw : readFileSync(path, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     const merged = deepMerge(DEFAULT_SETTINGS, parsed) as AppSettings
     // M35: migrate the former second mini-player window to the single desktop
@@ -155,8 +174,29 @@ function load(): AppSettings {
     }
     merged.version = DEFAULT_SETTINGS.version
     return merged
-  } catch {
-    return { ...DEFAULT_SETTINGS }
+  } catch (error) {
+    // 文件存在但读不出/解析不了：先保护原文件，再回退默认值，避免随后的 updateSettings 静默覆盖用户数据。
+    backupCorruptSettings(path)
+    console.warn(
+      `[settings] 配置读取失败，已备份原文件 ${path} 并使用默认设置：`,
+      error
+    )
+    return cloneValue(DEFAULT_SETTINGS)
+  }
+}
+
+/** 把损坏的 settings.json 改名保留（失败则退化为复制），避免下次写入直接覆盖用户数据 */
+function backupCorruptSettings(path: string): void {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+  const target = `${path}.corrupt-${stamp}.bak`
+  try {
+    renameSync(path, target)
+  } catch (renameError) {
+    try {
+      copyFileSync(path, target)
+    } catch {
+      console.warn('[settings] 损坏配置备份失败，保留原文件不动：', path, renameError)
+    }
   }
 }
 
@@ -177,7 +217,7 @@ function persist(settings: AppSettings): void {
  */
 export function getSettings(): AppSettings {
   if (!cache) cache = load()
-  return cache
+  return cloneValue(cache)
 }
 
 /**

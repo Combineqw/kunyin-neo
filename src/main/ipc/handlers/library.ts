@@ -31,10 +31,30 @@ import { nativeReadAudioTags } from '../../native/bridge-runtime.js'
 let wired = false
 const activeScans = new Map<string, { playlistId: number; controller: AbortController }>()
 const activeEnrichments = new Map<string, { playlistId: number; controller: AbortController }>()
+/** 清理快照只保留最近若干次，避免长期运行后无界增长（撤销记录本身不含大文件内容） */
+const MAX_CLEANUP_OPERATIONS = 20
 const cleanupOperations = new Map<string, LocalCleanupPlanEntry[]>()
 
-function activeTaskId(): string | undefined {
-  return activeScans.keys().next().value ?? activeEnrichments.keys().next().value
+/** 按 (任务类型, 歌单) 查在跑的任务；类型不同或目标不同都不算同一个任务 */
+function findActiveTask(
+  kind: 'scan' | 'enrich',
+  playlistId: number
+): string | undefined {
+  const map = kind === 'scan' ? activeScans : activeEnrichments
+  for (const [taskId, task] of map) {
+    if (task.playlistId === playlistId) return taskId
+  }
+  return undefined
+}
+
+/** 记录清理快照，超出上限时淘汰最旧的记录 */
+function rememberCleanupOperation(operationId: string, entries: LocalCleanupPlanEntry[]): void {
+  cleanupOperations.set(operationId, entries)
+  while (cleanupOperations.size > MAX_CLEANUP_OPERATIONS) {
+    const oldest = cleanupOperations.keys().next().value
+    if (oldest === undefined) break
+    cleanupOperations.delete(oldest)
+  }
 }
 
 function emitScanProgress(progress: LibraryScanProgress): void {
@@ -159,7 +179,7 @@ export function registerLibraryHandlers(): void {
         }
       }
       const operationId = randomUUID()
-      if (moved.length) cleanupOperations.set(operationId, moved)
+      if (moved.length) rememberCleanupOperation(operationId, moved)
       return { operationId, moved: moved.length, skipped: entries.length - moved.length, failed }
     }
   )
@@ -277,7 +297,7 @@ export function registerLibraryHandlers(): void {
   handle(
     IpcChannels.LIBRARY_SCAN_LOCAL_DIRECTORY,
     async (playlistId: number): Promise<{ taskId: string } | null> => {
-      const running = activeTaskId()
+      const running = findActiveTask('scan', playlistId)
       if (running) return { taskId: running }
       const directory = await pickLocalDirectory()
       if (!directory) return null
@@ -292,7 +312,7 @@ export function registerLibraryHandlers(): void {
   handle(
     IpcChannels.LIBRARY_ENRICH_LOCAL,
     async (playlistId: number): Promise<{ taskId: string } | null> => {
-      const running = activeTaskId()
+      const running = findActiveTask('enrich', playlistId)
       if (running) return { taskId: running }
       const items = library
         .queryPlaylistSongs(playlistId)

@@ -24,6 +24,7 @@ export function registerWindowHandlers(): void {
   handle(IpcChannels.WINDOW_SET_SIZE, (width: number, height: number) => {
     const win = getMainWindow()
     if (!win || win.isFullScreen()) return
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
     win.setResizable(true)
     win.setBounds({ width, height })
     win.setResizable(false)

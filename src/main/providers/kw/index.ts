@@ -41,6 +41,9 @@ function attr(xml: string, name: string): string | undefined {
   return m?.[1] || undefined
 }
 
+/** mobi.s album_list 解压后的最大体积（8 MiB）：正常响应是几十 KB 的 XML，超过即可判定为异常载荷 */
+const MAX_MOBI_DECOMPRESSED_BYTES = 8 * 1024 * 1024
+
 /**
  * mobi.s 的 album_list 响应是「文本头 + CRLF + 压缩长度(LE) + 原长(LE) + deflate 数据」，
  * 需手工剥头再 inflate（移植 KwProvider.decodeMobiResponse）。
@@ -56,8 +59,14 @@ function decodeMobiResponse(raw: Buffer): string | null {
   if (compSize <= 0 || decompSize <= 0) return null
   const payloadStart = headerEnd + 8
   if (payloadStart + compSize > raw.length) return null
+  // 响应头声明的原长同时作为解压上限：该请求走明文 http，必须防高压缩比载荷把主进程撑爆。
+  if (decompSize > MAX_MOBI_DECOMPRESSED_BYTES) return null
   try {
-    return inflateSync(raw.subarray(payloadStart, payloadStart + compSize)).toString('utf-8')
+    const inflated = inflateSync(raw.subarray(payloadStart, payloadStart + compSize), {
+      maxOutputLength: decompSize
+    })
+    if (inflated.length !== decompSize) return null
+    return inflated.toString('utf-8')
   } catch {
     return null
   }
