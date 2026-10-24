@@ -265,14 +265,42 @@ export function createMflacDecryptor(ekey: string): AudioDecryptor | null {
 }
 
 /**
+ * 解密结果必须是可识别的音频容器。
+ *
+ * 错误 ekey 同样能「解密成功」——流密码只是把字节搅乱，不会报错。若不校验就覆盖原文件，
+ * 用户下载的原始密文将永久不可恢复（调用方此后只做扩展名嗅探，任务仍记为成功）。
+ */
+function looksLikeAudio(buf: Buffer): boolean {
+  if (buf.length < 4) return false
+  const head = buf.toString('latin1', 0, 4)
+  if (head === 'fLaC' || head === 'OggS' || head === 'RIFF') return true
+  if (head.startsWith('ID3')) return true
+  // MPEG 音频帧同步字：0xFF + 高 3 位全 1（覆盖 FF FB / FF F3 / FF F2 等层与版本组合）
+  return buf[0] === 0xff && (buf[1] & 0xe0) === 0xe0
+}
+
+/**
  * 整文件原地解密（对应 Android MflacCrypto.decryptFile，下载完成后用）。
- * 读入密文 → 从偏移 0 解密 → 写回同一路径。ekey 无效则抛错。
+ * 读入密文 → 从偏移 0 解密 → 校验魔数 → 原子替换同一路径。ekey 无效则抛错。
+ *
+ * 先写同目录临时文件再 rename：校验不通过时原文件一个字节都不动。
  */
 export async function decryptFile(filePath: string, ekey: string): Promise<void> {
-  const { readFile, writeFile } = await import('node:fs/promises')
+  const { readFile, rename, unlink, writeFile } = await import('node:fs/promises')
   const decryptor = createMflacDecryptor(ekey)
   if (!decryptor) throw new Error('无效 ekey，无法构造解密器')
   const cipher = await readFile(filePath)
   const plain = decryptor.decrypt(cipher, 0)
-  await writeFile(filePath, plain)
+  const tempFile = `${filePath}.dec.tmp`
+  await writeFile(tempFile, plain)
+  if (!looksLikeAudio(plain)) {
+    await unlink(tempFile).catch(() => {})
+    throw new Error('解密结果不是可识别的音频容器，已保留原文件')
+  }
+  try {
+    await rename(tempFile, filePath)
+  } catch (e) {
+    await unlink(tempFile).catch(() => {})
+    throw e
+  }
 }

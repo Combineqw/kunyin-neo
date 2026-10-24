@@ -5,7 +5,7 @@
  * 写：重建评论包（含 METADATA_BLOCK_PICTURE base64），替换原评论包所在页，
  *     后续页面序号平移并全量重算 CRC（Ogg CRC32 为非反射多项式，与 zlib.crc32 不同）。
  */
-import { createWriteStream } from 'node:fs'
+import { createWriteStream, existsSync } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
 import { finished } from 'node:stream/promises'
 import type { Writable } from 'node:stream'
@@ -163,7 +163,7 @@ export async function readOggMeta(filePath: string): Promise<MusicMeta | null> {
     if (pictureB64) {
       try {
         const pic = parsePictureBlock(Buffer.from(pictureB64, 'base64'))
-        if (pic.pictureType === PICTURE_TYPE_FRONT_COVER) {
+        if (pic && pic.pictureType === PICTURE_TYPE_FRONT_COVER) {
           meta.pictureData = pic.pictureData
           meta.pictureMimeType = pic.mimeType
         }
@@ -181,15 +181,38 @@ export async function readOggMeta(filePath: string): Promise<MusicMeta | null> {
 
 // —— 写 ——
 
+/**
+ * 用 tempFile 原子替换 target：原文件先改名成 backup → temp 改名成正式名 → 成功后删 backup。
+ *
+ * 不能沿用「先 unlink 再 rename」：rename 一旦失败（文件被占用 / 权限不足），原文件已经没了，
+ * 外层 catch 再把 temp 删掉，音乐文件就彻底消失。任一步失败都把 backup 回滚回原名。
+ * 与 flac.ts 中的同名实现保持同一套逻辑（两个文件各自独立，不共用模块）。
+ */
+async function replaceWithBackup(target: string, tempFile: string): Promise<void> {
+  const backup = `${target}.${process.pid}.${Date.now().toString(36)}.bak`
+  let backedUp = false
+  try {
+    await rename(target, backup)
+    backedUp = true
+    await rename(tempFile, target)
+  } catch (e) {
+    if (backedUp) await rename(backup, target).catch(() => {})
+    throw e
+  }
+  await unlink(backup).catch(() => {})
+}
+
 export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void> {
   const tempFile = `${filePath}.oggtmp`
   const fh = await open(filePath, 'r')
+  let openStream: ReturnType<typeof createWriteStream> | null = null
   try {
     const reader = new PageReader(fh)
     const page0 = await reader.readPage()
     const isOpus = page0.body.length >= 8 && page0.body.toString('latin1', 0, 8) === 'OpusHead'
 
     const out = createWriteStream(tempFile)
+    openStream = out
     writePage(out, page0)
 
     // 消费评论包所在页，捕获其后的剩余段（同一页里的下一包开头）
@@ -269,22 +292,20 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
     // 等写出流落盘完成后再替换原文件
     out.end()
     await finished(out)
+    openStream = null
 
     // Windows 不允许在仍有读句柄时替换源文件；关闭后再执行原子替换。
     await fh.close()
 
-    try {
-      await unlink(filePath)
-    } catch {
-      /* ignore */
-    }
-    try {
-      await rename(tempFile, filePath)
-    } catch {
-      throw new Error('替换 OGG 文件失败')
-    }
+    await replaceWithBackup(filePath, tempFile)
   } catch (e) {
-    await unlink(tempFile).catch(() => {})
+    // 异常路径上写流可能还开着：Windows 上句柄没释放就删不掉临时文件。
+    if (openStream && !openStream.closed) {
+      openStream.destroy()
+      await new Promise<void>((resolve) => openStream!.once('close', () => resolve()))
+    }
+    // 正式文件已经不存在时，临时文件是唯一完整副本，绝不能删。
+    if (existsSync(filePath)) await unlink(tempFile).catch(() => {})
     throw e
   } finally {
     await fh.close().catch(() => {})

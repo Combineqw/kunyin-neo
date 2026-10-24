@@ -198,7 +198,10 @@ type NativeBinding = {
     bgOpacity: number,
     textOpacity: number,
     fontSize: number,
-    isPlaying: boolean
+    isPlaying: boolean,
+    weight: number,
+    shadowOpacity: number,
+    strokeWidth: number
   ): string
   matcherNormalizeMusicText?(text: string): string
   matcherArtistsMatch?(left: string, right: string): boolean
@@ -1708,14 +1711,19 @@ export function nativeDesktopLyricComputeAppearance(
   }
   const bg = Math.max(0, Math.min(1, bgOpacity))
   const text = Math.max(0.06, Math.min(1, textOpacity / 100))
+  // 必须与 crates/aurora-core/src/lyrics.rs:590-591 的
+  // shadow_opacity.clamp(0.0, 1.0) / stroke_width.clamp(0, 12) 一致：
+  // 降级路径少夹这一层，同一组入参在原生可用与不可用时就会渲染出两种外观。
+  const shadow = Math.max(0, Math.min(1, shadowOpacity))
+  const stroke = Math.max(0, Math.min(12, Math.round(strokeWidth)))
   return {
     bg_opacity: bg,
     text_opacity: text,
     font_weight: Math.max(100, Math.min(900, fontWeight)),
     background_rgba: `rgba(9, 12, 11, ${bg.toFixed(2)})`,
     text_opacity_str: text.toFixed(2),
-    shadow_rgba: `rgba(0, 0, 0, ${shadowOpacity.toFixed(2)})`,
-    stroke_width_px: strokeWidth
+    shadow_rgba: `rgba(0, 0, 0, ${shadow.toFixed(2)})`,
+    stroke_width_px: stroke
   }
 }
 
@@ -1876,7 +1884,12 @@ export function nativeLyricsComputeSyllableProgress(
   }
 }
 
-/** Render structured desktop lyric frame with typography and appearance via Rust. */
+/**
+ * Render structured desktop lyric frame with typography and appearance via Rust.
+ *
+ * weight/shadowOpacity/strokeWidth 以前在 Rust 里写死 600/0.72/2，JS 侧改不了；
+ * 现在显式透传，默认值保持与写死时完全一致，越界由 Rust 侧统一 clamp。
+ */
 export function nativeLyricsRenderDesktopFrame(
   mainLine: string,
   subLine: string | null | undefined,
@@ -1886,7 +1899,10 @@ export function nativeLyricsRenderDesktopFrame(
   bgOpacity: number,
   textOpacity: number,
   fontSize: number,
-  isPlaying: boolean
+  isPlaying: boolean,
+  weight: number = 600,
+  shadowOpacity: number = 0.72,
+  strokeWidth: number = 2
 ): NativeDesktopLyricRenderFrame {
   try {
     const raw = loadBinding()?.lyricsRenderDesktopFrame?.(
@@ -1898,21 +1914,27 @@ export function nativeLyricsRenderDesktopFrame(
       bgOpacity,
       textOpacity,
       fontSize,
-      isPlaying
+      isPlaying,
+      weight,
+      shadowOpacity,
+      strokeWidth
     )
     if (raw) return JSON.parse(raw) as NativeDesktopLyricRenderFrame
   } catch {
     // fallback
   }
+  // 降级路径也要走同一套 clamp：bgOpacity 原样 toFixed 会写出 rgba(..., 1.50) 这种
+  // 浏览器直接丢弃的非法颜色；font_weight 写死 600 则让透传进来的 weight 在无原生时失效。
+  const bg = Math.max(0, Math.min(1, bgOpacity))
   return {
     main_text: mainLine,
     sub_text: subLine,
     highlight_ratio: Math.max(0, Math.min(1, progress)),
     active_color: activeColor,
     normal_color: normalColor,
-    background_rgba: `rgba(9, 12, 11, ${bgOpacity.toFixed(2)})`,
+    background_rgba: `rgba(9, 12, 11, ${bg.toFixed(2)})`,
     font_size: fontSize,
-    font_weight: 600,
+    font_weight: Math.max(100, Math.min(900, weight)),
     is_playing: isPlaying
   }
 }
@@ -2104,7 +2126,10 @@ export function nativeDownloadNormalizeTitle(title: string): string {
   } catch {
     // fallback
   }
-  return title.toLowerCase().replace(/[\s()（）【】\-—_·,.，。'"'""?!:：;；]/g, '')
+  // 字符集必须与 crates/aurora-core/src/download.rs:259 的 chars_to_remove 完全一致
+  // （Rust 侧另外用 is_whitespace 覆盖空白，这里用 \s）；差一个字符，换源匹配在
+  // 原生可用与不可用时就会给出不同结果。
+  return title.toLowerCase().replace(/[\s()（）【】\-—_·,.，。'"?!:：;；/\\]/g, '')
 }
 
 /** Search alternative candidates for first matching title. */

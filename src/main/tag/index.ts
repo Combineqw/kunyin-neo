@@ -73,7 +73,13 @@ export async function writeAudioTags(filePath: string, meta: MusicMeta): Promise
  */
 export async function editAudioTags(filePath: string, meta: MusicMeta): Promise<void> {
   const existing = await readAudioTags(filePath)
-  await writeAudioTags(filePath, { ...(existing ?? {}), ...meta })
+  // 与 fillAudioTags 同一处隐患：null 是「读不到」而不是「没有标签」。
+  // 当成空对象重建整份标签，会把文件原有的其它字段一并抹掉。
+  if (existing == null) {
+    console.warn(`[tag] 读取现有标签失败，为保护原标签跳过写入: ${filePath}`)
+    return
+  }
+  await writeAudioTags(filePath, { ...existing, ...meta })
 }
 
 /** 字段是否已有实质内容（空串/空图视为缺失） */
@@ -99,7 +105,14 @@ function fillIfMissing<K extends keyof MusicMeta>(
  * 保留的原容器标签、直链 mp3 的 ID3，都优先于任务表里的搜索数据。
  */
 export async function fillAudioTags(filePath: string, meta: MusicMeta): Promise<void> {
-  const existing = (await readAudioTags(filePath)) ?? {}
+  const existing = await readAudioTags(filePath)
+  // readAudioTags 返回 null 是「读不到」而非「没有标签」：解析异常、扩展名不支持，
+  // 或解析器主动放弃（如 ID3 头部畸形）都走这条。此时若当成空对象重建整份标签，
+  // 文件原有的歌手/专辑/内嵌歌词/封面会被全部抹掉，故宁可不写。
+  if (existing == null) {
+    console.warn(`[tag] 读取现有标签失败，为保护原标签跳过写入: ${filePath}`)
+    return
+  }
   const merged: MusicMeta = { ...existing }
   const keys: (keyof MusicMeta)[] = [
     'title',

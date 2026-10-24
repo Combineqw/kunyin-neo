@@ -97,28 +97,47 @@ export function buildPictureBlock(pic: FlacPictureBlock): Buffer {
   return out
 }
 
-export function parsePictureBlock(data: Buffer): FlacPictureBlock {
+/**
+ * 解析 PICTURE 块 payload；dataLen 越界返回 null。
+ *
+ * subarray 遇到越界 end 不报错、静默截断到剩余字节，调用方会把残缺封面当成完整封面写出去。
+ */
+export function parsePictureBlock(data: Buffer): FlacPictureBlock | null {
+  // 每一次读都要先确认够 4 字节：readUInt32BE 越界会抛 RangeError，而调用方
+  // （flac.ts / ogg.ts）没有 try/catch，一个残缺的 PICTURE 块就会中断整份标签写入。
   let offset = 0
-  const pictureType = data.readUInt32BE(offset)
-  offset += 4
-  const mimeLen = data.readUInt32BE(offset)
-  offset += 4
+  const readU32 = (): number | null => {
+    if (offset + 4 > data.length) return null
+    const v = data.readUInt32BE(offset)
+    offset += 4
+    return v
+  }
+  const pictureType = readU32()
+  const mimeLen = readU32()
+  if (pictureType == null || mimeLen == null) return null
+  if (offset + mimeLen > data.length) return null
   const mimeType = data.toString('utf8', offset, offset + mimeLen)
   offset += mimeLen
-  const descLen = data.readUInt32BE(offset)
-  offset += 4
+  const descLen = readU32()
+  if (descLen == null) return null
+  if (offset + descLen > data.length) return null
   const description = data.toString('utf8', offset, offset + descLen)
   offset += descLen
-  const width = data.readUInt32BE(offset)
-  offset += 4
-  const height = data.readUInt32BE(offset)
-  offset += 4
-  const bitsPerPixel = data.readUInt32BE(offset)
-  offset += 4
-  const colors = data.readUInt32BE(offset)
-  offset += 4
-  const dataLen = data.readUInt32BE(offset)
-  offset += 4
+  const width = readU32()
+  const height = readU32()
+  const bitsPerPixel = readU32()
+  const colors = readU32()
+  const dataLen = readU32()
+  if (
+    width == null ||
+    height == null ||
+    bitsPerPixel == null ||
+    colors == null ||
+    dataLen == null
+  ) {
+    return null
+  }
+  if (offset + dataLen > data.length) return null
   const pictureData = data.subarray(offset, offset + dataLen)
   return { pictureType, mimeType, description, width, height, bitsPerPixel, colors, pictureData }
 }

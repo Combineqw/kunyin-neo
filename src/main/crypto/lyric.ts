@@ -13,6 +13,20 @@ const KRC_KEY = Buffer.from([64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 2
 const YEELION = Buffer.from('yeelion', 'latin1')
 
 /**
+ * 歌词解压的输出上限。
+ *
+ * 歌词是纯文本：逐字轨最长的 KRC 也就几百 KB，16MiB 足以放下任何正常歌词。
+ * 而 deflate 的压缩比可达上千倍，几 KB 输入就能膨胀出几百 MB，直接打死主进程。
+ * 歌词经 http 接口下发，且本项目默认放行无效证书，中间人完全有能力替换响应体。
+ */
+const MAX_INFLATED_BYTES = 16 * 1024 * 1024
+
+/** inflate 并限制输出大小；超限与数据损坏同样抛错，由调用方 catch 按「解不出」处理。 */
+function readInflated(buf: Buffer): Buffer {
+  return inflateSync(buf, { maxOutputLength: MAX_INFLATED_BYTES })
+}
+
+/**
  * 行首时间标签 `[mm:ss.xxx]`（对齐安卓 LrcParser.msFormat / formatTime）。
  */
 function msFormat(ms: number): string {
@@ -44,7 +58,7 @@ export function decryptKrc(data: Buffer): string {
   const out = Buffer.allocUnsafe(body.length)
   for (let i = 0; i < body.length; i++) out[i] = body[i] ^ KRC_KEY[i % 16]
   try {
-    return inflateSync(out).toString('utf-8')
+    return readInflated(out).toString('utf-8')
   } catch {
     return ''
   }
@@ -59,7 +73,7 @@ export function decryptKuwo(data: Buffer, encoding = 'gb18030'): string {
   const start = sep !== -1 ? sep + 4 : 0
   let inflated: Buffer
   try {
-    inflated = inflateSync(data.subarray(start))
+    inflated = readInflated(data.subarray(start))
   } catch {
     return ''
   }
@@ -82,8 +96,13 @@ export function decryptQrc(hex: string): string {
   if (!data.length) return ''
   try {
     const dec = qqQrcDecrypt(data)
-    return inflateSync(dec).toString('utf-8')
-  } catch {
+    return readInflated(dec).toString('utf-8')
+  } catch (e) {
+    // 返回语义不变（仍是空歌词），但至少留下线索：否则 QQ/JOOX 歌词「消失」时
+    // 完全没有可查的信息。只报长度，不打印整段 hex。
+    console.warn(
+      `[lyric] QRC 解密失败（输入 hex ${hex.length} 字符）: ${e instanceof Error ? e.message : String(e)}`
+    )
     return ''
   }
 }

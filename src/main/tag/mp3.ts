@@ -13,6 +13,15 @@ import { parseImageFile } from './image'
 
 // —— 读 ——
 
+/**
+ * ID3v2 标签硬上限。
+ *
+ * synchsafe 整数最大 0x0FFFFFFF ≈ 256MiB，而标签长度直接来自文件头 —— 一个 10 字节的
+ * 文件就能要求分配 256MiB。标签本身只装文本帧与封面，实测音乐文件极少超过几 MB；
+ * 32MiB 足够容纳大尺寸内嵌封面，同时把恶意/畸形头的分配量压到可接受范围。
+ */
+const MAX_ID3_TAG_SIZE = 32 * 1024 * 1024
+
 export async function readMp3(filePath: string): Promise<MusicMeta | null> {
   const fh = await open(filePath, 'r')
   try {
@@ -20,6 +29,10 @@ export async function readMp3(filePath: string): Promise<MusicMeta | null> {
     const read = (await fh.read(header, 0, 10, 0)).bytesRead
     if (read < 10 || header[0] !== 0x49 || header[1] !== 0x44 || header[2] !== 0x33) return null
     const tagSize = synchsafeToInt(header, 6)
+    // 标签长度既不能越过文件尾（减去 10 字节头本身），也不能超过硬上限；
+    // 越界即视为读不到标签，返回 null 让调用方放弃写入而不是清空原标签。
+    const { size: fileSize } = await fh.stat()
+    if (tagSize > Math.min(fileSize - 10, MAX_ID3_TAG_SIZE)) return null
     const tagData = Buffer.alloc(tagSize)
     let total = 0
     while (total < tagSize) {
@@ -27,7 +40,7 @@ export async function readMp3(filePath: string): Promise<MusicMeta | null> {
       if (bytesRead <= 0) break
       total += bytesRead
     }
-    return parseFrames(tagData.subarray(0, total))
+    return parseFrames(tagData.subarray(0, total), header[3])
   } catch {
     return null
   } finally {
@@ -35,13 +48,23 @@ export async function readMp3(filePath: string): Promise<MusicMeta | null> {
   }
 }
 
-function parseFrames(data: Buffer): MusicMeta {
+/**
+ * @param version ID3v2 主版本号（标签头 header[3]）：3 = v2.3，4 = v2.4。
+ */
+function parseFrames(data: Buffer, version: number): MusicMeta {
   const meta: MusicMeta = {}
+  // v2.4 的帧长度是 synchsafe 编码（每字节只用低 7 位），v2.3 是普通 32 位大端。
+  // 两种版本的帧头都是 10 字节，只有长度编码不同。用错编码时，只要帧长 >= 128
+  // （内嵌封面、长歌词必然如此），读出的值就大于真实值 → 其后所有帧全部错位 →
+  // 读到乱码 frameId 直接 break，等于只解析出第一帧，歌手/专辑/封面静默丢失。
+  const synchsafeFrameSize = version >= 4
   let offset = 0
   while (offset + 10 <= data.length) {
     const frameId = data.toString('latin1', offset, offset + 4)
     if (frameId.charCodeAt(0) === 0) break
-    const frameSize = data.readUInt32BE(offset + 4)
+    const frameSize = synchsafeFrameSize
+      ? synchsafeToInt(data, offset + 4)
+      : data.readUInt32BE(offset + 4)
     offset += 10
     if (frameSize <= 0 || offset + frameSize > data.length) break
     const frameData = data.subarray(offset, offset + frameSize)
@@ -132,7 +155,9 @@ function decodeString(data: Buffer, encoding: number): string {
       text = decodeUtf16WithBom(data)
       break
     case 2: {
-      const swapped = Buffer.from(data)
+      // 畸形帧可能给出奇数字节，而 swap16 要求长度偶数（否则抛 ERR_INVALID_BUFFER_SIZE）。
+      // 文件尾多出的 1 字节本身就是无效数据，截掉即可，不要抛错。
+      const swapped = Buffer.from(data.subarray(0, data.length & ~1))
       swapped.swap16()
       text = swapped.toString('utf16le')
       break
@@ -153,7 +178,9 @@ function decodeUtf16WithBom(data: Buffer): string {
   if (data.length < 2) return ''
   if (data[0] === 0xff && data[1] === 0xfe) return data.subarray(2).toString('utf16le')
   if (data[0] === 0xfe && data[1] === 0xff) {
-    const swapped = Buffer.from(data.subarray(2))
+    const body = data.subarray(2)
+    // 同上：跳过 BOM 后按偶数字节截断，避免奇数字节让 swap16 抛错
+    const swapped = Buffer.from(body.subarray(0, body.length & ~1))
     swapped.swap16()
     return swapped.toString('utf16le')
   }
