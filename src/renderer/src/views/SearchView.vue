@@ -35,6 +35,7 @@ const {
   artistResults,
   loading,
   loadingMore,
+  searchError,
   hasNext,
   hotWords,
   history,
@@ -125,6 +126,12 @@ watch(source, () => {
       />
     </div>
     <div class="body">
+      <!-- 单音源检索失败：必须与「没有结果」区分，否则音源不可用会被显示成没搜到 -->
+      <div v-if="!aggregateMode && searchError && !loading" class="search-error">
+        <p class="source-message error">{{ searchError }}</p>
+        <button class="more-btn pressable" @click="void searchStore.search()">重试</button>
+      </div>
+
       <div
         v-if="loading && !(aggregateMode && aggregateSources.length)"
         class="skeleton-list"
@@ -201,7 +208,7 @@ watch(source, () => {
             />
           </div>
         </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌曲</div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关歌曲</div>
       </template>
 
       <!-- LX 风格搜歌单：仅作为搜索类型存在，不占用独立侧栏页面。 -->
@@ -233,7 +240,7 @@ watch(source, () => {
             </div>
           </button>
         </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌单</div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关歌单</div>
       </template>
 
       <!-- 专辑结果（Android AlbumSearchResultsList：圆角封面 + 名称 + 歌手 · N首） -->
@@ -261,7 +268,7 @@ watch(source, () => {
             </div>
           </button>
         </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关专辑</div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关专辑</div>
       </template>
 
       <!-- 歌手结果（Android ArtistSearchResultsList：圆形头像 + 名称 + N张专辑 · M首） -->
@@ -298,7 +305,7 @@ watch(source, () => {
             </div>
           </button>
         </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌手</div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关歌手</div>
       </template>
 
       <!-- 加载更多（Android 无限滚动的按钮版） -->
@@ -407,6 +414,13 @@ watch(source, () => {
 }
 .source-message.error {
   color: var(--color-warning, #b24c3e);
+}
+.search-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 2px;
 }
 .search-result-enter-active {
   animation: none;

@@ -60,6 +60,8 @@ export const useSearchStore = defineStore('search', () => {
   const artistResults = ref<ArtistInfoResult[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
+  /** 单音源检索失败原因（空串 = 无错误）；聚合模式按音源记在 aggregateErrors */
+  const searchError = ref('')
   const page = ref(0)
   const hasNext = ref(false)
   /** 当前音源热搜词（无检索时展示，仿 LX） */
@@ -100,6 +102,7 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   function clearResults(): void {
+    searchError.value = ''
     results.value = []
     playlistResults.value = []
     albumResults.value = []
@@ -166,6 +169,7 @@ export const useSearchStore = defineStore('search', () => {
       loading.value = true
     } else {
       loadingMore.value = true
+      searchError.value = ''
     }
     try {
       if (aggregateMode.value && searchType.value === 'song') {
@@ -221,6 +225,10 @@ export const useSearchStore = defineStore('search', () => {
           hasNext.value = res.hasNext
         }
       }
+    } catch (error) {
+      // 单音源检索必须自己接住 rejection：原先只有 try/finally，失败会逃逸成
+      // unhandledrejection，而界面把「没有结果」当成「没搜到」，音源不可用被显示成无结果。
+      if (generation === requestGeneration) searchError.value = errorMessage(error)
     } finally {
       if (generation === requestGeneration) {
         loading.value = false
@@ -319,6 +327,7 @@ export const useSearchStore = defineStore('search', () => {
     artistResults,
     loading,
     loadingMore,
+    searchError,
     page,
     hasNext,
     hotWords,
