@@ -2,7 +2,7 @@
 
 本文件只记录已提交的工程变化，不代替真机验收结论。
 
-> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库 `git rev-list --count --all` = 18，根提交即本轮基线 `c856e56`，这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
+> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库的根提交即本轮基线 `c856e56`（`git rev-list --count --all` 的数值随本轮记档增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
 
 ## 2026-09-27
 
