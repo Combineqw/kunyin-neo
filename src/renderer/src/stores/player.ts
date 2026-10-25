@@ -899,11 +899,12 @@ export const usePlayerStore = defineStore('player', () => {
    * @param opts.trackTrial 是否把该曲累积进「试听列表」（专辑/歌手点单曲时作历史累积）。
    *   从试听列表自身播放时应传 false，避免自我扰动。默认 false（不动试听列表）。
    *   搜索点单曲请用 playInTrial——试听列表即其播放上下文，不只是历史记录。
+   * @param opts.indexHint 队列内的确切落点（调用方已算好）。不传则按歌曲身份重新定位。
    */
   function playItem(
     item: MusicItem,
     list?: MusicItem[],
-    opts?: { trackTrial?: boolean; source?: QueueSource }
+    opts?: { trackTrial?: boolean; source?: QueueSource; indexHint?: number }
   ): void {
     // 必须在用户点击的同步调用栈中创建/恢复 AudioContext，避免异步取流后被自动播放策略挂起。
     enableAudioSpectrum()
@@ -913,11 +914,18 @@ export const usePlayerStore = defineStore('player', () => {
     retriedAfterError = false // 用户主动切歌：允许错误重试
     if (list) {
       queue.value = list
-      // 用歌曲身份而非引用定位：队列可能是主进程重新序列化的对象（如试听列表），引用比较会失配
-      index.value = Math.max(
-        0,
-        list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))
-      )
+      // 落点提示优先：step() 已按播放模式算好位置。队列里允许存在同一首歌的多份
+      // （playNext 的「下一首播放」会把重复项紧跟当前曲插入），而按身份 findIndex 只取第一个，
+      // 会把刚切好的位置打回重复项首项 —— 播完 A → step 取到第二个 A → 被打回 0 → 无限重播 A。
+      if (opts?.indexHint != null) {
+        index.value = Math.max(0, Math.min(opts.indexHint, list.length - 1))
+      } else {
+        // 用歌曲身份而非引用定位：队列可能是主进程重新序列化的对象（如试听列表），引用比较会失配
+        index.value = Math.max(
+          0,
+          list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))
+        )
+      }
       queueSource.value = opts?.source ?? null
     }
     schedulePersist()
@@ -1021,28 +1029,6 @@ export const usePlayerStore = defineStore('player', () => {
     }
     q.splice(index.value + 1, 0, item)
     queue.value = q
-  }
-
-  /**
-   * 从播放队列移除一首歌（列表删除歌曲时同步调用）。
-   * 删除的是当前播放曲时，立即接播队列「下一首」（队列已空则停止），不再播已删的歌；
-   * 删除其他位置的曲只做数组剔除，index 保持指向不变，prev/next 也切不到已删的这首。
-   */
-  function removeFromQueue(item: MusicItem): void {
-    const key = getMusicItemKey(item)
-    const idx = queue.value.findIndex((m) => getMusicItemKey(m) === key)
-    if (idx < 0) return
-    const removingCurrent =
-      idx === index.value && !!current.value && getMusicItemKey(current.value) === key
-    queue.value.splice(idx, 1)
-    if (idx <= index.value) index.value -= 1
-    if (index.value < 0) index.value = queue.value.length ? 0 : -1
-    schedulePersist()
-    if (removingCurrent) {
-      if (queue.value.length)
-        step(1) // 删除即切走，忽略 singleLoop 的重播语义
-      else void pauseWithFadeOut()
-    }
   }
 
   function seek(ms: number): void {
@@ -1172,7 +1158,11 @@ export const usePlayerStore = defineStore('player', () => {
     }
     index.value = i
     // 在队列内切歌不改来源；source 回传保持「正在播放的列表」标记稳定
-    playItem(queue.value[i], queue.value, { source: queueSource.value ?? undefined })
+    // 必须回传落点 i：队列可能有重复项，不传会让 playItem 按身份定位回第一个，切歌原地打转。
+    playItem(queue.value[i], queue.value, {
+      source: queueSource.value ?? undefined,
+      indexHint: i
+    })
   }
   function next(): void {
     if (playMode.value === 'heartbeat' && index.value >= queue.value.length - 1 && current.value) {
@@ -1333,7 +1323,6 @@ export const usePlayerStore = defineStore('player', () => {
     startHeartbeatMode,
     refreshHeartbeatAfterFavoriteChange,
     playNext,
-    removeFromQueue,
     toggle,
     seek,
     next,

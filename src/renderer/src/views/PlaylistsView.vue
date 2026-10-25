@@ -578,9 +578,14 @@ async function onDrop(target: LocalPlaylist): Promise<void> {
   dragId.value = null
   dragOverId.value = null
   if (from == null || from === target.id) return
+  const fromIndex = customPlaylists.value.findIndex((p) => p.id === from)
   const targetIndex = customPlaylists.value.findIndex((p) => p.id === target.id)
   if (targetIndex < 0) return
-  await library.movePlaylist(from, targetIndex)
+  // 主进程 movePlaylist 先 splice 掉源项、再按 targetIndex 插入：往下拖时源项移除会让
+  // 目标前移一位，不修正就落到目标之后（[A,B,C,D] 把 A 拖到 C 上得 [B,C,A,D]）。
+  // 往上拖时源项在目标之后，摘除不影响目标下标，原样传。
+  const insertIndex = fromIndex >= 0 && fromIndex < targetIndex ? targetIndex - 1 : targetIndex
+  await library.movePlaylist(from, insertIndex)
 }
 function onDragEnd(): void {
   dragId.value = null

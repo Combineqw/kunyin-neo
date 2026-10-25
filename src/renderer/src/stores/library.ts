@@ -105,9 +105,31 @@ export const useLibraryStore = defineStore('library', () => {
     return window.api.library.playlistSongs(playlistId)
   }
 
+  /**
+   * 曲库变更刷新的合并定时器。
+   * 主进程 notifyChange 逐条广播，批量加歌（ListAddDialog / 每日推荐）会连着来几十次；
+   * 每次 refresh 都要 loadPlaylists + 拉全部收藏歌重建 Set，逐条跑等于几十倍浪费。
+   */
+  let refreshTimer: ReturnType<typeof setTimeout> | null = null
+  function scheduleRefresh(): void {
+    if (refreshTimer) clearTimeout(refreshTimer)
+    refreshTimer = setTimeout(() => {
+      refreshTimer = null
+      void refresh()
+    }, 150)
+  }
+
   /** 订阅主进程曲库变更，自动刷新歌单与收藏。调用方在挂载时启动、卸载时取消。 */
   function subscribe(): () => void {
-    return window.api.library.onChange(() => void refresh())
+    const off = window.api.library.onChange(() => scheduleRefresh())
+    return () => {
+      off()
+      // 取消订阅后不能再有定时器把已卸载界面的刷新跑起来。
+      if (refreshTimer) {
+        clearTimeout(refreshTimer)
+        refreshTimer = null
+      }
+    }
   }
 
   return {
