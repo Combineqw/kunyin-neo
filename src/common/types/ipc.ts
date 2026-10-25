@@ -598,7 +598,7 @@ export interface WindowApi {
     clear(): Promise<AuthState>
   }
 
-  /** 本地曲库：歌单 / 收藏 / 试听（最近播放） */
+  /** 本地曲库：歌单 / 收藏 / 试听列表 */
   library: {
     playlists(): Promise<LocalPlaylist[]>
     playlistSongs(playlistId: number, limit?: number, offset?: number): Promise<MusicItem[]>
@@ -616,8 +616,8 @@ export interface WindowApi {
     isFavorite(item: MusicItem): Promise<boolean>
     /** 切换收藏，返回切换后是否已收藏 */
     toggleFavorite(item: MusicItem): Promise<boolean>
-    /** 加入试听列表（点单曲时累积；atHead=true 头插，否则追加末尾） */
-    addToTrial(item: MusicItem, atHead: boolean): Promise<void>
+    /** 加入试听列表（点单曲时累积，追加到末尾并去重） */
+    addToTrial(item: MusicItem): Promise<void>
     trialSongs(): Promise<MusicItem[]>
     /** 歌单内歌曲整体排序（LX 排序歌曲），按字段与方向重写 position */
     sortSongs(playlistId: number, field: PlaylistSortField, order: PlaylistSortOrder): Promise<void>

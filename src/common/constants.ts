@@ -165,21 +165,6 @@ export function qualityUpgradeOrder(
   return order
 }
 
-/** 固定列表 id（对应 Android LocalPlaylist 的 favorites/recent 及下载/临时列表） */
-export const LIST_IDS = {
-  DEFAULT: 'default',
-  /** 收藏 / 我喜欢 */
-  LOVE: 'love',
-  /** 最近播放 */
-  RECENT: 'recent',
-  /** 下载 */
-  DOWNLOAD: 'download',
-  /** 临时播放列表（不持久化到用户歌单） */
-  TEMP: 'temp'
-} as const
-
-export type FixedListId = (typeof LIST_IDS)[keyof typeof LIST_IDS]
-
 /** 自建播放地址后端 */
 export const GET_URL_ENDPOINT = 'https://c.wwwweb.top/app/getUrl'
 

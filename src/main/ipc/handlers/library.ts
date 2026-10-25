@@ -105,9 +105,7 @@ export function registerLibraryHandlers(): void {
   handle(IpcChannels.LIBRARY_TOGGLE_FAVORITE, (item: MusicItem): boolean =>
     library.toggleFavorite(item)
   )
-  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem, atHead: boolean) =>
-    library.addToTrial(item, atHead)
-  )
+  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem) => library.addToTrial(item))
   handle(IpcChannels.LIBRARY_TRIAL_SONGS, (): MusicItem[] => library.queryTrialSongs())
   // 歌词/封面重定向（对应安卓 LocalMusicStore 的 getRedirect/setRedirect/clearRedirect）
   handle(

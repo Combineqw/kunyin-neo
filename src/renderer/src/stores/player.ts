@@ -922,9 +922,9 @@ export const usePlayerStore = defineStore('player', () => {
     }
     schedulePersist()
     if (opts?.trackTrial) {
-      // 追加到试听列表末尾（atHead=false，去重）—— 累积不覆盖、不打乱既有顺序
+      // 追加到试听列表末尾（去重）—— 累积不覆盖、不打乱既有顺序
       const plain = JSON.parse(JSON.stringify(item)) as MusicItem
-      void window.api.library.addToTrial(plain, false).catch(() => {})
+      void window.api.library.addToTrial(plain).catch(() => {})
     }
     // 修复: 点歌异步取流失败时消费拒绝，避免事件处理器外产生未处理 Promise。
     void loadAndPlay(item).catch((cause) => {
@@ -948,7 +948,7 @@ export const usePlayerStore = defineStore('player', () => {
     // current/queue/index，后到的那路把先点的那首顶成「正在播放」。沿用 loadToken 作为
     // 代次令牌（点歌与错误重试也走它），每个 await 后都要重新校验，过期立即放弃。
     const token = ++loadToken
-    await window.api.library.addToTrial(plain, false).catch(() => {})
+    await window.api.library.addToTrial(plain).catch(() => {})
     if (token !== loadToken) return
     const list = await window.api.library.trialSongs().catch(() => [] as MusicItem[])
     if (token !== loadToken) return

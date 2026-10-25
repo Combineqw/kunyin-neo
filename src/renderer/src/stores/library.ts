@@ -8,7 +8,7 @@ import type { LocalPlaylist, MusicItem } from '@common'
 import { usePlayerStore } from './player'
 
 /**
- * 本地曲库状态（收藏 / 试听「最近播放」/ 自建歌单）。
+ * 本地曲库状态（收藏 / 试听列表 / 自建歌单）。
  * 数据全在主进程 SQLite；此 store 缓存歌单列表与收藏判定，随主进程 LIBRARY_CHANGED 广播刷新。
  */
 /**

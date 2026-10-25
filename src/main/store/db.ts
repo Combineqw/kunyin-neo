@@ -5,7 +5,7 @@
  * songs / playlists / playlist_songs / song_redirects。桌面端直接从 v6 终态建库，
  * 不搬 Android 的 V1→V6 历史迁移；后续新增迁移用 `user_version` PRAGMA 管理。
  *
- * 系统歌单不是常量而是 `is_system=1` 的行：`system_kind='trial'`（试听列表，兼「最近播放」语义）
+ * 系统歌单不是常量而是 `is_system=1` 的行：`system_kind='trial'`（试听列表，累积点播记录）
  * 与 `'favorites'`（我的收藏），启动 seed。
  *
  * v7（桌面端新增，Android 无对应）：playlists 加 `sort_order` 列，支持「我的列表」左栏拖拽排序。

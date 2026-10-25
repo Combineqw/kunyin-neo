@@ -50,11 +50,6 @@ const routes: RouteRecordRaw[] = [
         name: 'artist',
         component: () => import('../views/ArtistView.vue')
       },
-      {
-        path: 'local/:type',
-        name: 'localPlaylist',
-        component: () => import('../views/LocalPlaylistView.vue')
-      },
       // 未知路径统一回到搜索页，避免历史缓存或旧安装包路径让主窗口只显示空壳。
       { path: ':pathMatch(.*)*', redirect: '/search' }
     ]

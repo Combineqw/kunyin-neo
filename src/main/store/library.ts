@@ -5,8 +5,8 @@
  * Android 的响应式 StateFlow（playlistsFlow/favoritesFlow/revision）改为通过 IPC
  * 主动推送给渲染层：写操作后调 `notifyLibraryChanged()`（由 ipc 层注入），渲染层自行重拉。
  *
- * 收藏 = 操作 favorites 系统歌单；试听列表（trial）= 累积列表，点单曲时追加（对齐 Android
- * addToTrial，默认追加末尾不头插；atHead 由设置 trialListAddToHead 控制）。
+ * 收藏 = 操作 favorites 系统歌单；试听列表（trial）= 累积列表，点单曲时追加到末尾
+ * （对齐 Android addToTrial：不头插、不打乱既有顺序，重复曲目由 addToPlaylist 去重）。
  */
 import type {
   LocalPlaylist,
@@ -141,14 +141,12 @@ export function toggleFavorite(item: MusicItem): boolean {
 
 /**
  * 将歌曲加入试听列表（对齐 Android LocalMusicStore.addToTrial）。
- * atHead=true 头插，否则追加到末尾（默认，不打乱既有顺序）。
- * 已存在的同一首会先去重（addToPlaylist* 内部处理）。
+ * 追加到末尾、不打乱既有顺序；已存在的同一首由 addToPlaylist 去重。
  */
-export function addToTrial(item: MusicItem, atHead: boolean): void {
+export function addToTrial(item: MusicItem): void {
   const pid = getTrialPlaylistId()
   if (pid <= 0) return
-  if (atHead) addToPlaylistAtHead(pid, item)
-  else addToPlaylist(pid, item)
+  addToPlaylist(pid, item)
 }
 
 export function queryTrialSongs(): MusicItem[] {
@@ -299,27 +297,6 @@ export function addToPlaylistBatch(
     notifyChange()
   }
   return { added, skipped }
-}
-
-/** 头插：已存在则先删，其余整体后移 1，再插到 position=0。 */
-function addToPlaylistAtHead(playlistId: number, item: MusicItem): void {
-  const d = getDb()
-  const source = songSource(item)
-  upsertSong(item)
-  const tx = d.transaction(() => {
-    d.prepare(
-      `DELETE FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ? AND song_id = ? AND source = ?`
-    ).run(playlistId, item.id, source)
-    d.prepare(
-      `UPDATE ${TABLE_PLAYLIST_SONGS} SET position = position + 1 WHERE playlist_id = ?`
-    ).run(playlistId)
-    d.prepare(
-      `INSERT OR REPLACE INTO ${TABLE_PLAYLIST_SONGS}
-        (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, 0)`
-    ).run(playlistId, item.id, source, Date.now())
-  })
-  tx()
-  notifyChange()
 }
 
 export function removeFromPlaylist(playlistId: number, item: MusicItem): void {

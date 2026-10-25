@@ -127,8 +127,7 @@ const api: WindowApi = {
     isFavorite: (item) => ipcRenderer.invoke(IpcChannels.LIBRARY_IS_FAVORITE, toPlain(item)),
     toggleFavorite: (item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_TOGGLE_FAVORITE, toPlain(item)),
-    addToTrial: (item, atHead) =>
-      ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_TRIAL, toPlain(item), atHead),
+    addToTrial: (item) => ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_TRIAL, toPlain(item)),
     trialSongs: () => ipcRenderer.invoke(IpcChannels.LIBRARY_TRIAL_SONGS),
     sortSongs: (playlistId, field, order) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_SORT_SONGS, playlistId, field, order),
