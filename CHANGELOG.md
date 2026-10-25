@@ -29,6 +29,8 @@
 - 工作区：新增 `.github/workflows/verify.yml`（windows-latest + Node 22），把 `npm run verify` 放进 CI；`npm ci --ignore-scripts` 跳过打包专用的 electron-builder 原生重建。
 - 工作区：`.gitignore` 忽略 `*.tsbuildinfo`——`tsconfig.node.json` 与 `tsconfig.web.json` 都是 `composite: true`，typecheck 会在仓库根留增量编译缓存。
 - 工作区：清零七个 crate 的既有 `cargo clippy --all-targets` 诊断共 87 处——`crates/aurora-audio/src/dsp.rs` 的 `approx_constant` 是 deny 级，此前该 crate 的 clippy 直接以 `error: approximate value of 2f32::sqrt(2)` 结束编译，现改用 `std::f32::consts::SQRT_2`；三处 `too_many_arguments` 保留为 `#[allow]` 并就地写明外部契约理由（渲染层实参表 / N-API 参数表 / Tauri 命令绑定键），不做结构体打包。
+- 工作区：清掉 56 个文本文件在工作树里的 CRLF（`.gitattributes` 只改属性声明、不会重写既有工作树文件；对内容未变的文件 `git checkout -- <file>` 同样不改写）。转换后 `git status` 归零、`git add -A` 无差异，说明索引本来就是 LF，故不产生提交。此项使 `npx eslint .` 的 `prettier/prettier` warning 从 15561 条降到 1553 条（CRLF 类 14095 条归零）。
+
 
 ## 后续
 
