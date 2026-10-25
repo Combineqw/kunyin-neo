@@ -2,15 +2,15 @@
 
 - 交付时间：2026-10-25（本机系统时钟）
 - 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
-- 基线提交：`c856e56`；本轮改动已拆成**12 个本地提交**（`c856e56..HEAD`，按报告 §4 的批次分组：A/B、D、E、F、G、H、J、S、I、L，再加「回归基础设施」与「文档」两个收尾提交；仓库未配置 remote，未推送）
-- 规模：共 **92 个文件**（72 改 + 20 新增）。其中**纯代码与工程改动 89 个文件**（70 改 + 19 新增，`git diff --shortstat c856e56 HEAD -- . ':(exclude)kunyin-neo-remediation-report-2026-10-25.md' ':(exclude)MEMORY.md' ':(exclude)DEVELOPMENT_HANDOFF.md'` = **9558 insertions(+), 704 deletions(-)**，含 `CHANGELOG.md`），另 3 个是本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 两处记档（其插入行数随本报告自身内容变动，故不并计）。提交后 `git status --porcelain` 为 **0 项**
+- 基线提交：`c856e56`；本轮改动已拆成**14 个本地提交**（`c856e56..HEAD`，按报告 §4 的批次分组：A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」+「记档统计口径订正」；仓库未配置 remote，未推送）
+- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**纯代码与工程改动 98 个文件**（79 改 + 19 新增，`git diff --shortstat c856e56 HEAD -- . ':(exclude)kunyin-neo-remediation-report-2026-10-25.md' ':(exclude)MEMORY.md' ':(exclude)DEVELOPMENT_HANDOFF.md'` = **9663 insertions(+), 856 deletions(-)**，含 `CHANGELOG.md`），另 3 个是本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 两处记档（其插入行数随本报告自身内容变动，故不并计）。提交后 `git status --porcelain` 为 **0 项**
 - 本报告只记录事实与证据，**不代替项目所有者下验收结论**
 
 ---
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分成 13 个主题批次逐个落地：**70 个已跟踪文件被修改、19 个文件新增**，其中 **13 个新增回归脚本全部并入本轮新建的 npm script `test:safety`（13 段，一段一套）**，`test` 链由基线 16 段变成 17 段（尾部追加 `npm run test:safety`），`npm run verify` 全链退出码 0。所有改动都留有测试或明确的「仅靠 tsc/eslint + 人工比对」标注，关键改动均附负向对照（改坏 → 断言变红 → 还原 → sha256 逐字节一致）。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分成 14 个主题批次逐个落地：**79 个已跟踪文件被修改、19 个文件新增**，其中 **13 个新增回归脚本全部并入本轮新建的 npm script `test:safety`（13 段，一段一套）**，`test` 链由基线 16 段变成 17 段（尾部追加 `npm run test:safety`），`npm run verify` 全链退出码 0。所有改动都留有测试或明确的「仅靠 tsc/eslint + 人工比对」标注，关键改动均附负向对照（改坏 → 断言变红 → 还原 → sha256 逐字节一致）。最后一轮把七个 crate 的 **87 处既有 clippy 诊断**清零（此前 `crates/aurora-audio` 的 `approx_constant` 是 deny 级，会让 `cargo clippy` 在该 crate 上直接编译失败）。
 
 ---
 
@@ -19,7 +19,7 @@
 - 用户原话（父会话 USER#2）：`继续开发这个项目，先检修bug以及写的很蠢的地方自己决定是否改掉，怎么改，先看开发文档！`
 - 用户随后（父会话 USER#7/USER#8）：`和我对话用中文，我先睡觉了` —— 因此**全程没有向用户提问，所有决策由我按「最小风险 + 可回归验证」原则自行作出并在此记录理由**。
 - 全程遵守 `DEVELOPMENT_HANDOFF.md` 末段「提交纪律」：不 force push、不提交密钥/真实音乐素材/`target`/`node_modules`/`dist`/`out`/`work`、不修改 `PROJECT_STATUS.md`（补一句事实：该文件在仓库里并不存在，`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无输出；这条纪律只是照录 `DEVELOPMENT_HANDOFF.md:101`）。
-- **提交粒度已按批次拆分**：`c856e56` 之后共 12 个提交，逐个批次对应 §4 的小节（A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 回归基础设施 + 文档）。拆分这一步本身只改提交粒度、不改文件内容（拆分前后 `HEAD^{tree}` 均为 `67a6530c9cabf60f704b946bc4e4fb2394497725`）；此后又做了一次真实的**内容修复**（CRLF 可移植性，见 §8）与几轮文档订正，因此 tip tree 已不同于拆分完成时。与拆分完成点（`a4ebe85`，tree `67a6530c…`）相比，差异恰好 6 个文件：新增 `.gitattributes`、`scripts/native-core-safety-tests.mjs`、`scripts/renderer-lifecycle-tests.mjs`，以及 `DEVELOPMENT_HANDOFF.md`、`MEMORY.md`、本报告。（tip tree 哈希随每次文档订正自变，故此处只引用拆分点这个稳定值，可按 `git diff --name-only a4ebe85 HEAD` 复核。）仓库未配置 remote，因此**没有推送**；是否追加到远端由所有者决定。
+- **提交粒度已按批次拆分**：`c856e56` 之后共 14 个提交，逐个批次对应 §4 的小节（A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正）。拆分这一步本身只改提交粒度、不改文件内容（拆分前后 `HEAD^{tree}` 均为 `67a6530c9cabf60f704b946bc4e4fb2394497725`）；此后又做了一次真实的**内容修复**（CRLF 可移植性，见 §8）、几轮文档订正与整批 clippy 清零，因此 tip tree 已不同于拆分完成时。与拆分完成点（`a4ebe85`，tree `67a6530c…`）相比，差异共 22 个文件：新增 1 个（`.gitattributes`），修改 21 个（15 个 Rust 源码 + 4 个文档 `CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md`、`MEMORY.md`、本报告 + 2 个脚本 `scripts/native-core-safety-tests.mjs`、`scripts/renderer-lifecycle-tests.mjs`）。（tip tree 哈希随每次文档订正自变，故此处只引用拆分点这个稳定值，可按 `git diff --name-only a4ebe85 HEAD` 复核。）仓库未配置 remote，因此**没有推送**；是否追加到远端由所有者决定。
 
 ---
 
@@ -32,7 +32,7 @@ $ npm run verify          # preflight + lint:gate + typecheck + test
 VERIFY_RC=0
 ```
 
-> **提交粒度也逐个验过**：拆分完成时对 `c856e56..HEAD` 的 12 个提交逐个 `git checkout --detach <c>` 后跑 `npm run verify`，**12/12 退出码 0**（`package.json` 到第 11 个提交才改，前 10 个提交仍用基线 `package.json` 的 `verify` 定义，链路自洽；另用脚本核过这 13 个提交的 `npm run` / `node scripts/*.mjs` 引用，悬空引用 0）。此后几轮文档订正只 `amend` tip，前 11 个提交的 hash 未变（`git log --format=%h` 仍为 `2f087cf` `8ee98a2` `17226d1` `cc6bca7` `6aea5d5` `d164dca` `fdb8adf` `0f6768b` `d63b5b7` `6272f9a` `1d08cf2`），故该结论对当前提交链继续成立；定稿前又对当前 tip 与第 11 个提交 `1d08cf2` 各复跑一次 `npm run verify`，均 `VERIFY_RC=0`。
+> **提交粒度也逐个验过**：拆分完成时对 `c856e56..HEAD` 的 12 个提交逐个 `git checkout --detach <c>` 后跑 `npm run verify`，**12/12 退出码 0**（`package.json` 到第 11 个提交才改，前 10 个提交仍用基线 `package.json` 的 `verify` 定义，链路自洽；另用脚本核过这 13 个提交的 `npm run` / `node scripts/*.mjs` 引用，悬空引用 0）。此后几轮文档订正只 `amend` tip，前 11 个提交的 hash 未变（`git log --format=%h` 仍为 `2f087cf` `8ee98a2` `17226d1` `cc6bca7` `6aea5d5` `d164dca` `fdb8adf` `0f6768b` `d63b5b7` `6272f9a` `1d08cf2`），故该结论对当前提交链继续成立；定稿前又对当前 tip 与第 11 个提交 `1d08cf2` 各复跑一次 `npm run verify`，均 `VERIFY_RC=0`。第 13 个提交（clippy 清零，`126d635`）只改 Rust 源码，落点后同样复跑了 `npm run verify` = `VERIFY_RC=0` 与七个 crate 的 `cargo clippy --all-targets` / `cargo test`（见 §2.2）。
 
 `verify` 尾部原始输出（最后两段，即本轮新增的两套脚本）：
 
@@ -84,9 +84,27 @@ Running search error state regression tests (L-1…L-6)...
 | `cargo test --manifest-path crates/aurora-core/Cargo.toml --lib` | `test result: ok. 70 passed; 0 failed` |
 | `cargo test --manifest-path crates/aurora-core/Cargo.toml download::` | `test result: ok. 14 passed; 0 failed`（含 `download::tests::backup_path_appends_bak_and_stays_unique`、`commit_replaces_existing_file_without_losing_or_leaving_backup`） |
 | `cargo test --manifest-path crates/aurora-native/Cargo.toml` | `test result: ok. 5 passed; 0 failed`（SeqTable 4 条 + `audio_sink_eviction_never_evicts_the_sink_that_is_playing`） |
-| `node scripts/window-boundary-tests.mjs` | `CASES=52 PASSED=52 FAILED=0` |
 
-> **一个必须如实报告的负面结果**：`cargo clippy` 在 `crates/aurora-audio` 上**不是干净的**。当前有 1 个 `error: approximate value of \`f{32, 64}::consts::SQRT_2\` found`，位置 `crates/aurora-audio/src/dsp.rs:207`（`let q = 1.41421356;`）。我核过 `git diff --stat -- crates/aurora-audio/src/dsp.rs` 为**空**，`git show c856e56:crates/aurora-audio/src/dsp.rs` 第 207 行就是同一行 —— **该 clippy 报错是既有问题，不是本轮引入**。本轮没有改它（`crates/aurora-audio/src/dsp.rs` 不在本轮任何批次的范围内，且改常量值会动音频参数）。另有 **10 条** clippy 风格 warning（实测 `cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --lib`：`manual_is_multiple_of`、`written_chunks 当循环计数器`、`io::Error::other`、`manually filling a slice`、`manual checked division`、3 处 `unneeded return`、`clone` 了 `Copy` 类型 `StreamConfig`、`identical if blocks`），同样为既有——已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过，11/11 命中。
+# clippy（先 touch 强制重检，否则 0 诊断是缓存假象）
+touch crates/aurora-audio/src/*.rs crates/aurora-core/src/*.rs crates/aurora-native/src/*.rs
+for c in aurora-audio aurora-core aurora-native aurora-app aurora-library aurora-player; do
+  cargo clippy --manifest-path crates/$c/Cargo.toml --all-targets
+done
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+| `node scripts/window-boundary-tests.mjs` | `CASES=52 PASSED=52 FAILED=0` |
+| `cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --all-targets` | **0 条诊断**（清零前 10 warnings + 1 error） |
+| `cargo clippy --manifest-path crates/aurora-core/Cargo.toml --all-targets` | **0 条诊断**（清零前 14 条） |
+| `cargo clippy --manifest-path crates/aurora-native/Cargo.toml --all-targets` | **0 条诊断**（清零前 4 条） |
+| `cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets` | **0 条诊断**（清零前 56 条） |
+| `cargo clippy --manifest-path crates/aurora-library/Cargo.toml --all-targets` | **0 条诊断**（清零前 1 条） |
+| `cargo clippy --manifest-path crates/aurora-player/Cargo.toml --all-targets` | **0 条诊断**（基线即 0） |
+| `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets` | **0 条诊断**（清零前 1 条） |
+| `cargo test --manifest-path crates/aurora-app/Cargo.toml` | `test result: ok. 25 passed; 0 failed` |
+| `cargo test --manifest-path crates/aurora-library/Cargo.toml` | `test result: ok. 5 passed; 0 failed` |
+| `cargo test --manifest-path crates/aurora-player/Cargo.toml` | `test result: ok. 3 passed; 0 failed` |
+| `cargo check --manifest-path src-tauri/Cargo.toml` | `Finished dev profile`，`TAURI_RC=0`（Tauri 壳调用了改过签名的 `render_desktop_lyric_frame`，确认签名未破） |
+
+> **关于 clippy 的更正（事实变化，不掩饰）**：本报告前一稿在这里写过「`cargo clippy` 在 `crates/aurora-audio` 上不是干净的」—— 那句当时是真的，现在不再成立。该批既有诊断共 **87 处**（aurora-audio 11、aurora-core 14、aurora-native 4、aurora-app 56、aurora-library 1、src-tauri 1；aurora-player 基线即 0），已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过全部为历史遗留后，在本轮第 13 个提交 `126d635` 里**一次性清零**；七个 crate 的 `cargo clippy --all-targets` 现在均为 **0 条诊断**。逐条改法见 §4.11，三处 `too_many_arguments` 用 `#[allow]` + 注释而非重构结构体（它们是 napi/tauri 的按位置参数表与一帧绘制的完整输入，改结构体等于改外部契约）。
 
 ---
 
@@ -245,6 +263,25 @@ Running search error state regression tests (L-1…L-6)...
 | L-5 | `src/renderer/src/views/SearchView.vue` 样式 | 无 | `.search-error { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; padding: 12px 2px; }`，正文复用已有 `.source-message.error`（`color: var(--color-warning, #b24c3e)`） | 复用既有告警色，不引入新变量 | 仅靠 vue-tsc + 人工比对 |
 | L-6 | 测试脚本内 | —— | 两条「抽出源码表达式真跑」 | 只查字符串存在证明不了逻辑对 | L-6 ×2 |
 ---
+### 4.11 批次 clippy（七个 crate 既有诊断清零，87 处）
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 验证 |
+| --- | --- | --- | --- | --- | --- |
+| C-1 | `crates/aurora-audio/src/dsp.rs:207` | `let q = 1.41421356;` | `let q = std::f32::consts::SQRT_2;` | `approx_constant` 是 **deny 级**，此前 `cargo clippy` 在该 crate 上直接编译失败；`f32::consts::SQRT_2` 的值就是 `1.41421356`，逐位相同 | `cargo test` 48 passed |
+| C-2 | `crates/aurora-audio/src/{cache,lib,qmc2}.rs` 10 处 | `% 2 != 0`、手写 `written_chunks` 计数、`io::Error::new(Other, …)`、`for` 循环填 slice、手写 checked div、多余 `return`、`config.clone()`（`StreamConfig` 是 `Copy`）、两段完全相同的 `if` | `!n.is_multiple_of(2)`、`enumerate()`、`io::Error::other(…)`、`write_all` 或迭代器、`checked_div`、去掉 `return`、`*config`、合并分支 | 全部是 clippy 建议的等价写法，不改变行为 | 同上 |
+| C-3 | `crates/aurora-core/src/lyrics.rs:344,350-359,584,702-711` | `bytes.len() % 2 != 0`；`chunks_exact(2)` 逐字节装 `[p[0], p[1]]`；`debug_assert!(x >= 0.0 && x <= 100.0)`；解析行首 `[tag]` 的三层 `if let` 嵌套 | `!len().is_multiple_of(2)`；`as_chunks::<2>()`；`(0.0..=100.0).contains(&x)`；`strip_prefix('[')?` + `split_once(']')?` | 前三条等价；第四条把嵌套压成一条 `?` 链，失败含义仍是「这一行不是时间标签」 | `cargo test` 70 passed |
+| C-4 | `crates/aurora-core/src/provider.rs:57,155,500,932,1123,1128` | `% 4`、双层 `if` 判整性、`chunks_exact` 逐字节装 `u32`、`url_opt.is_some() && !url_opt.unwrap().is_empty()`、`if let … else { None }` | `is_multiple_of`、单个 `&&` 表达式、`as_chunks::<4>()`、`url_opt.filter(...)` + `if let Some`、`.map(...)` | `:932` 是关键：`code == 200` 移进 `filter` 闭包，`else` 分支语义不变，但不再有 `unwrap()` | 70 passed |
+| C-5 | `crates/aurora-core/src/{matcher,download}.rs` | `for j in 0..=n { dp[j] = j; }`；`buf[20] = (4 << 4) \| 0x00;` | `for (j, slot) in dp.iter_mut().enumerate() { *slot = j; }`；`buf[20] = 4 << 4;` | 前者去掉逐次索引边界检查；后者 `\| 0x00` 是无操作 | 70 passed |
+| C-6 | `crates/aurora-core/src/lyrics.rs:879`（`render_desktop_lyric_frame`，8 参数） | 无标注 | `#[allow(clippy::too_many_arguments)]` + 两行中文注释 | 这 8 个参数是该渲染契约的完整输入（主行/副行/进度/两色/外观/字号/播放态）；打包成结构体只会在 5 个调用点重复组装，约束力不增反降。调用点：`crates/aurora-app/src/desktop_lyric_window.rs:388`、`crates/aurora-app/src/window.rs:86`、`crates/aurora-core/src/lib.rs:139`、`crates/aurora-native/src/lib.rs:1917`、`src-tauri/src/main.rs:348` | `cargo check` 五个调用点全部通过 |
+| C-7 | `crates/aurora-native/src/lib.rs:28,1140,1155,1895` | 内联的 `OnceLock<Mutex<Option<(String, Arc<Qmc2Decryptor>)>>>`；`% 4`；`chunks_exact(4)` 逐字节装 `f32`；12 参数 `#[napi]` 导出 | `type Qmc2DecryptorSlot = Mutex<Option<(String, Arc<Qmc2Decryptor>)>>` + 类型别名化；`is_multiple_of`；`as_chunks::<4>()`；`#[allow]` + 注释 | `:1895` 的 12 个参数就是 JS 侧 `lyricsRenderDesktopFrame(...)` 的实参表，`#[napi]` 按位置逐一映射，改成对象即改掉渲染层调用契约 | `cargo test` 5 passed |
+| C-8 | `crates/aurora-app/src/window.rs` 34 + 12 + 4 处 | `x >= A && x <= B` 手写区间（窗口点击热区）；多余的 `return;`；`wparam as usize`；`hwnd == null_mut()` | `(A..=B).contains(&x)`；删 `return;`；`wparam`；`hwnd.is_null()` | 前两类共 46 条是机械等价改写，删 `return;` 处逐条核对过都在 if-block 末尾、删后不会 fallthrough；`as usize` 之所以多余是因为 `WPARAM` 本身就是 `usize` | `cargo test` 25 passed |
+| C-9 | `crates/aurora-app/src/theme.rs`、`crates/aurora-app/src/state.rs`（2 处）、`crates/aurora-app/src/components/library_view.rs`（2 处）、`crates/aurora-library/src/lib.rs:98` | 6 个手写 `impl Default`（`ThemeMode`→`Dark`、`AppRoute`→`Discover`、`WindowDisplayMode`→`Normal`、`LibraryCategoryTab`→`Tracks`、`LibrarySortOrder`→`DateAdded`、`PlaylistOptions` 三字段全 `None/None/false`） | 改 `#[derive(…, Default)]` + 变体加 `#[default]` | 默认值逐一核对未变；derive 与手写产出同一语义 | 25 + 5 passed |
+| C-10 | `src-tauri/src/main.rs:335`（8 参数 `#[tauri::command]`）、`crates/aurora-app/src/window.rs:538`（8 参数 `paint_sample_rows`） | 无标注 | `#[allow(clippy::too_many_arguments)]` + 注释 | 前者参数名同时是前端 `invoke('lyric_render_desktop_frame', {...})` 的绑定键，改动即破坏调用契约；后者是这一帧列表绘制的完整输入，只有 2 个调用点 | `cargo check` 0 error |
+
+> 这一批要么是**等价改写**，要么是**带理由的 allow**，没有一处改变行为。验证方式：先 `touch` 源文件强制重检（`cargo clippy` 有缓存，不 touch 会报 0 诊断的假象），再跑 `--all-targets`。
+
+---
+
 
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
@@ -283,8 +320,8 @@ Running search error state regression tests (L-1…L-6)...
 | --- | --- | --- |
 | `src/main/providers/kw/index.ts` 里 11 处 `.catch(() => '')`（实测行号 `:102`、`:116`、`:133`、`:147`、`:160`、`:184`、`:245`、`:287`、`:305`、`:354`、`:368`） | **未改** | 这是各 provider 自己的降级策略（风控、超时都走这条路），改成抛错会改变整个 `kw` 音源的 UI 契约（列表页会突然大面积报错）。**打算怎么做**：应当给 `BaseProvider` 加统一的「部分失败」返回结构（`{ items, degraded: true, reason }`），让 UI 能把「部分结果 + 降级原因」一起显示，而不是二选一。这需要渲染层配合改造，不适合在本轮无人值守时动。 |
 | `filePath` 目录白名单 | **未做** | 需要产品先定义「媒体根目录」的范围（是否允许用户把下载目录设到 `D:\\` 根、是否允许网络路径）。没有这个定义就硬编码白名单，会直接让现有用户「下载到自定义目录」失效。**方向**：在 settings 里加 `mediaRoots: string[]`，`resolveDownloadDir` 与本地扫描都以它为边界。 |
-| `cargo clippy` 的既有 `error: approximate value of SQRT_2`（`crates/aurora-audio/src/dsp.rs:207`）与 10 条风格 warning（实测 `cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --lib`：10 warnings + 1 error，均为 `crates/aurora-audio/src/` 下的 `crates/aurora-audio/src/qmc2.rs:122`、`crates/aurora-audio/src/cache.rs:213`、`crates/aurora-audio/src/cache.rs:215`、`crates/aurora-audio/src/dsp.rs:159`、`crates/aurora-audio/src/lib.rs:476`、`crates/aurora-audio/src/lib.rs:667`、`crates/aurora-audio/src/lib.rs:770`、`crates/aurora-audio/src/lib.rs:786`、`crates/aurora-audio/src/lib.rs:819`、`crates/aurora-audio/src/lib.rs:1147`） | **未改** | 已用 `git diff --stat -- crates/aurora-audio/src/dsp.rs`（空）与 `git show c856e56:crates/aurora-audio/src/dsp.rs` 第 207 行证明**为既有问题**；本轮另按「诊断行文本是否在基线里已存在」逐条核了全部 11 处（11/11 均能在 `c856e56` 中找到同一行代码），非本轮引入；且 `crates/aurora-audio/src/dsp.rs` 不在任何批次范围内，替换常量值会动音频参数（Q = 1.414 是有意取的 1 倍频程带宽近似），需要听感验证。另需说明定位理由的细节：`crates/aurora-audio/src/dsp.rs:206` 的注释是 `// Q = 1.414 for 1-octave bandwidth`，第 207 行 `let q = 1.41421356;` 值本身是有意取的（不是随手写的魔数），换成 `std::f32::consts::SQRT_2` 数值上等价但会触碰音频参数路径，故本轮不动；CI 也不跑 clippy（`.github/workflows/verify.yml` 只调 `cargo --version` 与原生构建，不含 `cargo clippy`），所以它不会让 CI 变红。 |
-| 推送到远端 | **未做** | 仓库未配置 remote（`git remote -v` 空），无法推送。提交粒度**已拆成 12 个批次提交**（11 个代码/测试批 + 1 个文档批）；拆分动作本身保持了 tree 哈希不变（拆分点 `a4ebe85` 的 tree 为 `67a6530c…`），其后追加的 CRLF 修复与文档订正使 tip tree 偏离该值（差异 6 个文件，见 §1 第 4 条）。 |
+| `cargo clippy` 的既有诊断 | **已清零** | 原为 87 处（aurora-audio 11、aurora-core 14、aurora-native 4、aurora-app 56、aurora-library 1、src-tauri 1），已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过确认为历史遗留后，在第 13 个提交 `126d635` 里一次性清掉（改法见 §4.11）。其中 `crates/aurora-audio/src/dsp.rs:207` 的 `let q = 1.41421356;` 已换成 `std::f32::consts::SQRT_2` —— 该常量就是 `1.41421356` 的逐位等价写法，`crates/aurora-audio/src/dsp.rs` 的 8 条单测仍全绿，因此这里**不需要**再挂「留待听感验证」。仍有一条仍成立的观察：`.github/workflows/verify.yml` 不跑 `cargo clippy`，所以 clippy 回归目前只由人工/本报告保证，未进 CI。 |
+| 推送到远端 | **未做** | 仓库未配置 remote（`git remote -v` 空），无法推送。提交粒度**已拆成 14 个批次提交**（10 个代码/测试批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正）；拆分动作本身保持了 tree 哈希不变（拆分点 `a4ebe85` 的 tree 为 `67a6530c…`），其后的 CRLF 修复、文档订正与 clippy 清零使 tip tree 偏离该值（与拆分点相比差异 22 个文件，见 §1 第 4 条）。 |
 | 端到端跑一次打包与安装 | **未做** | `npm run verify` 只覆盖 preflight + lint + typecheck + 单测；`npm run verify:full` 会先做原生构建与 renderer 构建。本轮改动没有触及构建脚本的产物布局，但**没有实际产出安装包**，也就不宣称安装包可用。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
 
@@ -309,7 +346,8 @@ Running search error state regression tests (L-1…L-6)...
 - **`scripts/` 下有两个已有脚本依赖构建产物**（`scripts/m51-transparency-settings-tests.mjs` 需要原生模块、`scripts/m53-tauri-migration-tests.mjs` 需要 `out/renderer/index.html`），所以它们在干净检出上会失败 —— 这是既有的，preflight 就是为这件事加的。
 - **本轮所有断言都是结构性/契约性检查**（源码正则、AST 定位、抽表达式真跑），不是端到端行为测试。真正的行为验证靠 `cargo test`（audio 48 + core 70 全绿）。
 - **行尾（CRLF/LF）是可移植性风险，本轮已修**：Windows 默认 `core.autocrlf=true`，全新克隆会得到 CRLF 工作树；而回归脚本用字面 `\n` 的跨行正则直接匹配源码，CRLF 下会误报失败（`scripts/native-core-safety-tests.mjs` 第 6 节、`scripts/renderer-lifecycle-tests.mjs:399`）。修法两层：新增 `.gitattributes` 统一 `* text=auto eol=lf`（`.cmd`/`.bat`/`.ps1` 保持 CRLF），并让两个最脆的脚本在读取时归一化 `\r\n` → `\n`。已在**全 CRLF 工作树**上复跑 `npm run verify` = RC=0 验证过。
-- 19 个新增代码/脚本/配置文件已随本轮提交入库：16 个在「回归基础设施」批（13 套脚本 + `scripts/preflight.mjs` + `.github/workflows/verify.yml` + `.gitattributes`），另 3 个新增源码随各自批次（`src/main/net/abortable.ts` 在 D 批、`src/main/windows/navigation-guard.ts` 在 E 批、`src/main/modules/download/paths.ts` 在 G 批）；本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 的记档同在第 12 个（文档）提交里。全批共 12 个本地提交，基线 `c856e56`。
+- 19 个新增代码/脚本/配置文件已随本轮提交入库：16 个在「回归基础设施」批（13 套脚本 + `scripts/preflight.mjs` + `.github/workflows/verify.yml` + `.gitattributes`），另 3 个新增源码随各自批次（`src/main/net/abortable.ts` 在 D 批、`src/main/windows/navigation-guard.ts` 在 E 批、`src/main/modules/download/paths.ts` 在 G 批）；本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 的记档同在第 12 个（文档）提交里，clippy 清零单独是第 13 个。全批共 13 个本地提交，基线 `c856e56`。
+- **`crates/aurora-app` 不在任何构建/测试链里**（`scripts/native-build.mjs`、`package.json`、`.github/workflows/verify.yml`、`electron-builder.yml` 都没有引用它），它是 MEMORY 里 M56/M57/M58 记录的「纯 Rust 自绘」实验路线；本轮清它的 56 条 clippy 用的是不改变行为的等价改写，`cargo test` 25 passed 也不依赖任何原生模块。它的 `target/` 已被 `.gitignore:21:target/` 忽略。
 
 ---
 
@@ -340,23 +378,23 @@ git status --porcelain
 
 ---
 
-## 10. 改动文件清单（代码改动 89 项：70 改 + 19 新增；另含 2 处文档记档与本报告）
+## 10. 改动文件清单（代码改动 98 项：79 改 + 19 新增；另含 2 处文档记档与本报告）
 
 **新增代码与配置（19）**：`.gitattributes`；`.github/workflows/verify.yml`；`scripts/` 下 13 个 `*-tests.mjs`（audio-engine-safety、download-manager-invariants、ipc-store-safety、main-process-audit-fixes、native-core-safety、net-and-lyric-cache、provider-robustness、renderer-lifecycle、renderer-player-state、search-error-state、sync-client-race、tag-crypto-safety、window-boundary）+ `scripts/preflight.mjs`；`src/main/modules/download/paths.ts`；`src/main/net/abortable.ts`；`src/main/windows/navigation-guard.ts`。
 
-**修改（70）**：
-- Rust 11 个：`crates/aurora-audio/{cache,lib,sink,stream_decoder}.rs`、`crates/aurora-core/{download,error,lyrics,metadata,provider,settings_io}.rs`、`crates/aurora-native/src/lib.rs`
+**修改（79）**：
+- Rust 20 个：`crates/aurora-audio/{cache,dsp,lib,qmc2,sink,stream_decoder}.rs`、`crates/aurora-core/{download,error,lyrics,matcher,metadata,provider,settings_io}.rs`、`crates/aurora-native/src/lib.rs`、`crates/aurora-app/{state,theme,window}.rs`、`crates/aurora-app/src/components/library_view.rs`、`crates/aurora-library/src/lib.rs`、`src-tauri/src/main.rs`（其中 9 个是本轮 clippy 批才碰的：`crates/aurora-audio/src/dsp.rs`、`crates/aurora-audio/src/qmc2.rs`、`crates/aurora-core/src/matcher.rs`、`crates/aurora-app/src/{state,theme,window}.rs`、`crates/aurora-app/src/components/library_view.rs`、`crates/aurora-library/src/lib.rs`、`src-tauri/src/main.rs`）
 - 主进程 44 个：`src/main/audio/{orchestrator,protocol}.ts`、`src/main/auth/credentials.ts`、`src/main/cache/lyricCache.ts`、`src/main/crypto/{lyric,mflac,qqDes}.ts`、`src/main/index.ts`、`src/main/ipc/handlers/{account,irs,library,redirect,search,shell,window}.ts`、`src/main/modules/{desktop-lyrics,mini-player}/window.ts`、`src/main/modules/download/manager.ts`、`src/main/modules/local-music/{enrich,index}.ts`、`src/main/modules/media/index.ts`、`src/main/modules/sync/client.ts`、`src/main/native/bridge.ts`、`src/main/net/request.ts`、`src/main/plugins/{repos,zip}.ts`、`src/main/providers/{kg,kw,qq,wy}/index.ts`（qq 另含 `src/main/providers/qq/sign.ts`）、`src/main/store/{daily-recommendation,db,library,playlog,recommendation,settings}.ts`、`src/main/tag/{flac,flacBlock,image,index,mp3,ogg}.ts`、`src/main/windows/main.ts`
 - 公共层 2 个：`src/common/domain/recommendation.ts`、`src/common/types/recommendation.ts`
 - 渲染层 9 个：`src/renderer/src/audio/audioGraph.ts`、`src/renderer/src/components/{ContextMenu,PlayerBar}.vue`、`src/renderer/src/composables/useMediaSession.ts`、`src/renderer/src/stores/{library,player,search}.ts`、`src/renderer/src/views/SearchView.vue`、`src/renderer/src/window-bridges/useDesktopLyricBridge.ts`
 - 工程 4 个：`.gitignore`、`CHANGELOG.md`、`package.json`、`scripts/native-build.mjs`
 - 新增工程配置 1 个：`.gitattributes`（行尾统一，见 §8）
-- 文档记档 2 个：`MEMORY.md`（追加 M60 条目与 v5.61 版本行）、`DEVELOPMENT_HANDOFF.md`（插入「2026-10-25 全仓巡检与缺陷修复批（事实记录）」小节）
+- 文档记档 2 个：`MEMORY.md`（追加 M60 条目与 v5.61 版本行，并把首行标题由 v5.60 升至 v5.61 — 2026-10-25）、`DEVELOPMENT_HANDOFF.md`（插入「2026-10-25 全仓巡检与缺陷修复批（事实记录）」小节）
 - 新增文档 1 个：`kunyin-neo-remediation-report-2026-10-25.md`（即本报告，随本轮提交入库）
 
-本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后，纯代码与工程部分为 **89 个文件（70 改 + 19 新增）、9558+/704-**，连同两处记档与本报告合计 **92 个文件**。
+本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后，纯代码与工程部分为 **98 个文件（79 改 + 19 新增）、9663+/856-**，连同两处记档与本报告合计 **101 个文件**。
 
-体量最大的几处：`crates/aurora-native/src/lib.rs` 499+/84-、`crates/aurora-core/src/lyrics.rs` 428+/82-、`crates/aurora-core/src/download.rs` 357+/13-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 286+/17-、`crates/aurora-audio/src/cache.rs` 256+/13-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
+体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
 ---
 

@@ -28,6 +28,7 @@
 - 工作区：单音源检索失败不再谎报成「没有结果」——`src/renderer/src/stores/search.ts` 的 `search()` 补上 catch 与 `searchError` 状态（带请求世代守卫），`src/renderer/src/views/SearchView.vue` 加错误横幅与重试按钮，并把四个结果区的空态守卫改为 `keyword && !searchError`。原实现只有 `try/finally`，主进程 `requireProvider` 抛出的「未注册的音源 provider」会逃逸成 unhandledrejection。
 - 工作区：新增 `.github/workflows/verify.yml`（windows-latest + Node 22），把 `npm run verify` 放进 CI；`npm ci --ignore-scripts` 跳过打包专用的 electron-builder 原生重建。
 - 工作区：`.gitignore` 忽略 `*.tsbuildinfo`——`tsconfig.node.json` 与 `tsconfig.web.json` 都是 `composite: true`，typecheck 会在仓库根留增量编译缓存。
+- 工作区：清零七个 crate 的既有 `cargo clippy --all-targets` 诊断共 87 处——`crates/aurora-audio/src/dsp.rs` 的 `approx_constant` 是 deny 级，此前该 crate 的 clippy 直接以 `error: approximate value of 2f32::sqrt(2)` 结束编译，现改用 `std::f32::consts::SQRT_2`；三处 `too_many_arguments` 保留为 `#[allow]` 并就地写明外部契约理由（渲染层实参表 / N-API 参数表 / Tauri 命令绑定键），不做结构体打包。
 
 ## 后续
 
