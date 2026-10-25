@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.64 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.65 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -30,7 +30,37 @@
   v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
   v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25；
-  v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25）
+  v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25）
+
+◆ M64 播放队列落点回传与歌词/设置/音频边界批 (Queue Index Hint & Lyric/Settings/Audio Boundary Repair)（2026-10-25，事实与回执）
+- 起因：接 M63 继续巡检，沿「播放队列 / 歌词缓存 / 同步整表覆盖 / 设置写入 / 下载任务删除 / 音频设备切换」六条链各走一遍读路径，坐实十处缺陷。最严重的一条是播放队列的落点会被丢弃：
+  · ① 队列落点被打回重复项首项：`src/renderer/src/stores/player.ts` 的 `playItem` 原本只用 `list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))` 重定位索引，而 `playNext`（:1012-1032）为保证「这首放完再放一遍」会在当前位保留同一首歌两份（:1026-1030 只在前一份不在当前位时才摘除，随后 `q.splice(index.value + 1, 0, item)`）。于是队列 [A,A,B] 播完第一个 A，`step(1)` 取到第二个 A，playItem 又把它打回 0 —— 同一首无限重播、后面的歌永远播不到，切歌按钮同样原地打转；
+  · ② 扫码弹窗卸载后仍轮询：`src/renderer/src/components/AccountLoginDialog.vue` 的父组件 `src/renderer/src/views/settings/SettingOther.vue:159` 用 `v-if="loginProvider"` 控制它，「点开立刻关」必在二维码流程的 `await` 期间卸载，此时 `wyTimer` 还是 `null`、`clearWy()` 清不到，`await` 恢复后照样建起 2.5s 轮询且无人清理，反复开关会叠加；QQ 分支还会把主进程扫码会话永久挂住；
+  · ③ 曲库广播无合并：`src/main/store/library.ts:44-46` 的 `notifyChange` 逐条同步通知，`src/renderer/src/stores/library.ts` 的 `onChange` 每条都跑 `refresh()`（:47-50 = `loadPlaylists` + `refreshFavorites`）。`src/renderer/src/components/ListAddDialog.vue:34` 与 `src/renderer/src/views/RecommendationsView.vue:63` 都是逐条 `await library.addToPlaylist` 的循环，30 首歌 = 30 次广播 × 2 次全量 IPC；`src/renderer/src/views/PlaylistsView.vue:597-599` 叠加后每项 3 次；
+  · ④ 拖拽落位差一位：`src/renderer/src/views/PlaylistsView.vue` 直接把 `targetIndex` 传给 `library.movePlaylist`，而主进程 `src/main/store/library.ts:187-203` 是「先 `splice(from, 1)` 摘除、再按 targetIndex 插入」。向下拖（A→C，targetIndex=2）摘除后插到 2 得到 [B,C,A,D]，落到 C 之后；反方向 C→A 却正好占位，两个方向语义不一致；
+  · ⑤ 同步整表覆盖误删本地曲目：`src/main/modules/sync/listBridge.ts` 的 `replacePlaylist` 把「本轮远端列表里没出现」一律当「远端已删」逐个 `removeFromPlaylistDirect`，而 `src/main/modules/sync/codec.ts:279-292` 的 `songToJson` 只认 qq/kg/wy/kw、`default: return {}`，local 与 joox（`src/common/types/music.ts:106`/:112/:120）永远进不了远端列表——一次 `overwrite_remote_local` 就把本地歌单清空；
+  · ⑥ 歌词一次断网就永久空：`src/main/ipc/handlers/player.ts` 把 `getLyric` 的失败 `.catch(() => EMPTY_LYRIC)` 吞成空词后无条件 `setCachedLyric`，而 `src/main/cache/lyricCache.ts:38-39` 的 `setCachedLyric` 无条件写 `fallbackVersion: FALLBACK_DONE`（:13 = 2），下次 :170-177「有主歌词 or `fallbackChecked`」直接返回空词，缓存还会落盘、重启不恢复；
+  · ⑦ 恢复设置跳过连带动作：`src/main/modules/backup/index.ts` 直接 `updateSettings(root.settings)`，广播、`appEvent.emit('settings-updated')`、代理重设三件全跳过，于是恢复完桌面歌词（`src/main/modules/desktop-lyrics/window.ts:296`）、迷你播放器（`src/main/modules/mini-player/window.ts:192`）与渲染层拿到的还是旧设置；
+  · ⑧ 设置归一化只覆盖内存写入：`src/main/store/settings.ts` 的 `load()` 有一整套不变量（srs* 0..100、miniPlayerOpacity 10..100、`irsWetPercent` 旧档反推、`irsProfiles` 过滤、`themeFps` 夹到 0..144 等），而 `updateSettings` 只夹 volume/miniPlayerOpacity/windowSize 三项，备份里的越界值原样落盘、等下次启动才被修正；
+  · ⑨ 删任务留 `.tmp`：`src/main/modules/download/manager.ts` 的 `removeTask` 只在任务仍持 `activeController` 才走 abort（会连带删 `.tmp`），而 paused/failed/waiting 的任务靠残留 `.tmp` 续传（:980/:992 明确不清零），任务记录删掉后临时文件永久残留且无法再定位；
+  · ⑩ 切设备丢音量、seek 出不来 Ended、EOF 后拼反向 Range 头：`crates/aurora-audio/src/lib.rs` 的 `switch_device` 只搬 stream 留着旧 queue，而 cpal 回调闭包抓到的是新 controller 的 queue（生产者往无消费者的队列里推：静音、进度冻结、Sink worker 卡在满队列），音量与静音又存在 queue 的原子而非 stream 上；`crates/aurora-audio/src/sink.rs` 的 `Ended` 是单向门、只有 `stop()` 能清除，play 门承诺的「seek 重播」永远走不通；`crates/aurora-core/src/network.rs` 的 `plan_stream_range` 在起点已在或超过文件末尾时把 `end` 钳到 `total - 1`（低于 `start`），拼出 `bytes=1000-999`，服务端回 416。
+- 修复（十处，均按最小改动落地，行为级单测与源码级守卫双补）：
+  · `playItem` 新增 `opts.indexHint`（`src/renderer/src/stores/player.ts:907` 声明、:920-921 优先取用并 `Math.max(0, Math.min(hint, list.length - 1))` 夹取、:922-928 保留 `findIndex` 兜底），`step()` 在 :1162-1165 回传本轮 `i`；`singleLoop` 走 `next()` 的 `seek(0)` 分支（:1185-1191）不受影响，`PlayerView.vue:200` 的调用点不带 hint 行为不变。顺带删除死代码 `removeFromQueue`（原 :1031-1046 函数体 + :1336 导出，改后仅剩 `src/renderer/src/stores/library.ts:97-101` 的三行历史注释在提它）。
+  · `AccountLoginDialog.vue:23-25` 新增 `let disposed = false`，`startWyQR` 在 :47/:54 各设守卫（均在 `setInterval` 之前），`startQqQR` 在 :75 与 :95-101（先 `qqActive = !!info` 再 `await clearQq()`），`onBeforeUnmount`（:145-149）首行置位。
+  · `src/renderer/src/stores/library.ts:113-118` 新增 `refreshTimer` 与 150ms 的 `scheduleRefresh()`，:124 的 `onChange` 改调它，:128-130 退订连带 `clearTimeout`；`refresh()` 语义未动。
+  · `PlaylistsView.vue:581/:587-588` 用 `insertIndex = fromIndex >= 0 && fromIndex < targetIndex ? targetIndex - 1 : targetIndex`，与主进程「先摘再插」对齐。
+  · `listBridge.ts:288-323` 的 `existing` 从 `Map<string, { id; source }>` 改为 `Map<string, MusicItem>`，删除循环先 `songToJson(item)`、只有能同时产出 `id` 与 `source` 的才删——「表达不了 ≠ 远端删了」。
+  · `src/main/ipc/handlers/player.ts:179/:186/:191-195` 新增 `providerFailed`，只有「provider 失败且回退后仍无主歌词」才 `setCachedLyricMiss`（写 `FALLBACK_PENDING`），其余路径维持 `setCachedLyric`；写法对齐 `src/main/modules/local-music/enrich.ts:165-167`。
+  · `src/main/ipc/handlers/settings.ts:23` 抽出 `export function applySettingsChanged(next, patch?)`（广播 → `settings-updated` → 代理按需重设），`commitSettings`（:35）与 `src/main/modules/backup/index.ts:175` 共用它；`src/main/ipc` 下 `grep modules/backup` 零命中，无循环导入。
+  · `src/main/store/settings.ts:93` 抽出 `export function normalizeSettings(settings, rawPlayer?)`，`load()` 传 `parsed.player`（必须是磁盘上的原始对象，否则旧档反推分支永久失效）、`updateSettings`（:265）改走同一函数。
+  · `src/main/modules/download/manager.ts:1000-1021` 的 `removeTask` 去掉 `existsSync` 前置，两个 `try/catch` 分别 best-effort 删 `t.filePath` 与 `t.filePath + '.tmp'`（命名与 :527/:711 一致）。
+  · `crates/aurora-audio/src/lib.rs:403-408` 新增 `SharedPcmQueue::volume_state() -> (f32, bool)`，`switch_device` 改为「读旧 queue 音量（:752）→ 开新设备（:754）→ 写新 queue（:755）→ `*self = new_controller`（:764）整体替换」；`crates/aurora-audio/src/sink.rs:445-453` 在 state 锁内把 `Ended` 复位为 `Paused`（不改 Playing，其他状态不动）；`crates/aurora-core/src/network.rs:162-174` 加 EOF 空区间返回与 `saturating_add/min/max` 链，并追加 `#[cfg(test)] mod tests`（:227-305，5 条）；`src/main/native/bridge.ts:1798/:1809` 同步 TS 镜像。
+- 验证：
+  · `npm run verify`（18 段，含 `test:safety` 的 13 套）、`npm run lint:gate`、`npm run typecheck`、`git diff --check` 均退出码 0；
+  · `cargo test`：`crates/aurora-audio` 48 passed、`crates/aurora-core` 70 → **75 passed**（新增 5 条），均 0 failed；
+  · 五个守卫脚本条目数同步上调：`renderer-player-state` 6 → 7 小节、`renderer-lifecycle` 28 → 31、`net-and-lyric-cache` 32 → 35、`main-process-audit-fixes` 24 → 27、`audio-engine-safety` 26 → 28；既有断言 0 删除、0 削弱；
+  · 负向对照 10 条（NC-39…NC-48）逐条变红并逐字节还原，其中 `NC-N1` **第一次是假绿**：新加的 `indexHint\s*:\s*i` 没有词边界，`index.value` 的首字母就蹭过去了，收紧成 `i\b` 后才变红——已如实记入报告 §5；`NC-N8/NC-N9` 走 Rust 与主进程路径，分别由 `cargo test` 的 5 条新单测与 `main-process-audit-fixes-tests` 的 I-13b 判据变红。
+- 边界：未做干净机器验收、未用耳朵确认出声；本轮不构成所有者验收通过结论。排查后确认**不是**缺陷、本轮未改的三处也记在这里：`setRemoteIdDirect` 只 UPDATE 不调 `notifyChange`（不构成读路径自激）、`codec.ts:312` 的 `lxId` 恒为模板字符串（`typeof lxId === 'string'` 过滤不会让远端删除失效）、`backup/index.ts` 与 `ipc/handlers/settings.ts` 之间无循环导入。`nativeNetworkPlanStreamRange` 全仓零调用点（只有 `src/main/native/bridge.ts:1784` 的定义处），空 `range_header` 无消费方。
 
 ◆ M63 试听列表语义与死代码收敛 (Trial-List Semantics Honesty & Dead Code Convergence)（2026-10-25，事实与回执）
 - 起因：接 M62 继续巡检时，核对「试听列表 / 最近播放」这条链，发现三类问题叠在一起：

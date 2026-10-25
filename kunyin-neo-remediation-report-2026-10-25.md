@@ -3,14 +3,14 @@
 - 交付时间：2026-10-25（本机系统时钟）
 - 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
 - 基线提交：`c856e56`；本轮改动拆成**13 个批次提交 + 其后若干纯文档提交**（`c856e56..HEAD`；13 个批次 = A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」；纯文档部分是记档口径订正、格式化债留档、提交数收敛、端到端打包实测留档、以及订正已被真机实测证伪的表述——因为写文档本身就在增提交，**总数一律以 `git rev-list --count c856e56..HEAD` 现算为准，不在此写死具体数字**；仓库未配置 remote，未推送）
-- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**非 Markdown 的代码与工程改动是 97 个文件（78 改 + 19 新增），`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = 9655 insertions(+), 856 deletions(-)**——这个口径**不含任何文档，写文档不会让它变**，故以此为权威口径。另 4 个 `.md` 是本报告、`MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 与 `CHANGELOG.md`；前三者的插入行数随本报告与记档内容变动、`CHANGELOG.md` 的插入行数也随每条记档的措辞变动（本批 13 行），所以**文档行数一律不并入代码口径，也不在文档里写死**，需要时现算：`git diff --shortstat c856e56 HEAD -- '*.md'`。（§10 用的是另一口径：把 `CHANGELOG.md` 当工程文件一起算，即 98 个文件 = 79 改 + 19 新增、`-- . ':(exclude)<本报告>/MEMORY/HANDOFF'` = 9668 insertions(+)、856 deletions(-)；两者差的就是 `CHANGELOG.md` 这一个文件、13 行。）提交后 `git status --porcelain` 为 **0 项**
+- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**非 Markdown 的代码与工程改动是 97 个文件（78 改 + 19 新增），`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = 9655 insertions(+), 856 deletions(-)**——这个口径**不含任何文档，写文档不会让它变**，故以此为权威口径。另 4 个 `.md` 是本报告、`MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 与 `CHANGELOG.md`；前三者的插入行数随本报告与记档内容变动、`CHANGELOG.md` 的插入行数也随每条记档的措辞变动（本批 13 行），所以**文档行数一律不并入代码口径，也不在文档里写死**，需要时现算：`git diff --shortstat c856e56 HEAD -- '*.md'`。（§10 用的是另一口径：把 `CHANGELOG.md` 当工程文件一起算，即 98 个文件 = 79 改 + 19 新增、`-- . ':(exclude)<本报告>/MEMORY/HANDOFF'` = 9668 insertions(+)、856 deletions(-)；两者差的就是 `CHANGELOG.md` 这一个文件、13 行。）**批次 N 之后的现算口径**（2026-10-25 追加）：`d7102e5..HEAD` 又改了 19 个文件（全部是已跟踪文件，无新增无删除，+532/−150），因此当前 tip 的非 Markdown 口径是 **124 个文件（103 改 + 20 新增 + 1 删除）**、`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = **10764 insertions(+), 1217 deletions(-)**；含文档则是 129 个文件（107 改 + 21 新增 + 1 删除），`git rev-list --count c856e56..HEAD` = **32**。**顺带更正一处**：同一条命令在 `d7102e5`（本批之前）上给的是 **117 个文件（96 改 + 20 新增 + 1 删除）**，与本行上面那句「97 个文件（78 改 + 19 新增）」对不上——那组数字是更早一版稿子留下的，本次一并订正为现算值。提交后 `git status --porcelain` 为 **0 项**
 - 本报告只记录事实与证据，**不代替项目所有者下验收结论**
 
 ---
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分成 14 个主题批次逐个落地：**79 个已跟踪文件被修改、19 个文件新增**，其中 **13 个新增回归脚本全部并入本轮新建的 npm script `test:safety`（13 段，一段一套）**，`test` 链由基线 16 段变成 17 段（尾部追加 `npm run test:safety`），`npm run verify` 全链退出码 0。所有改动都留有测试或明确的「仅靠 tsc/eslint + 人工比对」标注，关键改动均附负向对照（改坏 → 断言变红 → 还原 → sha256 逐字节一致）。最后一轮把七个 crate 的 **87 处既有 clippy 诊断**清零（此前 `crates/aurora-audio` 的 `approx_constant` 是 deny 级，会让 `cargo clippy` 在该 crate 上直接编译失败）。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … N，共 13 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**79 个已跟踪文件被修改、19 个文件新增**（批次 N 之后现算为 **103 改 + 20 新增 + 1 删除**，非 Markdown 口径；见上文规模行的订正），其中 **14 个新增回归脚本**全部进了 `test` 链：13 套并入本轮新建的 npm script `test:safety`（一段一套，链尾是 `search-error-state-tests.mjs`），第 14 套 `window-size-slider-tests.mjs` 挂在同样新建的 `test:window-size`；`test` 链由基线 **16 段变成 18 段**（`git show <rev>:package.json` 现算），`npm run verify` 全链退出码 0。所有改动都留有测试或明确的「仅靠 tsc/eslint + 人工比对」标注，关键改动均附负向对照（改坏 → 断言变红 → 还原 → sha256 逐字节一致）。其后的**批次 N**（M64）又坐实并修掉 10 处行为缺陷（播放队列落点被丢弃、扫码轮询逃逸、曲库广播放大、拖拽落位差一位、同步整表覆盖误删本地曲目、歌词一次断网永久空、设置恢复跳过连带动作、设置归一化只覆盖内存写入、下载临时文件残留、切设备丢音量 + seek 出不来 Ended + EOF 后反向 Range 头），改了 14 个源码文件、5 个守卫脚本，另给 `crates/aurora-core/src/network.rs` 补 5 条区间边界单测（`cargo test` 70 → 75），负向对照 NC-39…NC-48 十条逐条变红。最后一轮把七个 crate 的 **87 处既有 clippy 诊断**清零（此前 `crates/aurora-audio` 的 `approx_constant` 是 deny 级，会让 `cargo clippy` 在该 crate 上直接编译失败）。
 
 ---
 
@@ -71,6 +71,18 @@ Running search error state regression tests (L-1…L-6)...
 `[settings] 配置读取失败，已备份原文件 … 并使用默认设置： SyntaxError: …`
 **是 I-1b / I-1c 用例故意构造的损坏配置日志，不是失败**（脚本退出码 0）。
 
+> 上面这段是批次 M 时点的尾部输出（那时 `main-process-audit-fixes` 是 24 项、`test` 链是 17 段）。**批次 N 之后同一条链的尾部变成 27 项**，多出来的三行原文是：
+>
+> ```
+>   ok  I-13a load 与 updateSettings 共用 normalizeSettings  —  两条写入路径走同一套归一化
+>   ok  I-13b 恢复设置走统一出口 applySettingsChanged  —  恢复后窗口与渲染层同步到新设置
+>   ok  I-13c removeTask 一并清掉 .tmp 残留  —  暂停/失败任务的临时文件不残留
+>
+> 全部通过（27 项）
+> ```
+>
+> 链尾还多了一段 `test:window-size`（`Running Window Size Slider Verification Tests...` / `Window size slider tests passed.`）。完整日志留在 `/tmp/verify-committed.log`（提交后的树上现跑，`VERIFY_EXIT=0`）。
+
 ### 2.2 分项验收
 
 | 命令 | 结果 |
@@ -78,10 +90,10 @@ Running search error state regression tests (L-1…L-6)...
 | `npx tsc -p tsconfig.node.json --noEmit` | 0 行输出，`TSC_RC=0` |
 | `npx vue-tsc -p tsconfig.web.json --noEmit` | 0 行输出，`VTS_RC=0` |
 | `npx eslint --quiet src` | 0 error，`ESL_RC=0` |
-| `npm run test` | `TEST_RC=0`，17 段全绿（其中 `test:safety` 一段内部再串 13 套脚本） |
+| `npm run test` | `TEST_RC=0`，**18 段**全绿（基线 `c856e56` 是 16 段；本轮新增 `test:safety` 与 `test:window-size` 两段，其中 `test:safety` 内部再串 13 套脚本） |
 | `git diff --check` | `CHECK_RC=0`，无空白错误 |
 | `cargo test --manifest-path crates/aurora-audio/Cargo.toml` | `test result: ok. 48 passed; 0 failed` |
-| `cargo test --manifest-path crates/aurora-core/Cargo.toml --lib` | `test result: ok. 70 passed; 0 failed` |
+| `cargo test --manifest-path crates/aurora-core/Cargo.toml --lib` | `test result: ok. **75 passed**; 0 failed`（批次 N 追加了 `crates/aurora-core/src/network.rs` 的 5 条区间边界单测，原为 70） |
 | `cargo test --manifest-path crates/aurora-core/Cargo.toml download::` | `test result: ok. 14 passed; 0 failed`（含 `download::tests::backup_path_appends_bak_and_stays_unique`、`commit_replaces_existing_file_without_losing_or_leaving_backup`） |
 | `cargo test --manifest-path crates/aurora-native/Cargo.toml` | `test result: ok. 5 passed; 0 failed`（SeqTable 4 条 + `audio_sink_eviction_never_evicts_the_sink_that_is_playing`） |
 | `node scripts/window-boundary-tests.mjs` | `CASES=52 PASSED=52 FAILED=0` |
@@ -126,23 +138,24 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **13 段**，链尾是 `node --experimental-strip-types scripts/search-error-state-tests.mjs`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 16 段变成 17 段。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **13 段**，链尾是 `node --experimental-strip-types scripts/search-error-state-tests.mjs`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 13 个脚本；三处数字都是 `git show <rev>:package.json` 现算的）。表里另有第 14 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
 | `scripts/download-manager-invariants-tests.mjs` | 56 条 `assert.*`（35 条顶层） | `src/main/modules/download/paths.ts` 的 `sanitize` / `isInsideRoot` / `resolveDownloadDir` / `reservePath` / `releasePath` / `isPathReserved`；Windows 保留设备名、上跳段、重名序号 |
-| `scripts/net-and-lyric-cache-tests.mjs` | 32 项 | abort 原语 7 条（`createAbortError` / `throwIfAborted` / `onAbortSignal`×2 / `IdleWatcher`×3）、`watchBody`×5、`requestRaw`×5、`requestRawWithHeaders`×5、歌词缓存 6 条、enrich 4 条 |
+| `scripts/net-and-lyric-cache-tests.mjs` | **35 项**（原 32，批次 N +3） | abort 原语 7 条（`createAbortError` / `throwIfAborted` / `onAbortSignal`×2 / `IdleWatcher`×3）、`watchBody`×5、`requestRaw`×5、`requestRawWithHeaders`×5、歌词缓存 6 条、enrich 4 条、`PLAYER_LYRIC` 失败不写「无词」终态 3 条（批次 N） |
 | `scripts/provider-robustness-tests.mjs` | 7 条（D-1…D-5） | zip 炸弹三道防线、插件仓库逐条容错、`asArray`、酷我 `hasNext`、酷狗封面按 hash 回填 |
-| `scripts/renderer-player-state-tests.mjs` | 6 条 | 心跳队列重建 stale 校验、`useMediaSession` 退订 |
+| `scripts/renderer-player-state-tests.mjs` | **7 小节**（原 6，批次 N 新增第 7 节「step() → playItem() 落点回传」） | 心跳队列重建 stale 校验、`useMediaSession` 退订 |
 | `scripts/sync-client-race-tests.mjs` | 11 项 | 世代判定 5 条 + 等待期间 disconnect 安静退出 + 断开后立即重连旧尝试让位 + 建连前比对世代 + 构造后世代已变就地销毁 |
 | `scripts/tag-crypto-safety-tests.mjs` | 20 组断言 | B-1、C-1…C-8、C-11/C-12、C-13、C-14、F-16（奇数 UTF-16、v2.4 synchsafe 帧长、PICTURE 块越界、伪 PNG 尺寸、inflate 上限等） |
 | `scripts/window-boundary-tests.mjs` | 52 例 | D1–D4（`isPathInsideDirectory`）、E1–E8（`ext()` 协议白名单）、N1–N23（`nav()`，24 条含 N17b）、P1–P5、W1–W11（`record()` 源码扫描） |
 | `scripts/native-core-safety-tests.mjs` | 59 项 | A-4/A-5/A-6/K-4：cargo 测试锚点、TTL 饱和乘法、保序去重、SeqTable 与五处 `evict_one` |
-| `scripts/audio-engine-safety-tests.mjs` | 26 项 | H-1…H-7、K-1…K-3：StreamCache 空洞语义、TempFileGuard、ResetRequired 重建上限、sink 错误原因、seek 世代 |
+| `scripts/audio-engine-safety-tests.mjs` | **28 项**（原 26，批次 N +2） | H-1…H-7、K-1…K-3、L-1：StreamCache 空洞语义、TempFileGuard、ResetRequired 重建上限、sink 错误原因、seek 世代、`switch_device` 搬运旧 queue 音量 |
 | `scripts/ipc-store-safety-tests.mjs` | 29 项 | J-1…J-5：genre/BPM 死轴、搜索不再伪装空结果、redirect 不再吞网络失败、`qqStop` 单一出口、Range 后缀偏移、`skipped` 语义 |
-| `scripts/renderer-lifecycle-tests.mjs` | 28 项 | F-1…F-12：声明顺序、随机播放历史、拖拽 seek、EQ 结构不变、窗口 resize 退订、推送节流等 |
-| `scripts/main-process-audit-fixes-tests.mjs` | 24 项 | I-1…I-12（见 §4.9） |
+| `scripts/renderer-lifecycle-tests.mjs` | **31 项**（原 28，批次 N +3） | F-1…F-15：声明顺序、随机播放历史、拖拽 seek、EQ 结构不变、窗口 resize 退订、推送节流，以及 F-13 扫码轮询 `disposed` 守卫、F-14 曲库刷新防抖、F-15 向下拖拽落位减一 |
+| `scripts/main-process-audit-fixes-tests.mjs` | **27 项**（原 24，批次 N +3） | I-1…I-12（见 §4.9）+ I-13a/b/c（设置归一化复用、恢复走统一出口、`removeTask` 清 `.tmp`，见 §4.13） |
 | `scripts/search-error-state-tests.mjs` | 10 项 | L-1…L-6（见 §4.10） |
+| `scripts/window-size-slider-tests.mjs` | 49 条 `assert.*`（7 个小节） | 无级窗口尺寸：`minWindowWidth/Height` 与 `maxWindowWidth/Height` 常量、设置页滑杆上限被工作区收窄与草稿值夹紧、拖动只 `setSize` 松手才落盘、主进程建窗与 IPC 同样夹在区间内、设置存储的旧档位迁移与读取夹紧、以及「本测试已接入 npm test 链」的自检。**原稿 §3 漏了这一行**（脚本在 `test:window-size` 里单独跑，不在 `test:safety` 的 13 段内），现补齐。 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -250,7 +263,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | S-2 | `src/main/auth/credentials.ts:16-18` | 密文与明文同路径同读法 | 载荷加 4 字节魔数 + 1 字节标志位 + 1 字节版本号 | 换机器或系统 keyring 变更后会把明文当密文读（反之亦然），必然误读 | `scripts/tag-crypto-safety-tests.mjs` |
 | S-3 | `src/main/auth/credentials.ts:27-30` | 解不出就当空表继续 | `loadFailed` 为真时禁止任何 `saveCredential` | 此时内存 store 是空的，磁盘上却躺着用户真实凭证：任何一次保存都会把磁盘覆盖成空表，若加密恰好不可用写出去的还是明文 —— 凭证永久丢失 | `scripts/tag-crypto-safety-tests.mjs:287`/`:291`/`:292`「KYCR magic + loadFailed 拒绝覆盖 + 明文 0600 + clear 重置标记」 |
 
-### 4.9 批次 I（主进程审计，脚本 24 项）
+### 4.9 批次 I（主进程审计，脚本 **27 项**——原 24 项，批次 N 追加 I-13a/b/c，见 §4.13）
 
 | 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
 | --- | --- | --- | --- | --- | --- |
@@ -313,6 +326,30 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ---
 
+### 4.13 批次 N（播放队列落点、歌词负缓存、同步覆盖、设置出口、下载临时文件与音频设备边界，14 个源码文件 + 5 个守卫脚本）
+
+> 本批全部是**行为缺陷**，不是等价改写。提交拆成 4 个：`d87aa5a`（渲染层 4 文件）、`9a423fd`（主进程 6 文件）、`7b39011`（Rust 3 文件 + `src/main/native/bridge.ts`）、`25cf924`（5 个守卫脚本）。下表编号 **N-1…N-13** 对应上面四个提交里的十三处改动（其中 N-2 是纯删除、N-6 是语义修正，两处没有脚本级断言，理由见本节末尾说明）；它们坐实并修掉的**行为缺陷是 10 处**。
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| N-1 | `src/renderer/src/stores/player.ts:907`, `:920-921`, `:922-928`, `:1162-1165` | `playItem(item, list, opts?: { trackTrial?: boolean; source?: QueueSource })` 只用 `list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))` 重定位索引；`step()` 调 `playItem(queue.value[i], queue.value, { source, }) ` | `opts` 增加 `indexHint?: number`；`playItem` 在 `findIndex` 之前先 `if (opts?.indexHint != null) { index.value = Math.max(0, Math.min(opts.indexHint, list.length - 1)) }`；`step()` 回传本轮 `i` | `playNext`（`:1012-1032`）为保证「这首放完再放一遍」会在当前位保留同一首歌两份（`:1026-1030` 只在前一份不在当前位时才摘除，然后 `q.splice(index.value + 1, 0, item)`）。队列 `[A,A,B]` 播完第一个 A，`step(1)` 取到第二个 A，按身份 `findIndex` 把它打回 0 —— 同一首无限重播、后面的歌永远播不到，切歌按钮同样原地打转 | `scripts/renderer-player-state-tests.mjs` 第 7 节（4 条断言：类型声明、`step()` 回传、落点必须是本轮 `i\b`、indexHint 分支早于 findIndex）；NC-39 |
+| N-2 | `src/renderer/src/stores/player.ts` 原 `:1031-1046` + `:1336`（删除） | `function removeFromQueue(target: MusicItem)` + 导出 | 整段删除；改后全仓只剩 `src/renderer/src/stores/library.ts:97-101` 三行历史注释在提这个概念 | 全仓零调用点：`src/renderer/src/stores/library.ts` 的 `removeFromPlaylist` 早已与之解耦（上一批 NC-12 断言「delete-from-playlist 必须与播放队列解耦」就是在守这条），留着只会诱导后来者重新接上 | `npm run typecheck`、`npm run lint:gate`（`noUnusedLocals` 与 eslint 均无报错） |
+| N-3 | `src/renderer/src/components/AccountLoginDialog.vue:23-25`, `:47`, `:54`, `:75`, `:95-101`, `:145-149` | `startWyQR` / `startQqQR` 里 `await` 之后无条件 `wyTimer = setInterval(...)`；`onBeforeUnmount` 只 `clearWy()` | 新增 `let disposed = false`，两个流程在每次 `await` 恢复后先判 `disposed`（`:54` / `:95-101`，均在 `setInterval` 之前）再继续；QQ 分支在 `await clearQq()` 之前先把主进程会话号存进局部变量；`onBeforeUnmount` 首行 `disposed = true` | 父组件 `src/renderer/src/views/settings/SettingOther.vue:159` 用 `v-if="loginProvider"` 控制它，「点开立刻关」必在二维码流程的 `await` 期间卸载，此时 `wyTimer` 还是 `null`、`clearWy()` 清不到，`await` 恢复后照样建起 2.5s 轮询且无人清理，反复开关会叠加；QQ 分支还会把主进程扫码会话永久挂住 | `scripts/renderer-lifecycle-tests.mjs` F-13（`disposed` 守卫必须早于 `setInterval`）；NC-40 |
+| N-4 | `src/renderer/src/stores/library.ts:113-118`, `:124`, `:128-130` | `onChange(() => void refresh())`；退订只 `offChange(...)` | 新增 `let refreshTimer` 与 `scheduleRefresh()`（`clearTimeout` → 150ms `setTimeout` → 置 `null`）；`onChange(() => scheduleRefresh())`；退订时连带 `clearTimeout(refreshTimer)` | `src/main/store/library.ts:44-46` 的 `notifyChange` 逐条同步通知，`refresh()`（`:47-50`）= `loadPlaylists` + `refreshFavorites` 两次全量 IPC。`src/renderer/src/components/ListAddDialog.vue:34` 与 `src/renderer/src/views/RecommendationsView.vue:63` 都是逐条 `await library.addToPlaylist` 的循环，30 首歌 = 30 次广播 × 2 次全量拉取；`src/renderer/src/views/PlaylistsView.vue:597-599` 叠加后每项 3 次 | `scripts/renderer-lifecycle-tests.mjs` F-14（`setTimeout`/`clearTimeout` 必须存在，且 `onChange` 里不得直接 `refresh()`）；NC-41 |
+| N-5 | `src/renderer/src/views/PlaylistsView.vue:581`, `:587-588` | `library.movePlaylist(playlistId, targetIndex)` 直接把落点传下去 | `const insertIndex = fromIndex >= 0 && fromIndex < targetIndex ? targetIndex - 1 : targetIndex`，再传 `insertIndex` | 主进程 `src/main/store/library.ts:187-203` 是「先 `splice(from, 1)` 摘除、再按 targetIndex 插入」。向下拖（A→C，`targetIndex=2`）摘除后插到 2 得到 `[B,C,A,D]`，落到 C 之后；反方向 C→A 却正好占位——两个方向语义不一致 | `scripts/renderer-lifecycle-tests.mjs` F-15（必须出现 `targetIndex - 1`）；NC-42 |
+| N-6 | `src/main/modules/sync/listBridge.ts:288-323` | `const existing = new Map<string, { id: number; source: string }>()`；删除循环直接用 `song.id` / `song.source` | `const existing = new Map<string, MusicItem>()`（`:289` 声明、`:293` `existing.set(getMusicItemKey(item), item)`、`:306` `existing.delete(key)`）；`:314-322` 删除循环先 `const song = songToJson(item)`，`if (song.id == null \|\| song.source == null) continue` 才 `removeFromPlaylistDirect(pid, item.id, item.type)` | `replacePlaylist` 把「本轮远端列表里没出现」一律当「远端已删」逐个删，而 `src/main/modules/sync/codec.ts:279-292` 的 `songToJson` 只认 qq/kg/wy/kw、`default: return {}`，local 与 joox（`src/common/types/music.ts:106` / `:112` / `:120`）永远进不了远端列表——一次 `overwrite_remote_local` 就把本地歌单清空。「表达不了 ≠ 远端删了」 | `npm run typecheck`（`MusicItem` 与 `songToJson` 都是既有导入，无新 import）、`npm run verify`；无独立脚本断言（该路径需真实远端列表，见 §6 说明） |
+| N-7 | `src/main/ipc/handlers/player.ts:16`, `:179`, `:186`, `:191-195` | `getLyric(...).catch(() => EMPTY_LYRIC)` 吞掉失败后无条件 `setCachedLyric(target, lyric)` | `:16` 追加导入 `setCachedLyricMiss`；`:179` `let providerFailed = false`；`:186` catch 里置 `true` 并返回 `EMPTY_LYRIC`；`:189` 仍先跑 `loadKgFallback`；`:191-195` `if (providerFailed && !hasMainLyric(lyric)) { setCachedLyricMiss(target); return lyric }`；其余仍 `setCachedLyric` | `src/main/cache/lyricCache.ts:38-39` 的 `setCachedLyric` 无条件写 `fallbackVersion: FALLBACK_DONE`（`:13` = 2），缓存命中分支（`player.ts:170-177`「有主歌词 or `fallbackChecked`」）下次直接返回空词，缓存还会落盘、重启不恢复——**一次断网 = 永久空词**。`setCachedLyricMiss`（`lyricCache.ts:53-57`）写 `FALLBACK_PENDING`（`:12` = 0），下次仍会重试；写法对齐既有正确用例 `src/main/modules/local-music/enrich.ts:165-167` | `scripts/net-and-lyric-cache-tests.mjs` 第 5 节（3 条断言：`setCachedLyricMiss` 存在、catch 置位 `providerFailed`、判据是 `providerFailed && !hasMainLyric(lyric)`）；NC-43 |
+| N-8 | `src/main/ipc/handlers/settings.ts:23`, `:35`；`src/main/modules/backup/index.ts:14`, `:175` | `commitSettings` 里内联三件连带动作（广播 / `appEvent.emit` / 按需 `applyProxy`）；`backup/index.ts` 直接 `updateSettings(root.settings)` | 抽出 `export function applySettingsChanged(next: AppSettings, patch?: DeepPartial<AppSettings>): void`（`:23`），`commitSettings` 收成 `const next = updateSettings(patch); applySettingsChanged(next, patch); return next`；备份恢复改 `const restored = updateSettings(root.settings); applySettingsChanged(restored, root.settings)` | 恢复设置时三件连带动作全跳过，于是恢复完桌面歌词（`src/main/modules/desktop-lyrics/window.ts:296` 监听 `settings-updated`）、迷你播放器（`src/main/modules/mini-player/window.ts:192` 同）与渲染层拿到的还是旧设置，必须重启才生效。循环导入已排查：`src/main/ipc` 下 `grep 'modules/backup'` 零命中 | `scripts/main-process-audit-fixes-tests.mjs` I-13b；NC-48 |
+| N-9 | `src/main/store/settings.ts:93-158`, `:211`, `:265` | `load()` 内联全部不变量（srs* 0..100、`srsLimiter !== false`、`irsEnabled === true`、`miniPlayerOpacity` 10..100、`volume` 0..1、`irsWetPercent` 旧档反推、`replayGain*`、`irsProfiles` 过滤 `'builtin-srs-normal-headphone'`、`irsProfileId` 悬空则清空并关 `irsEnabled`、`themeFps` 夹 0..144）；`updateSettings` 只夹 volume / miniPlayerOpacity / windowSize 三项 | 抽出 `export function normalizeSettings(settings: AppSettings, rawPlayer?: Record<string, unknown>): AppSettings`（`:93`），把上述不变量原样搬入；`load()` 调 `normalizeSettings(merged, (parsed.player ?? {}) as Record<string, unknown>)`（`:211`）；`updateSettings` 改 `cache = normalizeSettings(deepMerge(getSettings(), patch) as AppSettings)`（`:265`） | 两条写入路径的不变量集合不一致：备份里的越界值原样落盘、等下次启动才被 `load()` 修正。`rawPlayer` 必须是**磁盘上的原始对象**而不是 `merged.player`，否则「旧档没有 `irsWetPercent` 时按 `100 - irsDryPercent` 反推」这条分支永久失效 | `scripts/main-process-audit-fixes-tests.mjs` I-13a（`load` 与 `updateSettings` 都必须出现 `normalizeSettings`）；NC-44 |
+| N-10 | `src/main/modules/download/manager.ts:1000-1021` | `if (t && deleteFile && t.filePath && existsSync(t.filePath)) { try { unlinkSync(t.filePath) } catch {} }` | 条件收成 `if (t && deleteFile && t.filePath)`，两个独立 `try/catch` 分别删 `t.filePath` 与 `\`\${t.filePath}.tmp\`` | 只有仍持 `activeController` 的任务才走 abort（abort 会连带删 `.tmp`），而 paused/failed/waiting 的任务**靠残留 `.tmp` 续传**（`:980` / `:992` 明确不清零，`:786` 的注释也写着 abort 才删）。任务记录删掉后临时文件永久残留且再也定位不到；`existsSync` 前置还会让「文件已不在但 `.tmp` 仍在」的路径整个跳过 | `scripts/main-process-audit-fixes-tests.mjs` I-13c（必须出现 `\${t.filePath}.tmp` 的 unlink）；NC-45 |
+| N-11 | `crates/aurora-audio/src/lib.rs:403-408`, `:752`, `:754-755`, `:764` | `switch_device` 只 `*self = new_controller` 整体替换 `AudioController`，音量随旧 `SharedPcmQueue` 一起丢掉 | 新增 `SharedPcmQueue::volume_state() -> (f32, bool)`（`:403-408`，`f32::from_bits(self.gain_bits.load(Relaxed))` + `self.muted.load(Relaxed)`）；`switch_device` 改为 `let was_running = self.running; if was_running { let _ = self.pause(); }` → `let (volume, muted) = self.queue.volume_state();`（`:752`）→ `let capacity = self.queue.capacity_frames();` → `let new_controller = Self::open_device(...)?;`（`:754`）→ `new_controller.queue.set_volume(volume, muted);`（`:755`）→ `*self = new_controller;`（`:764`） | 音量与静音**存在 `queue` 的原子而不是 `stream` 上**，且 cpal 回调闭包抓到的是新 controller 的 queue：原实现把生产者搬到新队列、消费者却指向另一个队列，切设备后静音、进度冻结、Sink worker 卡在满队列。注：`:720` 另有一处 `set_volume` 是建 sink 路径，与本条无关 | `scripts/audio-engine-safety-tests.mjs` L-1 两条（`volume_state` 必须存在；`new_controller.queue.set_volume` 必须在 `*self = new_controller` 之前）；NC-46 |
+| N-12 | `crates/aurora-audio/src/sink.rs:445-453` | seek 只清队列与代数，状态不动；`Ended` 是单向门，只有 `stop()`（`:347` 附近的门）能清除 | 在既有 state 锁块内、`state.last_error = None` 之后、`wake.notify_all()` 之前追加 `if state.status == NativeSinkStatus::Ended { state.status = NativeSinkStatus::Paused; }`（只复位 `Ended`，`Playing` 不动） | 播到结尾（`:700` 写 `Ended`）后按 play 门承诺的「seek 重播」永远走不通：`play()` 看到 `Ended` 直接返回，用户把进度条拖回去也没有任何反应 | `scripts/audio-engine-safety-tests.mjs` 既有 seek 断言组 + `cargo test`（`sink.rs:799` / `:801` 的测试断言） |
+| N-13 | `crates/aurora-core/src/network.rs:154-194`, `:227-305`；`src/main/native/bridge.ts:1798`, `:1809` | `end` 直接钳到 `total - 1`：起点已在或超过文件末尾时 `end < start`，拼出 `bytes=1000-999` | Rust 侧新增 `:162-170` `if start_byte >= total { return NetworkStreamRange { start: start_byte, end: start_byte, length: 0, range_header: String::new(), is_final: true } }`；`:171-174` 改成 `start_byte.saturating_add(step - 1).min(total.saturating_sub(1)).max(start_byte)`。TS 镜像 `bridge.ts:1798` 同构返回空区间、`:1809` `Math.max(startByte, Math.min(startByte + step - 1, totalBytes - 1))` | 服务端对 `bytes=1000-999` 回 416，一次拖到末尾的 seek 直接变成播放失败。追加 `#[cfg(test)] mod tests`（`:227-305`，5 条）钉住四类边界：EOF 等号、越界、常规首片（`bytes=0-262143`）、末片（`end == total - 1`）、未知总长（`length == step` 且 `is_final == false`，含 64 KiB 下限） | `cargo test`（`crates/aurora-core` 70 → **75 passed**）；NC-47（把 `:162` 改成 `if false {` → `FAILED. 73 passed; 2 failed`） |
+
+> **本批两处「改了但没写脚本断言」的说明**（不掩饰）：N-2 是纯删除（零调用点的死代码，靠 `tsc` 的 `noUnusedLocals` 与 eslint 兜住）；N-6 走真实远端列表语义（需要 mock 一整套 `sync/listBridge` 的远端拉取与会话），本轮只用 `npm run verify` 与类型检查兜住，**没有**源码级断言。这一点在两个批次里的取舍同 §6 的口径：宁可写明没覆盖，也不写一条「只要出现某个词就通过」的假断言。
+
+---
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -338,12 +375,24 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 | NC-37 | M | `src/renderer/src/stores/player.ts:927`/`:951` 把 `addToTrial(plain)` 改回 `addToTrial(plain, false)` | `src/renderer/src/stores/player.ts(927,49): error TS2554: Expected 1 arguments, but got 2.` + `(951,48)` 同款，`RC=2` | sha256 `0eecee8b2e456154d41c19f0724b5cc14c722d7b636979bcb156413958d3d69a` 完全一致 |
 | NC-38 | M | `src/common/types/ipc.ts` 尾部追加 `import { LIST_IDS } from '@common'` 与 `export const __probeDeadExport = LIST_IDS.RECENT` | `src/common/types/ipc.ts(944,10): error TS2305: Module '"@common"' has no exported member 'LIST_IDS'.` | sha256 `50a0deac8816692a11bea599a74fbff894fdd673361aeb0ddcd59662c1302eda` 完全一致；`__probeDeadExport|LIST_IDS` 零残留 |
+| NC-39 | N | `src/renderer/src/stores/player.ts:1164` 把 `indexHint: i` 改成 `indexHint: index.value` | `AssertionError [ERR_ASSERTION]: 落点必须是本轮的 i：换成别的值等于没传`（`scripts/renderer-player-state-tests.mjs:200`） | sha256 `444e83f8d4e140f1…` 一致 |
+| NC-40 | N | `src/renderer/src/components/AccountLoginDialog.vue:23` 把 `let disposed = false` 改成 `let disposedFlag = false` | `AssertionError [ERR_ASSERTION]: 必须声明卸载标记` | sha256 `f5fab12fb719f8f8…` 一致 |
+| NC-41 | N | `src/renderer/src/stores/library.ts:124` 把 `onChange(() => scheduleRefresh())` 改回 `onChange(() => void refresh())` | `AssertionError [ERR_ASSERTION]: 每个变更事件都直接 refresh 会把扫描期间的事件放大成 N 次全量拉取` | sha256 `d10cbdda8c9de6ed…` 一致 |
+| NC-42 | N | `src/renderer/src/views/PlaylistsView.vue:587` 把 `? targetIndex - 1 : targetIndex` 改成 `? targetIndex : targetIndex` | `AssertionError [ERR_ASSERTION]: 向下拖拽必须把目标下标减一，否则落位晚一位` | sha256 `10cb5b87de0565e2…` 一致 |
+| NC-43 | N | `src/main/ipc/handlers/player.ts:193` 把 `setCachedLyricMiss(target)` 改回 `setCachedLyric(target, lyric)` | `AssertionError [ERR_ASSERTION]: 请求失败且没有主歌词时必须写「待重试」，不能把空词当成终态落盘` | sha256 `36b8d398f114b4f9…` 一致 |
+| NC-44 | N | `src/main/store/settings.ts:265` 去掉 `normalizeSettings(...)` 直接 `deepMerge(...) as AppSettings` | `FAIL I-13a load 与 updateSettings 共用 normalizeSettings — updateSettings 必须走同一套归一化，否则备份恢复来的越界值会原样落盘` | sha256 `e793f1449024d67c…` 一致 |
+| NC-45 | N | `src/main/modules/download/manager.ts:1012` 把 `unlinkSync(\`\${t.filePath}.tmp\`)` 换成 `void 0` | `FAIL I-13c removeTask 一并清掉 .tmp 残留 — 删除任务时必须 best-effort 清掉临时文件` | sha256 `28d252ab7d83a6d2…` 一致 |
+| NC-46 | N | `crates/aurora-audio/src/lib.rs:755` 把 `new_controller.queue.set_volume(volume, muted);` 注释掉 | `FAIL L-1 switch_device 在整体替换之前把旧 queue 的音量搬给新 queue` | sha256 `6166166194ad66e9…` 一致 |
+| NC-47 | N | `crates/aurora-core/src/network.rs:162` 把 `if start_byte >= total {` 改成 `if false {` | `cargo test` **exit 101，`FAILED. 73 passed; 2 failed`**，panic 原文 `left: NetworkStreamRange { start: 1000, end: 1000, length: 1, range_header: "bytes=1000-1000", is_final: true }` / `right: … length: 0, range_header: ""` | sha256 `8cdda4095e79db76…` 一致；重跑 75 passed |
+| NC-48 | N | `src/main/modules/backup/index.ts:175` 把 `applySettingsChanged(restored, root.settings)` 换成 `void restored` | `FAIL I-13b 恢复设置走统一出口 applySettingsChanged — 恢复路径必须调用统一出口，否则恢复完窗口和渲染层拿到的还是旧设置` | sha256 `3ae9f4a7759c1925…` 一致 |
 
-**必须如实记录的三条「第一次没红」**（没有掩盖）：
+
+**必须如实记录的三条「第一次没红」**（没有掩盖）：（前三条；第四条来自批次 N）
 
 1. 窗口边界 **NC3** 第一次变异被同函数里的 `hostname` 检查意外挡住（未变红），已重做为整段删除后才红。
 2. 网络批 **D-4** 第一次负向对照是**假绿**：`String.replace` 命中了 `src/main/providers/wy/index.ts:219` 另一处 `hasNext: false`，收窄到 `:265` 后才变红。
 3. 音频批 **K-4** 做负向对照时，Node 契约脚本仍 59 项全绿 —— 因为契约层查结构、`cargo test` 查行为，是**两层防线的分工，不是漏检**；行为层由 `cargo test` 变红证明。
+4. 批次 N 的 **NC-39** 第一次也是**假绿**：新加的断言写的是 `.slice(0,400) + /indexHint:\s*i/`，而 `\s*i` 只要求「冒号后首个字符是 i」，`index.value` 的首字母正好蹭过去，注入退化后脚本仍 exit 0。收紧成 `indexHint\s*:\s*i\b` 并改用「从函数声明切到下一个声明」的 `declBlock` 定界之后才变红（脚本行号 `scripts/renderer-player-state-tests.mjs:198`/`:200-204`）。
 
 ---
 
@@ -358,6 +407,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | 端到端跑一次打包与安装 | **完成（本机实测）** | 本轮已把打包链路真跑通（不再是「没做过」）：`npm run build`（electron-vite）→ **RC=0**，`✓ built in 4.44s`，产物落 `out/main/index.js`、`out/preload/index.js`、`out/renderer/{index.html, desktop-lyrics.html, mini-player.html}` 与 assets（最大 chunk `out/renderer/assets/useLyricPlayer-*.js` 514.40 kB）；`npx electron-builder --dir` → **RC=0**，`dist/win-unpacked` 内 `kunyin-desktop.exe` 211232768 B、`resources/app.asar` 23621689 B、`resources/aurora-native.win32-x64-msvc.node`（afterPack 复制）、`resources/assets/{icons,autoeq}`、`app.asar.unpacked/node_modules/better-sqlite3/prebuilds/{win32-x64,win32-arm64}.node` 齐全；`npx electron-builder --win nsis` → **RC=0**，产出 `dist/kunyin-desktop-1.1.0-setup.exe` 98706655 B 与 `.blockmap` 104252 B，sha256 `3fa3829fe69ca57ef6b8aac1a382ab199aae722fcb42bcb6d7456d7e3fd03db6`（package.json version 1.1.0，electron 实际 39.8.10，全程离线，依赖 `%LOCALAPPDATA%\electron\Cache` 与 `electron-builder\Cache` 里既有的 electron zip、7zip@1.0.0、nsis-3.0.4.1、nsis-resources-3.4.1）。**启动验收（本轮补做）**：`dist/win-unpacked/kunyin-desktop.exe` 已实际启动，`EnumWindows` 实测到可见窗口 `坤音neo` 1020×660 与 `桌面歌词` 544×248，当日 `window-diagnostics.log` 的 6 行只有 `load-file`/`dom-ready`/`did-finish-load` 且 `renderer-console` 为 0 条——即「能打包」之外补上了「打得开的包」。**装-启-卸-重装也已实测（见 §2.2）**：`dist/kunyin-desktop-1.1.0-setup.exe` 静默装到临时目录 `INSTALLER_EXIT=0`、85 个文件、其中 83 个与 `dist/win-unpacked` 同名文件 sha256 全同；从安装目录启动起得来（两个可见窗口）；`Uninstall kunyin-desktop.exe /S /currentuser` 退出码 0、目录 + 两个注册表键 + 两个快捷方式全清、`%APPDATA%\kunyin-desktop` 888 文件按 `deleteAppDataOnUninstall:false` 保留；卸载后可重装（85 文件）。**仍未做**：未在干净机器（无既有 `%APPDATA%`、无既有注册表键）上验收，故只宣称「在这台机上装-启-卸-重装全通」，不宣称「任意机器可用」。另：`dist/`、`out/` 均在 `.gitignore` 内，打包后 `git status --porcelain` 仍为 0 项。补一项**不安装也能做的核对**：用 `7za l` 列载荷 + `7za x` 解到临时目录与 `dist/win-unpacked` 全量比对（见 §2.2），83 个文件一一对应、**83 个 sha256 全部逐字节相同**、解压总量 317894257 B，`resources\app.asar` 内 `package.json` 声明 `name: kunyin-desktop` / `version: 1.1.0` —— 即「安装器里装的就是这次构建产物」是逐字节证据；而「安装器能否在这台机上装成功」也已实测（`INSTALLER_EXIT=0`、85 文件，见上句）。另查明一件事：本机那份 2026-10-10 的旧安装 `%LOCALAPPDATA%\Programs\kunyin-desktop`（其 `resources\app.asar` 62,659,722 B、sha256 `6d0060c1…cf36`，与本次 23,621,689 B 的 `app.asar` 不同）**在本轮首次安装时被 NSIS 的 `uninstallOldVersion` 宏静默删除**（`installUtil.nsh:142` 读旧键 `UninstallString` → `:224` `ExecWait` 旧卸载器 → 旧键指向的 `Uninstall.exe` 不存在 → `:227` TryInPlace → `:241` DoesNotExist，目录被删、键未清）。所以 `HKCU\Software\Microsoft\Windows\CurrentVersion\Uninstall\KunyinNeo` 这条历史键现在指向一个已不存在的目录，属于比安装前更坏的残留；本轮**未修也未删**它（未擅自改动与本次构建无关的系统状态），已导出备份到 `installer-verify\uninstall-key.reg`。 |
 | 代码格式化存量债（`cargo fmt --check` / `prettier`） | **未改** | 两项实测：① `cargo fmt --check` 在 `HEAD` 上共 **234 处**需重排（aurora-audio 26、aurora-core 61、aurora-native 12、aurora-app 135、src-tauri 4，aurora-library 与 aurora-player 均为 0），在基线 `c856e56` 上同口径是 **214 处**——说明本项目从未跑过 rustfmt，其中 **20 处是本文这批新引入的**，分布在 10 个文件（`crates/aurora-core/src/download.rs` 8vs2、`crates/aurora-audio/src/stream_decoder.rs` 3vs0、`crates/aurora-audio/src/sink.rs` 12vs10、`crates/aurora-core/src/settings_io.rs` 2vs0、`crates/aurora-core/src/lyrics.rs` 3vs1、`crates/aurora-app/src/window.rs` 92vs91、`crates/aurora-audio/src/cache.rs` 1vs0、`crates/aurora-audio/src/lib.rs` 2vs1、`crates/aurora-core/src/provider.rs` 28vs27、`crates/aurora-native/src/lib.rs` 12vs11）；② `npx eslint .` 有 **1553 条 warning**，全部是 `prettier/prettier`，分布在 45 个文件，其中 `src/common/domain/autoeq.ts` 一个文件占 **1298 条**（它是按 JSON 形态书写的 AutoEq 耳机补偿曲线数据表，双引号 + 4 空格缩进，仓库内没有生成脚本，`src/common/index.ts` 与 `src/renderer/src/views/settings/SettingPlay.vue` 引用它）。**为什么不改**：两者都不改语义、也不改质量，但全量格式化会往这批审计提交里掺 20 个 Rust 文件 + 45 个前端文件的纯空白 diff，使「哪些是修 bug、哪些是排版」失去可辨认性；而且「本项目不跑 rustfmt」是既有约定，属于项目所有者的政策决定，不该由本轮代改。**反向条件**：若要把 `cargo fmt --check` 或 `prettier --check` 加进 `.github/workflows/verify.yml` 做门禁，必须先把这两笔债一次清完（否则 CI 一上线就是满屏红），那时这是两个独立提交。另需知道：`npm run lint:gate` 用的是 `eslint --cache --quiet .`，`--quiet` 只报 error 不报 warning，所以这 1553 条 warning **永远不会**让 `npm run verify` 变红——这是既有设计，不是缺陷。 |
 | 「最近播放」视图本身 | **未做（只把文案对齐到既有实现）** | 数据层已就绪：`src/main/store/playlog.ts:30` 的 `recordPlayEvent` 对每次播放都写，`src/main/store/recommendation.ts:45-72` 已 `LEFT JOIN play_events` 聚合出 `play_count / completion_rate / last_played_at` 并按 `COALESCE(stats.last_played_at, 0) DESC` 排序。缺的只是一个按时间倒序展示的视图——这是**新功能**，不是缺陷修复，是否要做属于产品决策，巡检不替所有者拍板。本轮做的是把 `README.md:32` 等四处的「最近播放」字样改成「试听列表」，让对外宣称与既有实现一致（见 §4.12 M-5）。**方向**：若要做，直接复用 `play_events` 按 `played_at DESC` 去重取最近 N 首，无需新表。 |
+| 干净机器验收 / 用耳朵确认出声 | **未做** | 本机装-启-卸-重装全通（§2.2），但 `%APPDATA%\kunyin-desktop` 与注册表键都是这台机上既有的；换成一台从没装过的机器，首启路径、`data/kunyin_music.db` 建库、`settings.json` 兜底都会走一遍没走过的分支，本轮没条件验。声音只证到「解码器在输出非静音样本」（CDP `captureStream()` + `AnalyserNode` 采到 RMS 0.0998…0.5477 非全零非常数），**不证扬声器里确有声音**——本会话无法监听系统输出。 |
+| 批次 N 的 `sync/listBridge.ts` 整表覆盖语义（N-6） | **改了但无脚本级断言** | 这条需要 mock 一整套远端拉取与会话（`replacePlaylist` 的输入来自 `sync/client.ts` 的真实远端列表），且 `songToJson` 对 local/joox 恒返回 `{}` 这个前提是契约而非可注入参数。本轮只用 `npm run typecheck` + `npm run verify` 兜住，**没有**写「只要源码里出现 songToJson 就通过」那种假断言——宁可写明没覆盖。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
 
 ---
@@ -371,6 +422,9 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 5. **`src/main/crypto/qqDes.ts` 的 S-box 与标准 DES 不同，但改回标准值会让歌词解密失败** —— 差异只有 2 项（`S2[23]=15`、`S4[53]=10`），改成标准值后 `des-ede3` 的结果与上游不一致。这里保留现状并在注释里写明「审计已核对」。
 6. **`daily-recommendation` 关闭开关时不能「写空缓存」** —— 直觉上关掉就该清空，但 `isFresh` 会命中这份空快照，重开开关后 24 小时内永远拿不到真推荐。正确做法是**只在内存返回临时空结果**（`src/main/store/daily-recommendation.ts:48-52`）。
 7. **`applyAutoLaunch()` 在设置项落地前不应写系统登录项** —— 没有 UI 开关的 `setLoginItemSettings({ openAtLogin: false })` 等于单方面抹掉用户自己配的开机自启。已改为空实现 + 注释。
+8. **批次 N 的子代理报告说「去掉 `if start_byte >= total` 后 `end < start`」，这句是错的** —— `:171-174` 的链尾已有 `.max(start_byte)` 第二道防线，退化形态不是 `end < start`，而是 `length: 1` + 假 Range 头 `bytes=1000-1000`（服务端对该头不回 416，但会回 1 字节，上层当成长度 1 的终片）。因此新增的 5 条单测判据用的是 `length` / `range_header` / `is_final`，不是 `end >= start`。**教训**：负向对照必须看退化后的真实读数，不能照抄「预期会怎样」。
+9. **`nativeNetworkPlanStreamRange` 全仓零调用点** —— 只有定义处 `src/main/native/bridge.ts:1784`，`grep -rn nativeNetworkPlanStreamRange src/ scripts/` 无第二处；下载器自己的 Range 头在 `src/main/modules/download/manager.ts:845`（`...(offset > 0 ? { headers: { Range: `bytes=${offset}-` } } : {})`）另写一份。所以 EOF 分支返回的空 `range_header` 目前**没有消费方**，N-13 在 TS 侧是「与 Rust 保持同构」而非「修了一处线上故障」——如实记录，不夸大。
+10. **主进程子代理另提「`src/main/modules/mini-player/window.ts` 有绕过 `commitSettings` 的自更新路径」** —— 该文件 :174 是 `emit`、:192 是 `on('settings-updated')` 的接收端，本轮复核后判定它**不构成写路径**（写设置只经 `updateSettings`）。这条没有纳入批次 N，因为定位不到确切的写入点；若后续发现真实绕过，应回到本报告追加。
 
 ---
 
@@ -379,12 +433,13 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 - **`npm run verify` 绿色 ≠ 应用可安装可用**：`verify` 链自己不产出安装包（只跑 preflight + lint + typecheck + 单测）。本轮**另行**手跑了 `npm run build` → `npx electron-builder --dir` → `npx electron-builder --win nsis`，三步 `RC=0`，产物与哈希见 §2.2 与 §6。**打包产物已实际启动并显示界面**（unpacked 形态：spawn `dist/win-unpacked/kunyin-desktop.exe`，Win32 `EnumWindows` 枚举到两个可见窗口 `坤音neo` 1020×660 与 `桌面歌词` 544×248，当日诊断日志只有 load-file / dom-ready / did-finish-load、`renderer-console` 计数为 0）。**装-启-卸-重装本轮已实测**（见 §2.2 与 §6）：静默装到临时目录 `INSTALLER_EXIT=0` / 14.5 s / 85 个文件（83 个与 `dist/win-unpacked` 同名文件 sha256 全同，另 2 个是卸载器与图标）、从**安装目录**启动可见 `坤音neo` 1020×660 与 `桌面歌词` 544×248、`Uninstall kunyin-desktop.exe /S /currentuser` 退出码 0 清干净目录/两键/两快捷方式并保留 `%APPDATA%\kunyin-desktop` 888 文件、卸载后可重装（85 文件）。**播放也实测了**：点「播放全部」后 `kunyin://stream/<hash>` 回 `206 audio/mpeg`、`HTMLAudioElement`（`src/renderer/src/stores/player.ts:95` 的 `new Audio()`，从不入 DOM，故 `querySelectorAll('audio')` 恒为 0——早先的「没播放」是探针假阴性）`currentTime` 从 4 s 走到 8 s；再用 CDP `Runtime.queryObjects(HTMLAudioElement.prototype)` 取到实例并 `captureStream()` 喂 `AudioContext` + `AnalyserNode`，8 次 `getFloatTimeDomainData` 采样的 RMS 为 `0.0998…0.5477`、峰值 `0.2571…1.011`（非全零、非恒定），本机音频端点 `扬声器 (Realtek High Definition Audio)` 状态 OK——即**解码器确实在输出非静音样本**。**仍未验证的只有两件**：干净机器（无既有 `%APPDATA%`、无既有注册表键）上的安装验收，以及用耳朵确认扬声器真的响（本会话无法监听系统输出，只能证到「有幅度、在推进」）。所以「能打包、能起界面、能装上、能卸干净、解码器在出声」都是实测事实；「在干净机器上也能装上」「扬声器里确实有声音」仍不是。另用 `7za l` / `7za x` 做过的独立核对也仍然成立：83 个文件一一对应、**83 个 sha256 全部相同**、解压总量 317894257 B，`app.asar` 内 `package.json` 为 `kunyin-desktop@1.1.0`、`main: ./out/main/index.js`。—— 即安装器里装的就是这次构建出来的包（不是别的构建），这一条是逐字节证据，与「安装是否成功」无关。另：本机那份 2026-10-10 旧安装的 `HKCU\...\Uninstall\KunyinNeo` 键在首次安装时被 NSIS 的 `uninstallOldVersion` 宏连带删除目录而键未清（旧键 `UninstallString` 指向不存在的 `Uninstall.exe`），现在指向一个已不存在的目录；本轮未修也未删，键已导出到 `installer-verify\uninstall-key.reg`，旧开始菜单 `昆音\`、`鏄嗛煶\` 下 4 个死链同样保留未动。
 - **`scripts/preflight.mjs` 是刻意不自动构建的**：它检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失就明确报错并提示用 `npm run verify:full`，而不是让后续脚本报一堆看不懂的错。
 - **`scripts/` 下有两个已有脚本依赖构建产物**（`scripts/m51-transparency-settings-tests.mjs` 需要原生模块、`scripts/m53-tauri-migration-tests.mjs` 需要 `out/renderer/index.html`），所以它们在干净检出上会失败 —— 这是既有的，preflight 就是为这件事加的。
-- **本轮所有断言都是结构性/契约性检查**（源码正则、AST 定位、抽表达式真跑），不是端到端行为测试。真正的行为验证靠 `cargo test`（audio 48 + core 70 全绿）。
+- **本轮所有断言都是结构性/契约性检查**（源码正则、AST 定位、抽表达式真跑），不是端到端行为测试。真正的行为验证靠 `cargo test`（批次 N 之后是 audio 48 + core **75** 全绿；core 新增的 5 条正是 `crates/aurora-core/src/network.rs` 的区间边界单测）。
 - **行尾（CRLF/LF）是可移植性风险，本轮已修**：Windows 默认 `core.autocrlf=true`，全新克隆会得到 CRLF 工作树；而回归脚本用字面 `\n` 的跨行正则直接匹配源码，CRLF 下会误报失败（`scripts/native-core-safety-tests.mjs` 第 6 节、`scripts/renderer-lifecycle-tests.mjs:399`）。修法两层：新增 `.gitattributes` 统一 `* text=auto eol=lf`（`.cmd`/`.bat`/`.ps1` 保持 CRLF），并让两个最脆的脚本在读取时归一化 `\r\n` → `\n`。已在**全 CRLF 工作树**上复跑 `npm run verify` = RC=0 验证过。
-- 19 个新增代码/脚本/配置文件已随本轮提交入库：16 个在「回归基础设施」批（13 套脚本 + `scripts/preflight.mjs` + `.github/workflows/verify.yml` + `.gitattributes`），另 3 个新增源码随各自批次（`src/main/net/abortable.ts` 在 D 批、`src/main/windows/navigation-guard.ts` 在 E 批、`src/main/modules/download/paths.ts` 在 G 批）；本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 的记档同在第 12 个（文档）提交里，clippy 清零单独是第 13 个；其后再追加若干纯文档提交（统计口径订正、格式化债留档、端到端打包与启动实测留档、证伪表述订正）。全批提交数一律以 `git rev-list --count c856e56..HEAD` 现算为准（不写死具体数字），基线 `c856e56`。
+- **20 个**新增代码/脚本/文件已随本轮提交入库（`git diff --name-status c856e56 HEAD -- . ':(exclude)*.md' | grep '^A'` 现算，原稿写 19，漏了 `scripts/window-size-slider-tests.mjs`）：17 个在「回归基础设施」批（**14 套**脚本——13 套进 `test:safety`、`window-size-slider-tests.mjs` 单独挂 `test:window-size`——+ `scripts/preflight.mjs` + `.github/workflows/verify.yml` + `.gitattributes`），另 3 个新增源码随各自批次（`src/main/net/abortable.ts` 在 D 批、`src/main/windows/navigation-guard.ts` 在 E 批、`src/main/modules/download/paths.ts` 在 G 批）；本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 的记档同在第 12 个（文档）提交里，clippy 清零单独是第 13 个；其后再追加若干纯文档提交（统计口径订正、格式化债留档、端到端打包与启动实测留档、证伪表述订正）。全批提交数一律以 `git rev-list --count c856e56..HEAD` 现算为准（不写死具体数字），基线 `c856e56`。
 - **`crates/aurora-app` 不在任何构建/测试链里**（`scripts/native-build.mjs`、`package.json`、`.github/workflows/verify.yml`、`electron-builder.yml` 都没有引用它），它是 MEMORY 里 M56/M57/M58 记录的「纯 Rust 自绘」实验路线；本轮清它的 56 条 clippy 用的是不改变行为的等价改写，`cargo test` 25 passed 也不依赖任何原生模块。它的 `target/` 已被 `.gitignore:21:target/` 忽略。
 - **`MEMORY.md` / `CHANGELOG.md` 里的历史提交哈希在本仓库不可解析**（根提交就是本轮基线 `c856e56`；`git rev-list --count --all` 随本轮记档增长，故不写死）：这些哈希是历次上游同步、M0–M7 各里程碑在**另一份/被压平的历史**里留下的记账，本仓库没有那些对象（`git cat-file -t eef16b5` → `fatal: Not a valid object name`）。它们是**历史记录而非可复现指针**，要复现本轮的改动只需要 `c856e56`。
 - **格式化债是本轮唯一「量出来了但没动」的工程项**，两个数字都已实测并留档：`cargo fmt --check` 234 处（基线 214，本批新增 20）、`eslint` 的 `prettier/prettier` warning 1553 条 / 45 个文件（其中 `src/common/domain/autoeq.ts` 占 1298 条）。两者都**不阻断** `npm run verify`（`lint:gate` 是 `--quiet` 模式），因此不影响本轮所有「退出码 0」的结论；但它们是真实存在的债，一旦以后要上格式门禁就必须先清。详见 §6 对应行。
+- **Windows 上跑负向对照有一个坑（批次 N 实测）**：用 `fs.copyFileSync` 逐字节还原后 `sha256` 是一致的，但 `cargo` 可能仍复用旧 rlib —— CopyFile 保留源文件的 mtime，被 cargo 判定为「未变更」，表现为「还原了却仍然报红」。正确做法是还原后再 `utimesSync` / `touch` 触碰源文件再重跑。本轮在 `crates/aurora-core/src/network.rs` 的 NC-47 上一次踩中（还原后仍报 2 failed，touch 后立刻 75 passed）。
 
 ---
 
@@ -396,16 +451,24 @@ cd C:/Users/Administrator/Documents/Codex/2026-09-06/xie/kunyin/kunyin-neo
 # 全链（推荐）
 npm run verify
 
-# 单测链（17 段，末段 test:safety 内部再串 13 套）
+# 批次 N 的 5 个守卫脚本（已并入 test:safety，也可单跑）
+node scripts/renderer-player-state-tests.mjs
+node scripts/renderer-lifecycle-tests.mjs
+node scripts/net-and-lyric-cache-tests.mjs
+node scripts/main-process-audit-fixes-tests.mjs
+node scripts/audio-engine-safety-tests.mjs
+
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 13 套）
 npm run test
 
 # 单跑本轮新增的两套
 node --experimental-strip-types scripts/main-process-audit-fixes-tests.mjs
 node --experimental-strip-types scripts/search-error-state-tests.mjs
 
-# Rust 侧
+# Rust 侧（cargo 不在本机 PATH 时先 export PATH="$HOME/.cargo/bin:$PATH"；仓库根没有 Cargo.toml 工作区清单，
+# 上面的 --manifest-path 写法可用，直接 cd 进 crate 目录跑 cargo test 亦可，两种等价）
 cargo test --manifest-path crates/aurora-audio/Cargo.toml
-cargo test --manifest-path crates/aurora-core/Cargo.toml --lib
+cargo test --manifest-path crates/aurora-core/Cargo.toml --lib   # 批次 N 后为 75 passed
 cargo test --manifest-path crates/aurora-native/Cargo.toml
 
 # 端到端打包（离线可跑：复用 %LOCALAPPDATA%\electron 与 electron-builder 的既有缓存）
@@ -433,11 +496,13 @@ git status --porcelain
 
 ---
 
-## 10. 改动文件清单（本节口径把 `CHANGELOG.md` 计作工程文件：98 项 = 79 改 + 19 新增；若排除全部 `.md` 则为 97 项 = 78 改 + 19 新增；另含 2 处文档记档与本报告）
+## 10. 改动文件清单
 
-**新增代码与配置（19）**：`.gitattributes`；`.github/workflows/verify.yml`；`scripts/` 下 13 个 `*-tests.mjs`（audio-engine-safety、download-manager-invariants、ipc-store-safety、main-process-audit-fixes、native-core-safety、net-and-lyric-cache、provider-robustness、renderer-lifecycle、renderer-player-state、search-error-state、sync-client-race、tag-crypto-safety、window-boundary）+ `scripts/preflight.mjs`；`src/main/modules/download/paths.ts`；`src/main/net/abortable.ts`；`src/main/windows/navigation-guard.ts`。
+> **口径订正（批次 N 之后现算）**：本节原先写「98 项 = 79 改 + 19 新增 / 排除 `.md` 为 97 项」是按批次 M 时点手点出来的，与 `git diff --name-status c856e56 HEAD` 现算值不符。现以命令为准：**排除 `*.md` 为 124 个文件（103 改 + 20 新增 + 1 删除），10764 insertions / 1217 deletions；含全部文档为 129 个文件（107 改 + 21 新增 + 1 删除）**，其中 `git diff --shortstat c856e56 HEAD -- '*.md'` = 5 files, 631 insertions(+), 3 deletions(-)。下面的分项清单是批次 M 时点的枚举，批次 N 的 19 个文件见本节末尾「追加批 N」一段——两者相加才是现算总数。
 
-**修改（79）**：
+**新增代码与配置（20，批次 M 时点枚举的 19 项 + 批次 N 无新增）**：`.gitattributes`；`.github/workflows/verify.yml`；`scripts/` 下 **14 个** `*-tests.mjs`（前 13 套串在 `test:safety`，`window-size-slider-tests.mjs` 单独挂 `test:window-size`，原稿漏列）（audio-engine-safety、download-manager-invariants、ipc-store-safety、main-process-audit-fixes、native-core-safety、net-and-lyric-cache、provider-robustness、renderer-lifecycle、renderer-player-state、search-error-state、sync-client-race、tag-crypto-safety、window-boundary）+ `scripts/preflight.mjs`；`src/main/modules/download/paths.ts`；`src/main/net/abortable.ts`；`src/main/windows/navigation-guard.ts`。
+
+**修改（103；下列分组为批次 M 时点枚举的 79 项，余下为追加批 M/N）**：
 - Rust 20 个：`crates/aurora-audio/{cache,dsp,lib,qmc2,sink,stream_decoder}.rs`、`crates/aurora-core/{download,error,lyrics,matcher,metadata,provider,settings_io}.rs`、`crates/aurora-native/src/lib.rs`、`crates/aurora-app/{state,theme,window}.rs`、`crates/aurora-app/src/components/library_view.rs`、`crates/aurora-library/src/lib.rs`、`src-tauri/src/main.rs`（其中 9 个是本轮 clippy 批才碰的：`crates/aurora-audio/src/dsp.rs`、`crates/aurora-audio/src/qmc2.rs`、`crates/aurora-core/src/matcher.rs`、`crates/aurora-app/src/{state,theme,window}.rs`、`crates/aurora-app/src/components/library_view.rs`、`crates/aurora-library/src/lib.rs`、`src-tauri/src/main.rs`）
 - 主进程 44 个（`src/main/**` 下共 47 个文件有改动，其中 3 个是新增：`src/main/modules/download/paths.ts`、`src/main/net/abortable.ts`、`src/main/windows/navigation-guard.ts`，已计入上面的「新增 19」，故此处只列 44）：`src/main/audio/{orchestrator,protocol}.ts`、`src/main/auth/credentials.ts`、`src/main/cache/lyricCache.ts`、`src/main/crypto/{lyric,mflac,qqDes}.ts`、`src/main/index.ts`、`src/main/ipc/handlers/{account,irs,library,redirect,search,shell,window}.ts`、`src/main/modules/{desktop-lyrics,mini-player}/window.ts`、`src/main/modules/download/manager.ts`、`src/main/modules/local-music/{enrich,index}.ts`、`src/main/modules/media/index.ts`、`src/main/modules/sync/client.ts`、`src/main/native/bridge.ts`、`src/main/net/request.ts`、`src/main/plugins/{repos,zip}.ts`、`src/main/providers/{kg,kw,qq,wy}/index.ts`（qq 另含 `src/main/providers/qq/sign.ts`）、`src/main/store/{daily-recommendation,db,library,playlog,recommendation,settings}.ts`、`src/main/tag/{flac,flacBlock,image,index,mp3,ogg}.ts`、`src/main/windows/main.ts`
 - 公共层 2 个：`src/common/domain/recommendation.ts`、`src/common/types/recommendation.ts`
@@ -448,7 +513,9 @@ git status --porcelain
 
 **追加批 M（试听列表语义与死代码收敛）**：在上述口径之上再动 10 个已跟踪文件 + 删除 1 个文件（`src/renderer/src/views/LocalPlaylistView.vue`，81 行），`git diff --stat` 为 `10 files changed, 16 insertions(+), 62 deletions(-)`：`README.md`、`src/common/constants.ts`、`src/common/types/ipc.ts`、`src/main/ipc/handlers/library.ts`、`src/main/store/{db,library}.ts`、`src/preload/index.ts`、`src/renderer/src/router/index.ts`、`src/renderer/src/stores/{library,player}.ts`；另追加记档 3 份（`CHANGELOG.md`、`MEMORY.md` 升 v5.64 并追加 M63、`DEVELOPMENT_HANDOFF.md`）与本报告 §4.12/§5/§6/§10。
 
-本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后（`CHANGELOG.md` 计在工程里）为 **98 个文件（79 改 + 19 新增）、9668+/856-**，连同两处记档与本报告合计 **101 个文件**；若把 4 个 `.md` 全排除则是 **97 个文件（78 改 + 19 新增）、9655+/856-**，后者才是「不含任何文档」的权威口径（写文档不改它）。
+**追加批 N（播放队列落点回传与歌词/设置/音频边界）**：再动 **19 个已跟踪文件、0 新增、0 删除**，`git diff --shortstat d7102e5 HEAD` = `19 files changed, 532 insertions(+), 150 deletions(-)`，拆成 4 个提交（`d87aa5a` 渲染层 4 文件、`9a423fd` 主进程 6 文件、`7b39011` Rust 3 文件 + `src/main/native/bridge.ts`、`25cf924` 5 个守卫脚本）。14 个源码文件：`crates/aurora-audio/src/{lib,sink}.rs`、`crates/aurora-core/src/network.rs`、`src/main/ipc/handlers/{player,settings}.ts`、`src/main/modules/backup/index.ts`、`src/main/modules/download/manager.ts`、`src/main/modules/sync/listBridge.ts`、`src/main/native/bridge.ts`、`src/main/store/settings.ts`、`src/renderer/src/components/AccountLoginDialog.vue`、`src/renderer/src/stores/{library,player}.ts`、`src/renderer/src/views/PlaylistsView.vue`；5 个守卫脚本：`scripts/{renderer-player-state,renderer-lifecycle,net-and-lyric-cache,main-process-audit-fixes,audio-engine-safety}-tests.mjs`（既有断言 0 删除、0 削弱，两处 `-2` 都是注释与补逗号）。另追加记档 4 份：`CHANGELOG.md`（新批次小节）、`MEMORY.md`（升 v5.65 并追加 M64）、`DEVELOPMENT_HANDOFF.md`（新批次事实记录）、本报告（§0/§2.2/§3/§4.13/§5/§9/§10）。提交后 `git status --porcelain` 仍为 0 项。
+
+提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算**：`git diff --name-status c856e56 HEAD -- . ':(exclude)*.md'` = **124 个文件（103 改 + 20 新增 + 1 删）**、`10764 insertions(+), 1217 deletions(-)`；含全部文档为 **129 个文件（107 改 + 21 新增 + 1 删）**。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，已作废，保留在此只为说明订正来源。
 
 体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
@@ -456,6 +523,6 @@ git status --porcelain
 
 ## 11. 结语
 
-本次工作**没有新增任何第三方依赖**（`package.json` 的 `dependencies` / `devDependencies` 未加键，只改了 `test:safety` 的段数与新增的 `preflight` 相关脚本入口），没有改 `PROJECT_STATUS.md`，没有提交密钥或素材。
+本次工作**没有新增任何第三方依赖**（`package.json` 的 `dependencies` / `devDependencies` 未加键，只改了 `test:safety` 的段数与新增的 `preflight` 相关脚本入口），没有改 `PROJECT_STATUS.md`，没有提交密钥或素材。批次 N 同样没有新增依赖（只给 `crates/aurora-core/src/network.rs` 追加了 `#[cfg(test)] mod tests`，用的是 std 自带断言宏，未引入任何测试库）。
 
 所有结论都可以用 §9 的命令复现。如果你只想过一遍最关键的 3 条，建议看：`scripts/ipc-store-safety-tests.mjs`（J-2 搜索不再伪装空结果）、`scripts/audio-engine-safety-tests.mjs`（H-1 空洞语义）、`scripts/search-error-state-tests.mjs`（L 批渲染层闭环）—— 这三处是「用户真能感知到、且原实现会静默出错」的典型。
