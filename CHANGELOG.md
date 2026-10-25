@@ -55,6 +55,15 @@
 - 工作区：`scripts/m59-rust-heavy-backend-tests.mjs:149-152` 的 FLAC 夹具补上 STREAMINFO 块头那三个长度字节——原夹具只写 `fLaC` magic 与偏移 18..21 的采样率位，块头 4..8 全 0 被解析器按契约判成长度 0 ≠ 34 而直接拒收，该断言恒 `null` 属夹具自伤而非产品缺陷。相应地在 `scripts/native-core-safety-tests.mjs:252-257` 增正负双向守卫（既有 `assert.match(/readUIntBE\(5, 3\) !== 34/)` 也有 `assert.doesNotMatch(/readUInt32BE\(5\)/)`）——注意负向字面量断言扫的是整个 `manager.ts` 源码，注释里写出被禁字面量同样会命中，故注释只描述「按 4 字节读」而不复写代码形态。
 - 本轮实测：`npm run test:m43`、`npm run test:m59`、`npm run test:safety`、`npm run verify`（18 段）、`git diff --check` 均退出码 0；真机 Electron + CDP 复核（探针手工构造 `duration: 0` 的条目模拟无标签曲目）读到播放条 `0:02 / 6:01`、`scaleX(0.00556021)`，主进程 `nativeAudio.snapshot()` 同步报 `durationMs: 361677`。未做：干净机器验收、用耳朵确认出声——本轮不构成所有者验收通过结论。
 
+## 2026-10-25 试听列表语义与死代码收敛批
+
+- 工作区：收掉 `addToTrial` 的 `atHead` 死参数——`src/common/types/ipc.ts:620` 的 `addToTrial(item: MusicItem, atHead: boolean)` 收成 `addToTrial(item: MusicItem): Promise<void>`，`src/preload/index.ts:130`、`src/main/ipc/handlers/library.ts:108`、`src/main/store/library.ts:146` 同步去掉该形参，并删除只有它一个调用点的私有函数 `addToPlaylistAtHead`（`src/main/store/library.ts` 原 :304-323：DELETE → 全表 position+1 → INSERT position=0 → notifyChange）。依据：全仓 `library.addToTrial` 只有两个调用点 `src/renderer/src/stores/player.ts:927`（`playItem` 的 `opts.trackTrial` 分支）与 `:951`（`playInTrial`），改前都硬编码 `false`，头插分支不可达。
+- 工作区：修掉与实现不符的文件头注释——`src/main/store/library.ts:8-9` 原写「atHead 由设置 trialListAddToHead 控制」，而 `trialListAddToHead` 在整个仓库（`src/`、`scripts/`、`docs/`、`MEMORY.md`、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md`）除该行注释本身外零命中，是凭空引用的设置。现改为只描述真实行为：追加到末尾、不头插、不打乱既有顺序，重复曲目由 `addToPlaylist` 去重。
+- 工作区：删除纯死导出 `LIST_IDS` 与 `FixedListId`（原 `src/common/constants.ts:168-181`）——全仓 `.ts/.vue/.kt/.rs/.mjs/.md` 只有定义处两行命中，无任何消费方；文件末尾现直接接 `/** 自建播放地址后端 */ export const GET_URL_ENDPOINT`。
+- 工作区：删除不可达视图 `src/renderer/src/views/LocalPlaylistView.vue`（81 行）与 `src/renderer/src/router/index.ts:53-57` 的 `{ path: 'local/:type', name: 'localPlaylist', ... }` 路由。依据：全仓无任何 `router.push` / `<RouterLink>` 指向它，左栏「试听列表」入口 `src/renderer/src/views/PlaylistsView.vue:653` 走的是 `selectLocal()` 选中态而非路由跳转，该视图与左栏试听列表功能重复；删除后旧 hash 由 :54 的 `{ path: ':pathMatch(.*)*', redirect: '/search' }` 兜底回搜索页，不会留下空白窗口。
+- 工作区：清掉「最近播放」幽灵文案——`README.md:32`、`src/common/types/ipc.ts:601`、`src/main/store/db.ts:8`、`src/renderer/src/stores/library.ts:11` 四处把试听列表写成「最近播放」或「兼『最近播放』语义」。事实是两套记录并存：`src/main/store/playlog.ts` 的 `play_events` 每次播放都写（含从歌单/本地列表点播），而 `trial` 系统歌单只由 `trackTrial` / `playInTrial` 显式累积；产品侧从未实现按播放时间倒序的「最近播放」视图，对外宣称已具备该功能属虚假。
+- 本轮实测：`npm run lint:gate`、`npm run typecheck`（node + web）、`npm run build`、`node scripts/preflight.mjs`、`npm run test:safety`、`npm run test:m46`、`npm run test:window-size`、`npm test`（18 段）与 `git diff --check` 均退出码 0。负向对照两条：把 `addToTrial(plain)` 改回 `addToTrial(plain, false)` 后 `npm run typecheck` 报 `src/renderer/src/stores/player.ts(927,49): error TS2554: Expected 1 arguments, but got 2.`（`(951,48)` 同款）；向 `src/common/types/ipc.ts` 追加 `import { LIST_IDS } from '@common'` 后 `npm run typecheck:node` 报 `error TS2305: Module '"@common"' has no exported member 'LIST_IDS'.`——两处还原后 sha256 与改前逐字节一致。未做：干净机器验收、用耳朵确认出声。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

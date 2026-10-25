@@ -114,6 +114,18 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 复跑命令：`npm run test:m43`、`npm run test:m59`、`npm run test:safety`、`npm run verify`（18 段）、`git diff --check`，本轮实测均退出码 0；新增断言做过反向对照——修前 `snap1.durationMs` 为 `null` 时 m43 断言失败。
 - 未做：干净机器验收、用耳朵确认出声。`crates/aurora-native/index.d.ts` 是 `npm run native:build` 的生成物刷新，随本批一并提交。
 
+## 2026-10-25 试听列表语义与死代码收敛批（事实记录）
+
+按「检修 bug 与写的很蠢的地方、改法自己决定」继续巡检，本轮代码改动 10 个文件、删除 1 个文件（`git diff --stat` 10 files changed, 16 insertions(+), 62 deletions(-)，外加 `git rm` 掉的 81 行视图）。
+
+- 死参数：`addToTrial(item, atHead)` 的 `atHead` 全链恒 `false`（`src/renderer/src/stores/player.ts:927`/`:951` 两个调用点硬编码），私有 `addToPlaylistAtHead`（`src/main/store/library.ts` 原 :304-323）只被这一处引用，头插分支不可达。现签名收成 `addToTrial(item: MusicItem): Promise<void>`（`src/common/types/ipc.ts:620`），`src/preload/index.ts:130`、`src/main/ipc/handlers/library.ts:108`、`src/main/store/library.ts:146-150` 同步去掉该形参，并删除 `addToPlaylistAtHead`。
+- 假注释：`src/main/store/library.ts:8-9` 原写「atHead 由设置 trialListAddToHead 控制」，而 `trialListAddToHead` 在 `src/`、`scripts/`、`docs/` 与三份根文档里除该行注释本身外零命中。现改为只描述真实行为（追加到末尾、不头插、不去打乱既有顺序，重复曲目由 `addToPlaylist` 去重）。
+- 死导出：`src/common/constants.ts` 原 :168-181 的 `LIST_IDS` 与 `FixedListId` 在全仓 `.ts/.vue/.kt/.rs/.mjs/.md` 里只有定义处两行命中，已删除；文件末尾现直接接 `GET_URL_ENDPOINT`。
+- 不可达视图：`src/renderer/src/views/LocalPlaylistView.vue`（81 行，`local/:type` 路由，`type==='recent'` 映射到 trial）全仓无 `router.push` / `<RouterLink>` 指向——左栏试听列表入口 `src/renderer/src/views/PlaylistsView.vue:653` 走的是 `selectLocal()` 选中态；只有手输 hash 或 `src/renderer/src/main.ts:62` 恢复 `LAST_ROUTE_KEY` 才到得了。连同 `src/renderer/src/router/index.ts` 原 :53-57 的路由一并删除，旧 hash 由 :54 的 `{ path: ':pathMatch(.*)*', redirect: '/search' }` 兜底回搜索页。
+- 幽灵文案：`README.md:32`、`src/common/types/ipc.ts:601`、`src/main/store/db.ts:8`、`src/renderer/src/stores/library.ts:11` 四处把试听列表写成「最近播放」。事实是两套记录并存：`play_events`（`src/main/store/playlog.ts:30`）每次播放都写，`trial` 歌单只由 `trackTrial`/`playInTrial` 显式累积；数据层已被 `src/main/store/recommendation.ts:45-72` 消费并按 `COALESCE(stats.last_played_at, 0) DESC` 排序，但产品侧从未做按时间倒序的视图。本轮只把文案对齐到既有实现，**不新增该视图**（那是产品决策，不是缺陷修复）。
+- 复跑命令：`npm run lint:gate`、`npm run typecheck`、`npm run build`、`node scripts/preflight.mjs`、`npm run test:m46`、`npm run test:window-size`、`npm run test:safety`、`npm test`（18 段）、`git diff --check`，本轮实测均退出码 0。负向对照两条：`addToTrial(plain, false)` 触发 `error TS2554: Expected 1 arguments, but got 2.`；`import { LIST_IDS } from '@common'` 触发 `error TS2305: Module '"@common"' has no exported member 'LIST_IDS'.`——还原后两文件 sha256 与改前一致。
+- 未做：干净机器验收、用耳朵确认出声。
+
 ## 下一步建议
 
 下一步进入 M50：纯 Rust 原生 GUI 架构落地与端到端音频调度接管（Pure Rust Native GUI Architecture & End-to-End Audio Session Takeover）。根据终极形态战略规划，全面剥离 Electron 进程，使用纯 Rust 原生 GUI（基于 slint / iced 或 windows-rs 纯原生界面体系）直接绑定 `aurora-audio`、`aurora-player` 与 `aurora-library`，彻底告别 Web/WebView，形成真正的 100% 纯 Rust 独立现代化音乐播放器安装包。每个切片都要保留旧路径、加入确定性回归、升级 `MEMORY.md`，并单独提交和普通推送。

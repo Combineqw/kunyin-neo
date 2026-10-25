@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.63 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.64 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -29,7 +29,28 @@
   v5.27 M26 Rust FTS5 本地曲库搜索记档：2026-10-02；v5.28 M27 运行时桥接降压记档：2026-10-02；
   v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
-  v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25）
+  v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25；
+  v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25）
+
+◆ M63 试听列表语义与死代码收敛 (Trial-List Semantics Honesty & Dead Code Convergence)（2026-10-25，事实与回执）
+- 起因：接 M62 继续巡检时，核对「试听列表 / 最近播放」这条链，发现三类问题叠在一起：
+  · ① 死路径：`addToTrial(item, atHead)` 的 `atHead` 从渲染层到 store 恒为 `false`（`src/renderer/src/stores/player.ts:927`、`:951` 两处调用点硬编码），私有函数 `addToPlaylistAtHead`（`src/main/store/library.ts` 原 :304-323）除这一处外无人调用，整条头插分支不可达；
+  · ② 假注释：`src/main/store/library.ts:8-9` 声称「atHead 由设置 trialListAddToHead 控制」，而该设置在 `src/`、`scripts/`、`docs/`、三份根文档里除该行注释本身外零命中——凭空引用的设置；
+  · ③ 幽灵功能：`README.md:32` 对外宣称有「最近播放」，实际只有 `system_kind='trial'` 的试听列表 `src/renderer/src/views/PlaylistsView.vue:653` 左栏入口；与之配套的 `src/renderer/src/views/LocalPlaylistView.vue`（`local/:type` 路由，`type==='recent'` 才映射到 trial）全仓无任何 `router.push` / `<RouterLink>` 指向，只有手输 hash 或 `src/renderer/src/main.ts:62` 的「上次停留页面」历史残留才到得了。
+- 修复（五项，均为收敛而非新增功能）：
+  · `src/common/types/ipc.ts:620` `addToTrial(item: MusicItem, atHead: boolean)` → `addToTrial(item: MusicItem): Promise<void>`；`src/preload/index.ts:130` 收成一行 `addToTrial: (item) => ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_TRIAL, toPlain(item)),`；`src/main/ipc/handlers/library.ts:108` 收成一行；`src/main/store/library.ts:146-150` 的 `addToTrial(item)` 只保留 `getTrialPlaylistId()` → `addToPlaylist(pid, item)`；删除 `addToPlaylistAtHead`（20 行）。
+  · `src/main/store/library.ts:8-9` 注释改为只讲真实行为：「收藏 = 操作 favorites 系统歌单；试听列表（trial）= 累积列表，点单曲时追加到末尾（对齐 Android addToTrial：不头插、不打乱既有顺序，重复曲目由 addToPlaylist 去重）」。
+  · 删除 `src/common/constants.ts` 原 :168-181 的 `LIST_IDS` 与 `FixedListId`：全仓 `.ts/.vue/.kt/.rs/.mjs/.md` 只有定义处两行命中，无消费方。
+  · 删除 `src/renderer/src/views/LocalPlaylistView.vue`（81 行）与 `src/renderer/src/router/index.ts` 原 :53-57 的 `local/:type` 路由；删除后 :54 的 `{ path: ':pathMatch(.*)*', redirect: '/search' }` 兜底，旧 hash 落回搜索页而不是空白窗口。
+  · 清掉四处「最近播放」文案（`README.md:32`、`src/common/types/ipc.ts:601`、`src/main/store/db.ts:8`、`src/renderer/src/stores/library.ts:11`）。
+- 为什么这么选，而不是补一个「最近播放」视图：
+  · `play_events` 已经存在且数据齐全——`src/main/store/playlog.ts:30` 的 `recordPlayEvent` 对每次播放都写，`src/main/store/recommendation.ts:45-72` 的 `queryRecommendationSongs` 已用 `LEFT JOIN play_events` 聚合出 `play_count / completion_rate / last_played_at` 并按 `ORDER BY COALESCE(stats.last_played_at, 0) DESC` 排序。真正缺的只是一个「按时间倒序展示」的视图，属于新功能，不在「修缺陷」的范围内；而试听列表（`trial` 歌单，按 `position` 顺序）与「最近播放」（按 `played_at` 顺序）本来就不是同一语义，硬把 LocalPlaylistView 说成最近播放只是把不存在的功能写在文档里。
+  · 因此本轮的选择是**把文档与代码对齐到既有实现**（对外不再宣称没有的功能），并把确实不可达的视图与死参数摘掉；新增「最近播放」视图留给「要不要做这个功能」的产品决策，不在巡检里替所有者拍板。
+- 验证与门禁：`npm run lint:gate`、`npm run typecheck`（node + web）、`npm run build`、`node scripts/preflight.mjs`、`npm run test:m46`、`npm run test:window-size`、`npm run test:safety`、`npm test`（18 段）、`git diff --check` 均退出码 0。
+  · 负向对照 NC-1：`src/renderer/src/stores/player.ts` 改回 `addToTrial(plain, false)` → `error TS2554: Expected 1 arguments, but got 2.`（:927,:49 与 :951,:48 两处），RC=2；
+  · 负向对照 NC-2：`src/common/types/ipc.ts` 尾部追加 `import { LIST_IDS } from '@common'` → `error TS2305: Module '"@common"' has no exported member 'LIST_IDS'.`；
+  · 两条还原后 `player.ts` sha256 `0eecee8b2e456154d41c19f0724b5cc14c722d7b636979bcb156413958d3d69a`、`ipc.ts` sha256 `50a0deac8816692a11bea599a74fbff894fdd673361aeb0ddcd59662c1302eda`，与改前逐字节一致。
+- 边界：未做干净机器验收、未用耳朵确认出声。本轮只做「既有实现的文档对齐」与死代码摘除，不新增「最近播放」视图——该项需要产品决策（数据层已就绪：`play_events` + `recommendation.ts:71` 的 `last_played_at` 排序）。
 
 ◆ M62 原生 Sink 时长上报与 FLAC 兜底修复 (Native Sink Duration Reporting & FLAC Fallback Repair)（2026-10-25，事实与回执）
 - 起因：首启播放运行态验收（真机 Electron + CDP）发现播放条一直显示 `0:02 / --:--` 且进度条恒 `scaleX(0)`，而主进程 `nativeAudio.snapshot()` 明明报 `status: playing`、`positionMs` 在推进、`droppedFrames` 为 0。逐层排查后确认是两个独立缺陷叠在一起：
