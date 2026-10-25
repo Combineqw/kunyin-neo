@@ -341,19 +341,21 @@ fn decode_lyric_bytes(path: &Path, bytes: &[u8]) -> Result<String> {
 
 /// 解 UTF-16（按字节序）。孤立的代理项用 U+FFFD 顶替，不让一条坏序列毁掉整篇歌词。
 fn decode_utf16(path: &Path, bytes: &[u8], little_endian: bool) -> Result<String> {
-    if bytes.len() % 2 != 0 {
+    if !bytes.len().is_multiple_of(2) {
         return Err(AuroraError::encoding(
             path,
             "UTF-16 字节数为奇数，文件可能被截断",
         ));
     }
     let units: Vec<u16> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             if little_endian {
-                u16::from_le_bytes([pair[0], pair[1]])
+                u16::from_le_bytes(*pair)
             } else {
-                u16::from_be_bytes([pair[0], pair[1]])
+                u16::from_be_bytes(*pair)
             }
         })
         .collect();
@@ -581,7 +583,7 @@ pub fn compute_desktop_lyric_appearance(
     stroke_width: u32,
 ) -> DesktopLyricAppearance {
     debug_assert!(
-        text_opacity_percent >= 0.0 && text_opacity_percent <= 100.0,
+        (0.0..=100.0).contains(&text_opacity_percent),
         "text_opacity_percent 是百分数 0..100，传 0..1 的比率进来会静默变成 6% 不透明度"
     );
     let bg_clamped = bg_opacity.clamp(0.0, 1.0);
@@ -700,16 +702,9 @@ pub fn parse_syllable_line(raw: &str) -> Option<SyllableLine> {
     }
 
     // 提取行首时间标签，如 [00:12.34]
-    let (line_start_ms, body) = if let Some(stripped) = line_str.strip_prefix('[') {
-        if let Some((tag, rest)) = stripped.split_once(']') {
-            let start = parse_time(tag)?;
-            (start, rest.trim())
-        } else {
-            return None;
-        }
-    } else {
-        return None;
-    };
+    let stripped = line_str.strip_prefix('[')?;
+    let (tag, rest) = stripped.split_once(']')?;
+    let (line_start_ms, body) = (parse_time(tag)?, rest.trim());
 
     if body.is_empty() {
         return Some(SyllableLine {
@@ -884,6 +879,9 @@ pub fn compute_syllable_progress(line: &SyllableLine, time_ms: u64) -> SyllableP
 }
 
 /// 生成桌面歌词排版渲染帧，整合进度比例、外观色彩与文字排印。
+// 这 8 个参数是该渲染契约的完整输入（主行/副行/进度/两色/外观/字号/播放态）；
+// 打包成结构体只会在 5 个调用点重复组装，约束力不增反降。
+#[allow(clippy::too_many_arguments)]
 pub fn render_desktop_lyric_frame(
     main_line: &str,
     sub_line: Option<&str>,

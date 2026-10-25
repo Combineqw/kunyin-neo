@@ -443,7 +443,7 @@ mod tests {
         // bits_per_sample = 16 -> (16 - 1) = 15 = 0x0F (5 bits: 1 bit in b[20], 4 bits in b[21])
         buf[18] = 10;
         buf[19] = 196;
-        buf[20] = (4 << 4) | 0x00; // low 4 bits of sample rate, high bit of bits_per_sample (0)
+        buf[20] = 4 << 4; // low 4 bits of sample rate, high bit of bits_per_sample (0)
         buf[21] = 0xF0; // lower 4 bits of bits_per_sample = 0x0F (so bits_per_sample = 16)
         let tag = parse_flac_streaminfo_tag_bytes(&buf);
         assert_eq!(tag.as_deref(), Some("[16Bit-44.1kHz]"));

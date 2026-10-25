@@ -119,7 +119,7 @@ fn tea_decrypt_block(block: &mut [u8], offset: usize, key: &[u32; 4]) {
 }
 
 fn tea_decrypt(cipher: &[u8], key_bytes: &[u8; 16]) -> Option<Vec<u8>> {
-    if cipher.len() < 16 || cipher.len() % 8 != 0 {
+    if cipher.len() < 16 || !cipher.len().is_multiple_of(8) {
         return None;
     }
     let key = [

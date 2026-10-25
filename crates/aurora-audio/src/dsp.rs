@@ -156,9 +156,7 @@ impl BiquadFilter {
     }
 
     pub fn reset_state(&mut self) {
-        for s in &mut self.state {
-            *s = [0.0, 0.0];
-        }
+        self.state.fill([0.0, 0.0]);
     }
 
     pub fn ensure_channels(&mut self, channels: u16) {
@@ -203,8 +201,8 @@ impl EqualizerDsp {
             } else {
                 FilterType::Peaking
             };
-            // Q = 1.414 for 1-octave bandwidth
-            let q = 1.41421356;
+            // Q = sqrt(2) for 1-octave bandwidth
+            let q = std::f64::consts::SQRT_2;
             bands.push(BiquadFilter::new(filter_type, freq, sample_rate, q, 0.0, channels));
         }
         Self {

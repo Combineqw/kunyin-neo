@@ -25,7 +25,9 @@ use napi_derive::napi;
 
 static PLAYBACK_SESSION: OnceLock<Mutex<PlaybackSession>> = OnceLock::new();
 static NATIVE_AUDIO: OnceLock<Mutex<Option<NativePlaybackEngine>>> = OnceLock::new();
-static QMC2_DECRYPTOR: OnceLock<Mutex<Option<(String, Arc<Qmc2Decryptor>)>>> = OnceLock::new();
+/// 单槽 QMC2 解密器缓存：key 文件路径 + 已建好的解密器。
+type Qmc2DecryptorSlot = Mutex<Option<(String, Arc<Qmc2Decryptor>)>>;
+static QMC2_DECRYPTOR: OnceLock<Qmc2DecryptorSlot> = OnceLock::new();
 static QMC2_STREAMS: OnceLock<Mutex<HashMap<u64, Arc<Qmc2Decryptor>>>> = OnceLock::new();
 static NEXT_QMC2_STREAM_ID: OnceLock<Mutex<u64>> = OnceLock::new();
 static REMOTE_SHADOW_SESSIONS: OnceLock<Mutex<SeqTable<String, RemotePlaybackShadowSession>>> =
@@ -1137,7 +1139,7 @@ pub fn dsp_pipeline_process(pipeline_id: String, mut chunk: Buffer) -> napi::Res
     if bytes.is_empty() {
         return Ok(Some(chunk));
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(napi::Error::from_reason("chunk buffer size must be a multiple of 4 bytes (f32)"));
     }
 
@@ -1153,8 +1155,10 @@ pub fn dsp_pipeline_process(pipeline_id: String, mut chunk: Buffer) -> napi::Res
         pipeline.process_interleaved(samples);
     } else {
         let mut sample_vec: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         pipeline.process_interleaved(&mut sample_vec);
         for (i, sample) in sample_vec.iter().enumerate() {
@@ -1892,6 +1896,9 @@ pub fn lyrics_compute_syllable_progress(
 /// 现在由调用方传：默认语义仍是 600（CSS font-weight 常规档）、
 /// 0.72（阴影不透明度 0..1）、2（描边像素 0..12），越界值由
 /// `compute_desktop_lyric_appearance` 统一 clamp。
+// 12 个参数就是 JS 侧 lyricsRenderDesktopFrame(...) 的实参表，#[napi] 按位置逐一映射；
+// 改成对象或结构体会直接改掉渲染层的调用契约。
+#[allow(clippy::too_many_arguments)]
 #[napi]
 pub fn lyrics_render_desktop_frame(
     main_line: String,

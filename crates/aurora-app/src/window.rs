@@ -68,7 +68,7 @@ pub mod win32 {
                 0
             }
             WM_TIMER => {
-                if wparam as usize == TIMER_ID_PLAYBACK {
+                if wparam == TIMER_ID_PLAYBACK {
                     if let Ok(mut guard) = APP_INSTANCE.lock() {
                         if let Some(app) = guard.as_mut() {
                             if app.state.snapshot().status == aurora_player::PlaybackStatus::Playing {
@@ -142,7 +142,7 @@ pub mod win32 {
                 // If in mini player mode, handle mini player controls
                 if app.state.window_mode == WindowDisplayMode::MiniPlayer {
                     // Restore button: x: win_width - 95 .. win_width - 10, y: 8 .. 36
-                    if x >= win_width - 95 && x <= win_width - 10 && y >= 8 && y <= 36 {
+                    if (win_width - 95..=win_width - 10).contains(&x) && (8..=36).contains(&y) {
                         app.state.toggle_window_mode();
                         InvalidateRect(hwnd, null(), 0);
                         return;
@@ -172,14 +172,14 @@ pub mod win32 {
                 }
 
                 // Mini Player Toggle Pill in Toolbar (x: win_width - 560 .. win_width - 430, y: 12..40)
-                if x >= win_width - 560 && x <= win_width - 430 && y >= 12 && y <= 40 {
+                if (win_width - 560..=win_width - 430).contains(&x) && (12..=40).contains(&y) {
                     app.state.toggle_window_mode();
                     InvalidateRect(hwnd, null(), 0);
                     return;
                 }
 
                 // Toolbar Desktop Lyric Pill toggle (x: win_width - 420 .. win_width - 280, y: 12..40)
-                if x >= win_width - 420 && x <= win_width - 280 && y >= 12 && y <= 40 {
+                if (win_width - 420..=win_width - 280).contains(&x) && (12..=40).contains(&y) {
                     let active = app.state.toggle_desktop_lyric();
                     if active {
                         crate::desktop_lyric_window::win32::show_desktop_lyric_window();
@@ -228,7 +228,7 @@ pub mod win32 {
                     // Progress bar click: x from (center_x - 180) to (center_x + 180)
                     let bar_left = center_x - 180;
                     let bar_right = center_x + 180;
-                    if x >= bar_left && x <= bar_right && y >= win_height - 28 && y <= win_height - 8 {
+                    if (bar_left..=bar_right).contains(&x) && (win_height - 28..=win_height - 8).contains(&y) {
                         let frac = (x - bar_left) as f32 / (bar_right - bar_left) as f32;
                         let duration = app.state.snapshot().duration_ms.max(180_000);
                         let target_ms = (frac * duration as f32) as u64;
@@ -242,13 +242,13 @@ pub mod win32 {
                 match &app.state.current_route {
                     AppRoute::Discover => {
                         // Heartbeat Pill in Hero card: x in (win_width - 240 .. win_width - 60), y in (85..125)
-                        if x >= win_width - 240 && x <= win_width - 60 && y >= 85 && y <= 125 {
+                        if (win_width - 240..=win_width - 60).contains(&x) && (85..=125).contains(&y) {
                             app.state.toggle_heartbeat();
                             InvalidateRect(hwnd, null(), 0);
                             return;
                         }
                         // Curated Playlists cards: y in (195..275)
-                        if y >= 195 && y <= 275 && x >= 240 {
+                        if (195..=275).contains(&y) && x >= 240 {
                             let card_idx = ((x - 240) / 185) as usize;
                             let card_opt = app.state.recommend.curated_playlists.get(card_idx).cloned();
                             if let Some(card) = card_opt {
@@ -281,13 +281,12 @@ pub mod win32 {
                                 };
                                 app.state.play_track(track);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
                     AppRoute::Playlist(_) => {
                         // "▶ 全部播放" pill: x in (330..430), y in (120..150)
-                        if x >= 330 && x <= 430 && y >= 120 && y <= 150 {
+                        if (330..=430).contains(&x) && (120..=150).contains(&y) {
                             let songs = get_sample_tracks();
                             if let Some(first) = songs.first() {
                                 app.state.play_track(first.clone());
@@ -296,7 +295,7 @@ pub mod win32 {
                             }
                         }
                         // "♡ 收藏歌单" pill: x in (445..545), y in (120..150)
-                        if x >= 445 && x <= 545 && y >= 120 && y <= 150 {
+                        if (445..=545).contains(&x) && (120..=150).contains(&y) {
                             if let Some(pl) = app.state.selected_playlist.as_mut() {
                                 pl.toggle_favorite();
                                 InvalidateRect(hwnd, null(), 0);
@@ -310,56 +309,50 @@ pub mod win32 {
                             if let Some(song) = songs.get(row_idx as usize) {
                                 app.state.play_track(song.clone());
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
                     AppRoute::Settings => {
                         // EQ Preset selector pills: y in (110..145)
-                        if y >= 110 && y <= 145 {
-                            if x >= 240 && x <= 340 {
+                        if (110..=145).contains(&y) {
+                            if (240..=340).contains(&x) {
                                 app.state.apply_eq_preset(EqPreset::Flat);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
-                            } else if x >= 350 && x <= 450 {
+                            } else if (350..=450).contains(&x) {
                                 app.state.apply_eq_preset(EqPreset::Acoustic);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
-                            } else if x >= 460 && x <= 570 {
+                            } else if (460..=570).contains(&x) {
                                 app.state.apply_eq_preset(EqPreset::BassBoost);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
-                            } else if x >= 580 && x <= 680 {
+                            } else if (580..=680).contains(&x) {
                                 app.state.apply_eq_preset(EqPreset::Vocal);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
-                            } else if x >= 690 && x <= 800 {
+                            } else if (690..=800).contains(&x) {
                                 app.state.apply_eq_preset(EqPreset::Electronic);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
                     AppRoute::Search => {
                         // Search Source tabs: y in (105..138)
-                        if y >= 105 && y <= 138 {
-                            if x >= 240 && x <= 310 {
+                        if (105..=138).contains(&y) {
+                            if (240..=310).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::All);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 320 && x <= 395 {
+                            } else if (320..=395).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Qq);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 405 && x <= 480 {
+                            } else if (405..=480).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Wy);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 490 && x <= 565 {
+                            } else if (490..=565).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kg);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 575 && x <= 650 {
+                            } else if (575..=650).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kw);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
@@ -372,47 +365,47 @@ pub mod win32 {
                             if let Some(song) = songs.get(row_idx as usize) {
                                 app.state.play_track(song.clone());
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
                     AppRoute::Library => {
                         // Category Tabs: y in (108..138)
-                        if y >= 108 && y <= 138 {
-                            if x >= 240 && x <= 325 {
+                        if (108..=138).contains(&y) {
+                            if (240..=325).contains(&x) {
                                 app.state.switch_library_tab(LibraryCategoryTab::Tracks);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 335 && x <= 420 {
+                            } else if (335..=420).contains(&x) {
                                 app.state.switch_library_tab(LibraryCategoryTab::Albums);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 430 && x <= 515 {
+                            } else if (430..=515).contains(&x) {
                                 app.state.switch_library_tab(LibraryCategoryTab::Artists);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if x >= 525 && x <= 620 {
+                            } else if (525..=620).contains(&x) {
                                 app.state.switch_library_tab(LibraryCategoryTab::Folders);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
                         // Tracks row click (when in Tracks tab)
-                        if app.state.library_model.current_tab == LibraryCategoryTab::Tracks {
-                            if x >= 230 && y >= 195 && y < win_height - 90 {
-                                let row_idx = (y - 195) / 48;
-                                let tracks = app.state.library_model.filtered_tracks();
-                                if let Some(track) = tracks.get(row_idx as usize) {
-                                    app.state.play_track(track.clone());
-                                    InvalidateRect(hwnd, null(), 0);
-                                    return;
-                                }
+                        if app.state.library_model.current_tab == LibraryCategoryTab::Tracks
+                            && x >= 230
+                            && y >= 195
+                            && y < win_height - 90
+                        {
+                            let row_idx = (y - 195) / 48;
+                            let tracks = app.state.library_model.filtered_tracks();
+                            if let Some(track) = tracks.get(row_idx as usize) {
+                                app.state.play_track(track.clone());
+                                InvalidateRect(hwnd, null(), 0);
                             }
                         }
                     }
                     AppRoute::Favorites => {
                         // "▶ 播放全部" (x: 326..426, y: 145..173)
-                        if x >= 326 && x <= 426 && y >= 145 && y <= 173 {
+                        if (326..=426).contains(&x) && (145..=173).contains(&y) {
                             if let Some(first) = app.state.favorites_model.tracks.first().cloned() {
                                 app.state.play_track(first);
                                 InvalidateRect(hwnd, null(), 0);
@@ -420,7 +413,7 @@ pub mod win32 {
                             }
                         }
                         // "🔀 随机播放" (x: 436..536, y: 145..173)
-                        if x >= 436 && x <= 536 && y >= 145 && y <= 173 {
+                        if (436..=536).contains(&x) && (145..=173).contains(&y) {
                             if let Some(last) = app.state.favorites_model.tracks.last().cloned() {
                                 app.state.play_track(last);
                                 InvalidateRect(hwnd, null(), 0);
@@ -434,13 +427,12 @@ pub mod win32 {
                             if let Some(track) = favs.get(row_idx as usize) {
                                 app.state.play_track(track.clone());
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
                     AppRoute::Trial => {
                         // "▶ 顺序播放" (x: 310..400, y: 135..162)
-                        if x >= 310 && x <= 400 && y >= 135 && y <= 162 {
+                        if (310..=400).contains(&x) && (135..=162).contains(&y) {
                             if let Some(first) = app.state.trial_model.queue.first().cloned() {
                                 app.state.play_track(first);
                                 InvalidateRect(hwnd, null(), 0);
@@ -448,7 +440,7 @@ pub mod win32 {
                             }
                         }
                         // "🗑 清空队列" (x: 410..500, y: 135..162)
-                        if x >= 410 && x <= 500 && y >= 135 && y <= 162 {
+                        if (410..=500).contains(&x) && (135..=162).contains(&y) {
                             app.state.clear_trial_queue();
                             InvalidateRect(hwnd, null(), 0);
                             return;
@@ -459,7 +451,6 @@ pub mod win32 {
                             if let Some(track) = app.state.trial_model.queue.get(row_idx as usize).cloned() {
                                 app.state.play_track(track);
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
@@ -471,7 +462,6 @@ pub mod win32 {
                             if let Some(song) = songs.get(row_idx as usize) {
                                 app.state.play_track(song.clone());
                                 InvalidateRect(hwnd, null(), 0);
-                                return;
                             }
                         }
                     }
@@ -535,6 +525,9 @@ pub mod win32 {
         ]
     }
 
+    /// 8 个入参是这一帧列表绘制的完整输入（双缓冲 DC / 画布尺寸 / 三档字体 / 表头基线 / 音源状态），
+    /// 打包成结构体只会在 2 个调用点重复组装，约束力不增反降。
+    #[allow(clippy::too_many_arguments)]
     unsafe fn paint_sample_rows(
         mem_dc: HDC,
         width: i32,
@@ -1750,7 +1743,7 @@ pub mod win32 {
             )
         };
 
-        if hwnd == null_mut() {
+        if hwnd.is_null() {
             return Err("Failed to create Win32 native window".to_string());
         }
 

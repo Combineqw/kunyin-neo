@@ -209,20 +209,15 @@ impl StreamCache {
             .open(&path)?;
 
         // Write all chunks in memory into the file at their respective offsets
-        let mut written_chunks = 0usize;
-        for chunk in self.memory_chunks.values() {
+        for (written_chunks, chunk) in self.memory_chunks.values().enumerate() {
             if written_chunks >= max_chunks {
-                return Err(io::Error::new(
-                    io::ErrorKind::Other,
-                    format!(
-                        "spill aborted after {written_chunks} of {} chunks",
-                        self.memory_chunks.len()
-                    ),
-                ));
+                return Err(io::Error::other(format!(
+                    "spill aborted after {written_chunks} of {} chunks",
+                    self.memory_chunks.len()
+                )));
             }
             file.seek(SeekFrom::Start(chunk.offset))?;
             file.write_all(&chunk.data)?;
-            written_chunks += 1;
         }
         file.flush()?;
 
@@ -494,7 +489,7 @@ mod tests {
         cache.write_chunk(14, b"Stream cache works.").unwrap();
 
         assert_eq!(cache.stats().total_cached_bytes, 33);
-        assert_eq!(cache.stats().is_spilled_to_file, false);
+        assert!(!cache.stats().is_spilled_to_file);
 
         // Sequential read
         let mut buf = [0u8; 13];
@@ -637,14 +632,14 @@ mod tests {
         // Write 200 KiB chunk (fits in RAM)
         let chunk1 = vec![0xAAu8; 200 * 1024];
         cache.write_chunk(0, &chunk1).unwrap();
-        assert_eq!(cache.stats().is_spilled_to_file, false);
+        assert!(!cache.stats().is_spilled_to_file);
         assert_eq!(cache.stats().memory_bytes, 200 * 1024);
 
         // Write another 100 KiB chunk (total 300 KiB > 256 KiB limit -> triggers spill)
         let chunk2 = vec![0xBBu8; 100 * 1024];
         cache.write_chunk(200 * 1024, &chunk2).unwrap();
 
-        assert_eq!(cache.stats().is_spilled_to_file, true);
+        assert!(cache.stats().is_spilled_to_file);
         assert_eq!(cache.stats().memory_bytes, 0); // RAM freed
         assert_eq!(cache.stats().file_bytes, 300 * 1024);
 

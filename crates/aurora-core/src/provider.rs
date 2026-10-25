@@ -55,10 +55,11 @@ fn js_number(value: Option<&Value>, default: f64) -> f64 {
 }
 
 fn number_value(value: f64) -> Value {
-    if value.is_finite() && value.fract() == 0.0 {
-        if value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-            return Value::Number(Number::from(value as i64));
-        }
+    if value.is_finite()
+        && value.fract() == 0.0
+        && (i64::MIN as f64..=i64::MAX as f64).contains(&value)
+    {
+        return Value::Number(Number::from(value as i64));
     }
     Number::from_f64(value)
         .map(Value::Number)
@@ -152,9 +153,7 @@ pub fn parse_qq_track(value: &Value) -> Option<Value> {
         return None;
     }
 
-    let Some(file) = member(value, "file").filter(|value| js_truthy(value)) else {
-        return None;
-    };
+    let file = member(value, "file").filter(|value| js_truthy(value))?;
     let singer_values = member(value, "singer")
         .and_then(Value::as_array)
         .cloned()
@@ -497,10 +496,10 @@ pub fn md5_hex(data: &[u8]) -> String {
     let mut c0: u32 = 0x98badcfe;
     let mut d0: u32 = 0x10325476;
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut m = [0u32; 16];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            m[i] = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            m[i] = u32::from_le_bytes(*word);
         }
 
         let mut a = a0;
@@ -929,8 +928,8 @@ pub fn parse_media_info_response(
     out.insert("source".to_string(), Value::String(source.to_string()));
     out.insert("quality".to_string(), Value::String(quality_id.to_string()));
 
-    if code == 200 && url_opt.is_some() && !url_opt.unwrap().is_empty() {
-        let play_url = url_opt.unwrap();
+    let play_url = url_opt.filter(|url| code == 200 && !url.is_empty());
+    if let Some(play_url) = play_url {
         let cache_ttl = val.get("_cacheTTL").and_then(|v| v.as_u64()).unwrap_or(600);
         // 上游 `_cacheTTL` 是不可信输入：`u64` 上限 18446744073709551615 乘 1000 会溢出，
         // 而在 debug 构建里溢出直接 panic，把一次播放地址解析变成整个进程崩溃。
@@ -1121,13 +1120,11 @@ pub fn parse_album_entry(source: &str, value: &Value) -> Option<StandardAlbumEnt
     let publish_time = match source {
         "wy" => value.get("publishTime").and_then(|v| {
             if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else if let Some(n) = v.as_u64() { Some(n.to_string()) }
-            else { None }
+            else { v.as_u64().map(|n| n.to_string()) }
         }),
         "qq" => value.get("pubTime").or_else(|| value.get("publish_date")).and_then(|v| {
             if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else if let Some(n) = v.as_u64() { Some(n.to_string()) }
-            else { None }
+            else { v.as_u64().map(|n| n.to_string()) }
         }),
         "kg" => value.get("publishtime").and_then(|v| v.as_str()).map(str::to_string),
         "kw" => value.get("releaseDate").and_then(|v| v.as_str()).map(str::to_string),

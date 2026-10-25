@@ -95,21 +95,11 @@ pub struct RawPlaylistSong {
     pub position: i64,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlaylistOptions {
     pub remote_source: Option<String>,
     pub remote_id: Option<String>,
     pub auto_refresh: bool,
-}
-
-impl Default for PlaylistOptions {
-    fn default() -> Self {
-        Self {
-            remote_source: None,
-            remote_id: None,
-            auto_refresh: false,
-        }
-    }
 }
 
 /// Synchronous local-library repository.  Tauri commands can own one instance,

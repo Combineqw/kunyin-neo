@@ -473,10 +473,8 @@ impl SharedPcmQueue {
             }
         }
         let channels = queue.format().frame_samples();
-        if channels != 0 {
-            self.consumed_frames
-                .fetch_add((consumed_samples / channels) as u64, Ordering::Relaxed);
-        }
+        let frames = consumed_samples.checked_div(channels).unwrap_or(0);
+        self.consumed_frames.fetch_add(frames as u64, Ordering::Relaxed);
     }
 }
 
@@ -664,7 +662,7 @@ impl NativeOutputController {
                     ))
                 }
             };
-            return Ok(Self {
+            Ok(Self {
                 queue,
                 format,
                 device_name,
@@ -673,7 +671,7 @@ impl NativeOutputController {
                 running: false,
                 is_exclusive: exclusive,
                 stream,
-            });
+            })
         }
 
         #[cfg(not(windows))]
@@ -767,7 +765,7 @@ impl NativeOutputController {
                 .play()
                 .map_err(|error| NativeOutputError::Stream(error.to_string()))?;
             self.running = true;
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(windows))]
@@ -783,7 +781,7 @@ impl NativeOutputController {
                 .pause()
                 .map_err(|error| NativeOutputError::Stream(error.to_string()))?;
             self.running = false;
-            return Ok(());
+            Ok(())
         }
 
         #[cfg(not(windows))]
@@ -816,7 +814,7 @@ where
     };
     device
         .build_output_stream(
-            config.clone(),
+            *config,
             move |data: &mut [T], _| queue.fill_output(data),
             error_callback,
             None,
@@ -1144,8 +1142,6 @@ pub fn resample_interleaved(
             let sample = |frame: usize, channel: usize| {
                 let source_channel = if input_channels == 1 {
                     0
-                } else if output_channels == 1 {
-                    channel.min(input_channels - 1)
                 } else {
                     channel.min(input_channels - 1)
                 };

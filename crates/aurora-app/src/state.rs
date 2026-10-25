@@ -12,9 +12,10 @@ use aurora_library::{Library, Playlist, SongRecord};
 use aurora_player::{PlaybackSession, PlaybackSnapshot, PlaybackStatus};
 use aurora_core::lyrics::{find_active_line, parse_lrc, LyricLine, LyricLineMatch};
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub enum AppRoute {
+    #[default]
     Discover,
     Search,
     Library,
@@ -23,12 +24,6 @@ pub enum AppRoute {
     Playlist(i64),
     Settings,
     Lyrics,
-}
-
-impl Default for AppRoute {
-    fn default() -> Self {
-        Self::Discover
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -89,16 +84,11 @@ impl Default for DspSettings {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum WindowDisplayMode {
+    #[default]
     Normal,
     MiniPlayer,
-}
-
-impl Default for WindowDisplayMode {
-    fn default() -> Self {
-        Self::Normal
-    }
 }
 
 pub struct AppState {
