@@ -2,6 +2,8 @@
 
 本文件只记录已提交的工程变化，不代替真机验收结论。
 
+> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库 `git rev-list --count --all` = 18，根提交即本轮基线 `c856e56`，这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
+
 ## 2026-09-27
 
 - `56ac2a8` M6：抽出宿主无关 `aurora-core`，保留 Electron N-API 契约，并新增独立 Tauri v2 双绑定验证壳。
@@ -28,9 +30,10 @@
 - 工作区：单音源检索失败不再谎报成「没有结果」——`src/renderer/src/stores/search.ts` 的 `search()` 补上 catch 与 `searchError` 状态（带请求世代守卫），`src/renderer/src/views/SearchView.vue` 加错误横幅与重试按钮，并把四个结果区的空态守卫改为 `keyword && !searchError`。原实现只有 `try/finally`，主进程 `requireProvider` 抛出的「未注册的音源 provider」会逃逸成 unhandledrejection。
 - 工作区：新增 `.github/workflows/verify.yml`（windows-latest + Node 22），把 `npm run verify` 放进 CI；`npm ci --ignore-scripts` 跳过打包专用的 electron-builder 原生重建。
 - 工作区：`.gitignore` 忽略 `*.tsbuildinfo`——`tsconfig.node.json` 与 `tsconfig.web.json` 都是 `composite: true`，typecheck 会在仓库根留增量编译缓存。
-- 工作区：清零七个 crate 的既有 `cargo clippy --all-targets` 诊断共 87 处——`crates/aurora-audio/src/dsp.rs` 的 `approx_constant` 是 deny 级，此前该 crate 的 clippy 直接以 `error: approximate value of 2f32::sqrt(2)` 结束编译，现改用 `std::f32::consts::SQRT_2`；三处 `too_many_arguments` 保留为 `#[allow]` 并就地写明外部契约理由（渲染层实参表 / N-API 参数表 / Tauri 命令绑定键），不做结构体打包。
+- 工作区：清零七个 crate 的既有 `cargo clippy --all-targets` 诊断共 87 处——`crates/aurora-audio/src/dsp.rs` 的 `approx_constant` 是 deny 级，此前该 crate 的 clippy 直接以 `error: approximate value of `f{32, 64}::consts::SQRT_2` found` 结束编译（实测复现），现改用 `std::f64::consts::SQRT_2`；三处 `too_many_arguments` 保留为 `#[allow]` 并就地写明外部契约理由（渲染层实参表 / N-API 参数表 / Tauri 命令绑定键），不做结构体打包。
 - 工作区：清掉 56 个文本文件在工作树里的 CRLF（`.gitattributes` 只改属性声明、不会重写既有工作树文件；对内容未变的文件 `git checkout -- <file>` 同样不改写）。转换后 `git status` 归零、`git add -A` 无差异，说明索引本来就是 LF，故不产生提交。此项使 `npx eslint .` 的 `prettier/prettier` warning 从 15561 条降到 1553 条（CRLF 类 14095 条归零）。
 
+- 打包链路实测（不产生仓库改动，`dist/`、`out/` 均在 `.gitignore` 内）：`npm run build`（electron-vite，4.44s）、`npx electron-builder --dir`、`npx electron-builder --win nsis` 三步均退出码 0，产出 `dist/kunyin-desktop-1.1.0-setup.exe`（98,706,655 B，sha256 `3fa3829fe69ca57ef6b8aac1a382ab199aae722fcb42bcb6d7456d7e3fd03db6`）与 `.blockmap`；全程离线复用 `%LOCALAPPDATA%\electron` 与 `electron-builder` 既有缓存。安装与真机使用仍未验证，故不宣称安装包可用。打包产物已实际启动验收：`dist/win-unpacked/kunyin-desktop.exe` 起得来，可见窗口 `坤音neo` 1020×660 与 `桌面歌词` 544×248，启动日志 `renderer-console` 0 条；NSIS 安装包仍未双击安装、未从安装路径启动、未在干净机器验收、未做真机播放；已用 `7za l` 列载荷 + `7za x` 解到临时目录与 `dist/win-unpacked` 全量比对替代核对（83 文件一一对应、83 个 sha256 全部相同、解压 317,894,257 B，含 211,232,768 B 的 `kunyin-desktop.exe`、23,621,689 B 的 `app.asar`（sha256 `7f46a1cc…39a8b`，内为 `kunyin-desktop@1.1.0`）、`aurora-native.win32-x64-msvc.node` 与 `autoeq`/`better-sqlite3` prebuilds），即「安装器里装的就是这次构建产物」已验，安装器本体仍未运行；另查明本机 2026-10-10 旧安装的卸载注册项 `UninstallString` 指向不存在的 `Uninstall.exe`（实际为 `Uninstall kunyin-desktop.exe`），属既有坏项，本轮未动。
 
 ## 后续
 
