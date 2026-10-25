@@ -221,6 +221,7 @@ async function cyclePlayMode(): Promise<void> {
   align-items: center;
   gap: 12px;
   padding: 8px 12px 6px;
+  border-top: 1px solid var(--glass-border);
 }
 .progress {
   position: absolute;
@@ -267,7 +268,7 @@ async function cyclePlayMode(): Promise<void> {
   flex: none;
   height: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
   border: 1px solid color-mix(in srgb, var(--color-font) 8%, transparent);

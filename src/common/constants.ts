@@ -200,6 +200,10 @@ export const WINDOW_SIZE_LIST: readonly WindowSizeItem[] = [
   { id: 6, name: '巨大', width: 1700, height: 1070 }
 ] as const
 
+/** 无级窗口尺寸的宽高上下限（px） */
+export const WINDOW_WIDTH_RANGE = { min: 828, max: 1920 } as const
+export const WINDOW_HEIGHT_RANGE = { min: 540, max: 1200 } as const
+
 /** 界面字体大小档位（px；LX 为 html font-size，本应用经 #app zoom 实现整体缩放） */
 export const FONT_SIZE_LIST: readonly { id: number; name: string }[] = [
   { id: 14, name: '更小' },

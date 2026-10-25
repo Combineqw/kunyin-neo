@@ -4,7 +4,7 @@
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { DEFAULT_SETTINGS, WINDOW_SIZE_LIST, type AppSettings, type DeepPartial } from '@common'
+import { DEFAULT_SETTINGS, type AppSettings, type DeepPartial } from '@common'
 import { applyTheme, setComfortLevel, setCustomThemes, setThemeFps } from '../theme/apply'
 import { applyAppFont } from '../composables/useFonts'
 import { applyAnimationPack } from '../animation/apply'
@@ -15,8 +15,16 @@ function applyFontZoom(fontSize: number): void {
   document.documentElement.style.setProperty('--app-zoom', String(fontSize / 16))
 }
 
-// 上次已应用的窗口尺寸档位；仅在实际变化时才 setSize，避免覆盖用户手动拉伸的窗口
-let lastWindowSizeId: number | null = null
+// 上次已应用的窗口尺寸；仅在实际变化时才 setSize，避免覆盖用户手动拉伸的窗口
+let lastWindowSize: { width: number; height: number } | null = null
+
+/** 应用无级窗口尺寸：首次只记录不调用，之后仅在宽高确实变化时才调整窗口 */
+function applyWindowSize(size: { width: number; height: number }): void {
+  const last = lastWindowSize
+  lastWindowSize = { width: size.width, height: size.height }
+  if (!last || (last.width === size.width && last.height === size.height)) return
+  void window.api.window.setSize(size.width, size.height)
+}
 
 /** 把外观类设置应用到 DOM（主题变量 + 字体 + 缩放）。幂等，可在任意变更后重放。 */
 function applyAppearance(s: AppSettings): void {
@@ -28,11 +36,7 @@ function applyAppearance(s: AppSettings): void {
   applyAppFont(s.appearance.appFont)
   applyFontZoom(s.appearance.fontSize)
   applyAnimationPack(s.behavior.animationPackId, s.behavior.customAnimationPack)
-  if (lastWindowSizeId !== null && lastWindowSizeId !== s.appearance.windowSizeId) {
-    const conf = WINDOW_SIZE_LIST.find((i) => i.id === s.appearance.windowSizeId)
-    if (conf) void window.api.window.setSize(conf.width, conf.height)
-  }
-  lastWindowSizeId = s.appearance.windowSizeId
+  applyWindowSize(s.appearance.windowSize)
 }
 
 /** 同 lx-music-desktop 的 disableAnimation：关闭后即时停用全局 CSS 动画与过渡。 */

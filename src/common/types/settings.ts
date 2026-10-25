@@ -75,8 +75,8 @@ export interface AppSettings {
     lang: string
     /** 软件界面字体（字体族名，空=跟随系统默认字体栈） */
     appFont: string
-    /** 窗口尺寸档位（WINDOW_SIZE_LIST 下标） */
-    windowSizeId: number
+    /** 主窗口尺寸（无级，px） */
+    windowSize: { width: number; height: number }
     /** 界面字体大小 px（14~19，经 #app zoom 实现整体缩放） */
     fontSize: number
     /** 界面亮度档位（护眼）：standard 不改动，soft/softer 压暗浅色主题的大面积亮面 */
@@ -361,7 +361,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     customThemes: [],
     lang: 'zh-cn',
     appFont: '',
-    windowSizeId: 3,
+    windowSize: { width: 1114, height: 718 },
     fontSize: 16,
     comfortLevel: 'standard'
   },

@@ -527,7 +527,7 @@ export interface WindowApi {
     fullscreen(enabled?: boolean): Promise<boolean>
     /** 原生全屏状态变化（含 Esc 退出） */
     onFullscreenChange(cb: (fullscreen: boolean) => void): Unsubscribe
-    /** 按档位尺寸调整窗口（设置页窗口尺寸选择） */
+    /** 按无级尺寸调整主窗口（设置页窗口尺寸滑杆） */
     setSize(width: number, height: number): Promise<void>
     /** 移动无边框窗口（播放器页拖拽空白区域） */
     moveBy(deltaX: number, deltaY: number): void

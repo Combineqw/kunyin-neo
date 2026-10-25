@@ -94,6 +94,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 真机播放核对：点「播放全部」后 `kunyin://stream/<hash>` 回 `206 audio/mpeg`；`src/renderer/src/stores/player.ts:95` 的 `new Audio()` 从不入 DOM，故 `document.querySelectorAll('audio')` 恒为 0（早先判「没播放」是探针假阴性）；正确探针是 CDP `Runtime.evaluate(HTMLAudioElement.prototype)` → `Runtime.queryObjects` → `callFunctionOn` 里 `captureStream()` 喂 `AudioContext` + `AnalyserNode`（fftSize 2048），8 次 `getFloatTimeDomainData` 的 RMS `0.0998…0.5477`、峰值 `0.2571…1.011`，`currentTime` 4 s → 8 s；本机音频端点 `扬声器 (Realtek High Definition Audio)` 状态 OK。未验：用耳朵确认扬声器真的响（无法监听系统输出）。
 - 旧安装残留：本机 2026-10-10 的 `%LOCALAPPDATA%\Programs\kunyin-desktop`（`app.asar` 62,659,722 B / sha256 `6d0060c1…cf36`）在首次安装时被 NSIS `uninstallOldVersion` 宏静默删除（`node_modules\app-builder-lib\templates\nsis\include\installUtil.nsh:142` 读旧键 `UninstallString` → `:224` `ExecWait` → `:227` TryInPlace → `:241` DoesNotExist，目录被删而键未清），`HKCU\...\Uninstall\KunyinNeo` 现指向已不存在的目录；本轮未修也未删（键导出在 `installer-verify\uninstall-key.reg`），旧开始菜单 `昆音\`、`鏄嗛煶\` 下 4 个死链同样保留未动。
 
+## 2026-10-25 主窗口无级尺寸与视觉细则批（事实记录）
+
+按用户指示「上下条颜色对不齐，圆角小了，窗口尺寸改成无级切换」执行，代码改动 19 个文件（`git diff --shortstat` 18 改 1 新增：275 insertions(+), 73 deletions(-) 外加未跟踪的 `scripts/window-size-slider-tests.mjs`）。
+
+- 上下条配色：`src/renderer/src/layouts/MainLayout.vue:39`/`:52` 撤掉 `glass-thin`/`glass-surface` 叠加，改由 `src/renderer/src/components/AppToolbar.vue:139` 的 `border-bottom`、`src/renderer/src/components/PlayerBar.vue:224` 的 `border-top` 各出一条 1px 发丝线；浅色/深色两套主题下五段区域的众数颜色分别统一为 `rgb(248,248,245)` / `rgb(37,37,39)`。
+- 圆角：`MainLayout.vue:102` 24px、:112 26px（主面板更大，刻意不同级），`PlaylistCard.vue:32` 18px、`DetailHeader.vue:87` 20px、`PlayerBar.vue:271` 与 `SongRow.vue:304` 12px、`BaseBtn.vue:21` 回 `var(--form-radius)`（`assets/base.css:50` = 10px）。
+- 无级窗口尺寸：设置字段 `windowSize: { width, height }`（`src/common/types/settings.ts:79`，默认 1114x718 在 :364）替代 `windowSizeId`；区间常量 `src/common/constants.ts:203-205`；设置页两条 range 滑杆（`SettingBasic.vue:149-176`，`@input` 实时 `setSize`、`@change` 才落盘）；主进程在 `src/main/windows/main.ts:69-73`、`src/main/ipc/handlers/window.ts:29-30`、`src/main/store/settings.ts:41` 的 `clampWindowSize`（`load()` :215 / `updateSettings()` :276）三处夹紧；旧 `windowSizeId` 在 `src/main/store/settings.ts:124-129` 迁移后删除，`WINDOW_SIZE_LIST` 仅剩迁移在用。
+- 滑杆上限跟随屏幕工作区：`SettingBasic.vue:33-43` 用 `window.screen.availWidth/availHeight` 与区间常量取交集作 `:max`（:158/:172）。起因是实测请求 `{1920,1200}` 实得 `1920x1104`（OS 截断）而界面仍显示并落盘 1200 px；修复后同一探针读到高度滑杆 `{min:540, max:1104}`。
+- 复跑命令：`npm run lint:gate`、`npm run typecheck`、`npm run build`、`npm run test`（18 段，末段 `npm run test:window-size`）、`git diff --check`，本轮实测均退出码 0。新增 `scripts/window-size-slider-tests.mjs` 做过反向对照：把 `:max="maxWidth"` 改回裸 `WINDOW_WIDTH_RANGE.max` 后以断言失败退出 1，还原后退出 0。
+- 运行态验收用真实 Electron 进程 + CDP 探针完成，脚本放在仓库外（`..\probe-artifacts`）以免被 `eslint .` 扫到；`@input` 跟手（1114→1002 且未落盘）、`@change` 落盘、重启还原、旧档位 `windowSizeId: 0` 迁移为 829x541 均已实测。未做：干净机器验收、用耳朵确认出声。
+
 ## 下一步建议
 
 下一步进入 M50：纯 Rust 原生 GUI 架构落地与端到端音频调度接管（Pure Rust Native GUI Architecture & End-to-End Audio Session Takeover）。根据终极形态战略规划，全面剥离 Electron 进程，使用纯 Rust 原生 GUI（基于 slint / iced 或 windows-rs 纯原生界面体系）直接绑定 `aurora-audio`、`aurora-player` 与 `aurora-library`，彻底告别 Web/WebView，形成真正的 100% 纯 Rust 独立现代化音乐播放器安装包。每个切片都要保留旧路径、加入确定性回归、升级 `MEMORY.md`，并单独提交和普通推送。

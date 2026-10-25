@@ -36,7 +36,7 @@ watch(
     <div class="aurora-backdrop" aria-hidden="true" />
     <AppAside class="area-aside glass-surface glass-thin" />
     <div class="area-main glass-surface glass-regular">
-      <AppToolbar class="glass-thin" />
+      <AppToolbar />
       <main class="view scroll">
         <div class="view-content">
           <RouterView v-slot="{ Component, route: viewRoute }">
@@ -49,7 +49,7 @@ watch(
         </div>
         <span v-if="wipeKey" :key="wipeKey" class="route-wipe" aria-hidden="true" />
       </main>
-      <PlayerBar class="glass-surface glass-thin" />
+      <PlayerBar />
     </div>
   </div>
 </template>
@@ -99,7 +99,7 @@ html.theme-dark[data-theme^='aurora'] .aurora-backdrop {
   flex: none;
   width: var(--width-aside);
   height: 100%;
-  border-radius: 20px;
+  border-radius: 24px;
   overflow: hidden;
 }
 .area-main {
@@ -109,7 +109,7 @@ html.theme-dark[data-theme^='aurora'] .aurora-backdrop {
   display: flex;
   flex-direction: column;
   background-color: var(--glass-regular-background);
-  border-radius: 22px;
+  border-radius: 26px;
   box-shadow: var(--glass-shadow);
   border: 1px solid var(--glass-border);
   overflow: hidden;

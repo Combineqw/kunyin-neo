@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.61 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.62 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -28,7 +28,33 @@
   v5.25 M24 Rust QMC2 分块解密记档：2026-10-02；v5.26 M25 Rust 下载解密降内存记档：2026-10-02；
   v5.27 M26 Rust FTS5 本地曲库搜索记档：2026-10-02；v5.28 M27 运行时桥接降压记档：2026-10-02；
   v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
-  v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25）
+  v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
+  v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25）
+
+◆ M61 上下条配色对齐、圆角上调与主窗口无级尺寸 (Toolbar/Player Color Alignment, Radius Uplift & Continuous Window Sizing)（2026-10-25，事实与回执）
+- 用户核心指示：“现在进行到哪一步了，上下条颜色对不齐，圆角小了，窗口尺寸改成无级切换”：
+  · ① 上下条配色对不齐：`src/renderer/src/layouts/MainLayout.vue:39`/`:52` 撤掉 `<AppToolbar>`、`<PlayerBar>` 上叠加的 `glass-thin`/`glass-surface`（两层玻璃叠出比内容区更白的第三条带），改由 `src/renderer/src/components/AppToolbar.vue:139` 的 `border-bottom: 1px solid var(--glass-border)` 与 `src/renderer/src/components/PlayerBar.vue:224` 的 `border-top` 各出一条发丝线分隔；
+  · ② 圆角小了：`src/renderer/src/layouts/MainLayout.vue:102` 侧栏 20px→24px、:112 主面板 22px→26px（主面板更大，刻意不同级）；`src/renderer/src/components/PlaylistCard.vue:32` 14px→18px、`src/renderer/src/components/DetailHeader.vue:87` 18px→20px、`src/renderer/src/components/PlayerBar.vue:271` 与 `src/renderer/src/components/SongRow.vue:304` 10px→12px；`src/renderer/src/components/BaseBtn.vue:21` 统一回 `var(--form-radius)`（`src/renderer/src/assets/base.css:50` = 10px）；
+  · ③ 窗口尺寸无级切换：`src/common/types/settings.ts:79` 的 `windowSizeId: number` 换成 `windowSize: { width: number; height: number }`（默认 `{ width: 1114, height: 718 }`，:364），区间常量在 `src/common/constants.ts:203-205`（`WINDOW_WIDTH_RANGE { min: 828, max: 1920 }` / `WINDOW_HEIGHT_RANGE { min: 540, max: 1200 }`），设置页 `src/renderer/src/views/settings/SettingBasic.vue:149-176` 换成两条 `type="range"` 滑杆——`@input` 只调 `window.api.window.setSize` 实时跟手、`@change` 才 `store.update` 落盘，拖动过程不写盘；
+- 主进程三处入口统一夹紧，旧档位一次性迁移：
+  · `src/main/windows/main.ts:69-73`（建窗）与 `src/main/ipc/handlers/window.ts:29-30`（收 IPC）用 `Math.max(min, Math.min(max, v))` 夹到区间后再 `setBounds`；
+  · `src/main/store/settings.ts:41` 的 `clampWindowSize` 在 `load()`（:215）与 `updateSettings()`（:276）各夹一次，缺省/非有限数回退默认尺寸；
+  · `src/main/store/settings.ts:124-129` 按 `WINDOW_SIZE_LIST` 把旧 `windowSizeId` 解析成像素尺寸后 `delete` 旧键；`rg windowSizeId src/` 至此只剩该迁移块 3 处（:124/:125/:129），`WINDOW_SIZE_LIST` 也只剩迁移在用；
+  · 渲染层 `src/renderer/src/stores/settings.ts:18-28` 的 `applyWindowSize` 首次只记录、之后仅在宽高确实变化时才 `setSize`，避免每次设置回读都把用户手拉的窗口弹回去；
+- 修复「滑杆上限超出屏幕工作区」的粗糙点（本轮巡检中实测发现）：
+  · 现象：向 IPC 请求 `{1920, 1200}`，实得 `1920x1104`（OS 按工作区高度截断），而滑杆照样显示并落盘 1200 px，即界面在说谎；
+  · 改法：`src/renderer/src/views/settings/SettingBasic.vue:33-43` 用 `window.screen.availWidth/availHeight` 与常量区间取交集作 `:max`（:158/:172），初值、`watch` 回填、拖动三条路径统一过 `clampDraftSize`；选它而非改主进程回读实际 bounds（后者要动三层、收益小）；
+  · 修复后同一探针：高度滑杆 `{min: 540, max: 1104}`、文案「高度 1104 px」，宽度仍 1920（本机 `availWidth` 2048 内未被误砍）；
+- 自动化测试与质量门禁：
+  · 新增 `scripts/window-size-slider-tests.mjs`（`npm run test:window-size`，纳入 `test` 链；`test` 由 17 段变 18 段）：源码级断言覆盖区间常量、设置字段与默认值、`clampDraftSize` 的每条赋值路径、滑杆交互契约（`@input` 不写设置 / `@change` 写设置 / 渲染层未引 `electron`）、主进程三处夹紧与旧档位迁移；
+  · 反向对照非恒真：把 :158 改回裸 `WINDOW_WIDTH_RANGE.max` 后该脚本以 `宽度滑杆的 :max 不能直接绑 WINDOW_WIDTH_RANGE.max（会给出 OS 截断得到的不可达值）` 退出 1，还原后退出 0；
+  · `scripts/m38-apple-design-tests.mjs` 与 `scripts/m48-apple-design-ui-refinements-tests.mjs` 的圆角断言同步改到新字面量；
+  · `npm run lint:gate`、`npm run typecheck`、`npm run build`、`npm run test`（18 段）、`git diff --check` 均退出码 0；
+- 真机（Electron 实进程 + CDP）复核，探针脚本不入库：
+  · 浅色段落带众数颜色 toolbar / view-top / view-mid / view-low / player 全为 `rgb(248,248,245)`，深色（`themeId=black`）全为 `rgb(37,37,39)`；工具栏与播放条 computed `backdrop-filter` 为 none、无 `glass-*` class，发丝线分别为浅色 0.8px `color-mix(...10%)` 与深色 0.8px `rgba(255,255,255,0.12)`；
+  · 滑杆实测：`#basic_window_size` 两条 range 的 min/max/step = 828/1920/1 与 540/1104/1；`@input` 把宽度设 1000 后 `outerWidth` 由 1114 变 1002 且未落盘，`@change` 后 `settings.json` 出现 `"windowSize":{"width":1000,"height":640}` 且旧 `windowSizeId` 已消失，重启同一 user-data-dir 还原为 1000x640；
+  · 旧档位迁移实测：手写 `{"appearance":{"windowSizeId":0}}` 后启动得 829x541（夹到 min 828x540 + 1px 边框）；
+  · 本批边界：只记录事实与实测数据，不构成所有者验收通过结论；用耳朵确认出声、干净机器验收仍未做。
 
 ◆ M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环 (Local Music Fuzzy Matcher Engine & Download File Header Sniffing Downsink to Rust)（2026-10-11，事实与回执）
 - 用户核心指示：“我说基于全功能桌面版的基础上，慢慢迁移到rust，纯rust版效果令人感到失望”、“继续将全功能版的重度后台业务迁移至 Rust”：

@@ -301,7 +301,7 @@ function onSelect(key: string): void {
   flex: none;
   width: 48px;
   height: 48px;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   background: var(--color-primary-background);
   border: 1px solid color-mix(in srgb, var(--color-font) 6%, transparent);

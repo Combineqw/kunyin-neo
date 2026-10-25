@@ -3,8 +3,22 @@
  *
  * 存于 `userData/data/settings.json`。敏感凭据不走这里，后续用 safeStorage 单独加密。
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { DEFAULT_SETTINGS, type AppSettings, type DeepPartial } from '@common'
+import {
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  writeFileSync
+} from 'node:fs'
+import {
+  DEFAULT_SETTINGS,
+  WINDOW_HEIGHT_RANGE,
+  WINDOW_SIZE_LIST,
+  WINDOW_WIDTH_RANGE,
+  type AppSettings,
+  type DeepPartial
+} from '@common'
 import { appDataPath } from '../core/paths'
 import { nativeReadSettings, nativeWriteSettings } from '../native/bridge'
 
@@ -21,6 +35,22 @@ function isObject(v: unknown): v is Record<string, unknown> {
 function clampSetting(value: unknown, fallback: number, min: number, max: number): number {
   const numberValue = typeof value === 'number' && Number.isFinite(value) ? value : fallback
   return Math.max(min, Math.min(max, numberValue))
+}
+
+/** 把无级窗口尺寸夹到允许区间；缺省或格式损坏时回退默认尺寸 */
+function clampWindowSize(settings: AppSettings): void {
+  const fallback = DEFAULT_SETTINGS.appearance.windowSize
+  const raw = settings.appearance.windowSize as unknown
+  const size = isObject(raw) ? raw : fallback
+  settings.appearance.windowSize = {
+    width: clampSetting(size.width, fallback.width, WINDOW_WIDTH_RANGE.min, WINDOW_WIDTH_RANGE.max),
+    height: clampSetting(
+      size.height,
+      fallback.height,
+      WINDOW_HEIGHT_RANGE.min,
+      WINDOW_HEIGHT_RANGE.max
+    )
+  }
 }
 
 /** 深拷贝设置值：避免 DEFAULT_SETTINGS 的嵌套对象被调用方按引用共享 */
@@ -57,7 +87,10 @@ function load(): AppSettings {
   }
   try {
     const nativeRaw = nativeReadSettings(path)
-    const raw = typeof nativeRaw === 'string' && nativeRaw.length > 0 ? nativeRaw : readFileSync(path, 'utf-8')
+    const raw =
+      typeof nativeRaw === 'string' && nativeRaw.length > 0
+        ? nativeRaw
+        : readFileSync(path, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     const merged = deepMerge(DEFAULT_SETTINGS, parsed) as AppSettings
     // M35: migrate the former second mini-player window to the single desktop
@@ -87,6 +120,13 @@ function load(): AppSettings {
       merged.player.equalizerFilters = []
       merged.player.equalizerPreampDb = 0
       merged.player.equalizerCustomProfiles = []
+    }
+    // 旧 windowSizeId 档位迁移为无级尺寸
+    const legacySizeId = (parsed.appearance as Record<string, unknown> | undefined)?.windowSizeId
+    if (typeof legacySizeId === 'number') {
+      const conf = WINDOW_SIZE_LIST.find((i) => i.id === legacySizeId)
+      if (conf) merged.appearance.windowSize = { width: conf.width, height: conf.height }
+      delete (merged.appearance as unknown as Record<string, unknown>).windowSizeId
     }
     // v3 → 当前：SRS 风格音效字段由默认值补齐，默认关闭，避免改变旧用户的原声行为。
     merged.player.srsEnabled = !!merged.player.srsEnabled
@@ -172,15 +212,13 @@ function load(): AppSettings {
     if (merged.behavior.themeFps !== null) {
       merged.behavior.themeFps = clampSetting(merged.behavior.themeFps, 60, 0, 144)
     }
+    clampWindowSize(merged)
     merged.version = DEFAULT_SETTINGS.version
     return merged
   } catch (error) {
     // 文件存在但读不出/解析不了：先保护原文件，再回退默认值，避免随后的 updateSettings 静默覆盖用户数据。
     backupCorruptSettings(path)
-    console.warn(
-      `[settings] 配置读取失败，已备份原文件 ${path} 并使用默认设置：`,
-      error
-    )
+    console.warn(`[settings] 配置读取失败，已备份原文件 ${path} 并使用默认设置：`, error)
     return cloneValue(DEFAULT_SETTINGS)
   }
 }
@@ -235,6 +273,7 @@ export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
     10,
     100
   )
+  clampWindowSize(cache)
   persist(cache)
   return cache
 }

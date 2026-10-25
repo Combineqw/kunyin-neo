@@ -84,7 +84,7 @@ const cachedCover = computed(() => coverUrl(props.cover))
   display: flex;
   align-items: center;
   justify-content: center;
-  border-radius: 18px;
+  border-radius: 20px;
   overflow: hidden;
   color: var(--color-font-label);
   background: var(--color-primary-background);

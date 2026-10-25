@@ -5,7 +5,7 @@ import { app, BrowserWindow, Menu, shell } from 'electron'
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
-import { IpcChannels, WINDOW_SIZE_LIST } from '@common'
+import { IpcChannels, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE } from '@common'
 import { appEvent } from '../core/events'
 import { installWindowBoundary } from './navigation-guard'
 
@@ -64,13 +64,17 @@ export function createMainWindow(): BrowserWindow {
   }
 
   const settings = getSettings()
-  // 按设置中的窗口尺寸档位创建（对应设置页"窗口尺寸"选项）
-  const sizeConf =
-    WINDOW_SIZE_LIST.find((i) => i.id === settings.appearance.windowSizeId) ?? WINDOW_SIZE_LIST[3]
+  // 按设置中的无级窗口尺寸创建，并夹在允许的宽高区间内
+  const windowSize = settings.appearance.windowSize
+  const width = Math.max(WINDOW_WIDTH_RANGE.min, Math.min(WINDOW_WIDTH_RANGE.max, windowSize.width))
+  const height = Math.max(
+    WINDOW_HEIGHT_RANGE.min,
+    Math.min(WINDOW_HEIGHT_RANGE.max, windowSize.height)
+  )
 
   const win = new BrowserWindow({
-    width: sizeConf.width,
-    height: sizeConf.height,
+    width,
+    height,
     resizable: process.platform === 'linux' && settings.behavior.startInFullscreen,
     maximizable: false,
     fullscreenable: true,
