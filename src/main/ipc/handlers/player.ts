@@ -13,7 +13,7 @@ import { handle } from '../helpers'
 import { getProvider } from '../../providers'
 import { resolveMediaInfo as resolveMedia, invalidateMediaUrl } from '../../providers/getUrl'
 import { registerAudioStream } from '../../audio/protocol'
-import { getCachedLyric, setCachedLyric } from '../../cache/lyricCache'
+import { getCachedLyric, setCachedLyric, setCachedLyricMiss } from '../../cache/lyricCache'
 import { getRedirect } from '../../store/library'
 import { getKgFallbackLyric } from '../../providers/kg/lyric'
 import {
@@ -176,14 +176,23 @@ export function registerPlayerHandlers(): void {
       return fallback
     }
 
+    let providerFailed = false
     let lyric =
       target.type === 'local'
         ? { ...EMPTY_LYRIC }
         : ((await getProvider(target.type)
             ?.getLyric(target)
-            .catch(() => ({ ...EMPTY_LYRIC }))) ?? { ...EMPTY_LYRIC })
+            .catch(() => {
+              providerFailed = true
+              return { ...EMPTY_LYRIC }
+            })) ?? { ...EMPTY_LYRIC })
     if (!hasMainLyric(lyric)) lyric = await loadKgFallback(target)
 
+    if (providerFailed && !hasMainLyric(lyric)) {
+      // 请求本身失败（断网/超时）不等于「确实没歌词」：只记待重试，避免一次断网就把空词永久落盘。
+      setCachedLyricMiss(target)
+      return lyric
+    }
     // 空歌词也缓存（负缓存）；fallbackVersion 防止旧负缓存挡住新回退，同时避免反复搜词。
     setCachedLyric(target, lyric)
     return lyric

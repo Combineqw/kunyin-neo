@@ -1793,7 +1793,21 @@ export function nativeNetworkPlanStreamRange(
     // fallback
   }
   const step = Math.max(64 * 1024, chunkSize)
-  const end = totalBytes > 0 ? Math.min(startByte + step - 1, totalBytes - 1) : startByte + step - 1
+  // Mirrors crates/aurora-core/src/network.rs::plan_stream_range; the two must
+  // stay arithmetically identical or the N-API contract has two answers.
+  if (totalBytes > 0 && startByte >= totalBytes) {
+    return {
+      start: startByte,
+      end: startByte,
+      length: 0,
+      range_header: '',
+      is_final: true
+    }
+  }
+  const end =
+    totalBytes > 0
+      ? Math.max(startByte, Math.min(startByte + step - 1, totalBytes - 1))
+      : startByte + step - 1
   return {
     start: startByte,
     end,

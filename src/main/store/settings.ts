@@ -79,6 +79,84 @@ function deepMerge(base: unknown, patch: unknown): unknown {
   return out
 }
 
+/**
+ * 设置的不变量归一化。
+ *
+ * 读盘（load）与增量更新（updateSettings）都必须走这里，否则两条路径会各自维护一套
+ * 略有差异的取值规则，落盘值与内存值迟早对不上。
+ *
+ * @param settings 待归一化的完整设置；就地修改并返回同一对象。
+ * @param rawPlayer 磁盘上的 player 原始值，用来区分「显式写了 irsWetPercent」与「只存了旧字段
+ *   irsDryPercent」；增量更新可省略，此时按内存中的现行 wet 值处理。
+ * @returns 归一化后的同一个设置对象。
+ */
+export function normalizeSettings(
+  settings: AppSettings,
+  rawPlayer?: Record<string, unknown>
+): AppSettings {
+  const player = settings.player
+  player.srsEnabled = !!player.srsEnabled
+  player.srsIntensity = clampSetting(
+    player.srsIntensity,
+    DEFAULT_SETTINGS.player.srsIntensity,
+    0,
+    100
+  )
+  player.srsBass = clampSetting(player.srsBass, DEFAULT_SETTINGS.player.srsBass, 0, 100)
+  player.srsVoice = clampSetting(player.srsVoice, DEFAULT_SETTINGS.player.srsVoice, 0, 100)
+  player.srsTreble = clampSetting(player.srsTreble, DEFAULT_SETTINGS.player.srsTreble, 0, 100)
+  player.srsSpace = clampSetting(player.srsSpace, DEFAULT_SETTINGS.player.srsSpace, 0, 100)
+  player.srsLimiter = player.srsLimiter !== false
+  player.irsEnabled = player.irsEnabled === true
+  player.miniPlayerOpacity = clampSetting(
+    player.miniPlayerOpacity,
+    DEFAULT_SETTINGS.player.miniPlayerOpacity,
+    10,
+    100
+  )
+  player.volume = clampSetting(player.volume, DEFAULT_SETTINGS.player.volume, 0, 1)
+  const hasWetPercent = typeof (rawPlayer ?? player).irsWetPercent === 'number'
+  const legacyDry = clampSetting(
+    player.irsDryPercent,
+    DEFAULT_SETTINGS.player.irsDryPercent,
+    0,
+    100
+  )
+  player.irsWetPercent = clampSetting(
+    hasWetPercent ? player.irsWetPercent : 100 - legacyDry,
+    DEFAULT_SETTINGS.player.irsWetPercent,
+    0,
+    100
+  )
+  // 保留旧字段的镜像值，避免旧备份或外部读取者看到互相矛盾的干湿比例。
+  player.irsDryPercent = 100 - player.irsWetPercent
+  player.replayGainEnabled = player.replayGainEnabled === true
+  player.replayGainMode = player.replayGainMode === 'album' ? 'album' : 'track'
+  player.replayGainPreampDb = clampSetting(
+    player.replayGainPreampDb,
+    DEFAULT_SETTINGS.player.replayGainPreampDb,
+    -12,
+    12
+  )
+  player.replayGainMaxDb = clampSetting(
+    player.replayGainMaxDb,
+    DEFAULT_SETTINGS.player.replayGainMaxDb,
+    0,
+    12
+  )
+  const profiles = Array.isArray(player.irsProfiles) ? player.irsProfiles : []
+  player.irsProfiles = profiles.filter((profile) => profile.id !== 'builtin-srs-normal-headphone')
+  player.irsProfileId = typeof player.irsProfileId === 'string' ? player.irsProfileId : ''
+  if (!player.irsProfiles.some((profile) => profile.id === player.irsProfileId)) {
+    player.irsProfileId = ''
+    player.irsEnabled = false
+  }
+  if (settings.behavior.themeFps !== null) {
+    settings.behavior.themeFps = clampSetting(settings.behavior.themeFps, 60, 0, 144)
+  }
+  return settings
+}
+
 function load(): AppSettings {
   const path = filePath()
   if (!existsSync(path)) {
@@ -129,89 +207,8 @@ function load(): AppSettings {
       delete (merged.appearance as unknown as Record<string, unknown>).windowSizeId
     }
     // v3 → 当前：SRS 风格音效字段由默认值补齐，默认关闭，避免改变旧用户的原声行为。
-    merged.player.srsEnabled = !!merged.player.srsEnabled
-    merged.player.srsIntensity = clampSetting(
-      merged.player.srsIntensity,
-      DEFAULT_SETTINGS.player.srsIntensity,
-      0,
-      100
-    )
-    merged.player.srsBass = clampSetting(
-      merged.player.srsBass,
-      DEFAULT_SETTINGS.player.srsBass,
-      0,
-      100
-    )
-    merged.player.srsVoice = clampSetting(
-      merged.player.srsVoice,
-      DEFAULT_SETTINGS.player.srsVoice,
-      0,
-      100
-    )
-    merged.player.srsTreble = clampSetting(
-      merged.player.srsTreble,
-      DEFAULT_SETTINGS.player.srsTreble,
-      0,
-      100
-    )
-    merged.player.srsSpace = clampSetting(
-      merged.player.srsSpace,
-      DEFAULT_SETTINGS.player.srsSpace,
-      0,
-      100
-    )
-    merged.player.srsLimiter = merged.player.srsLimiter !== false
-    merged.player.irsEnabled = merged.player.irsEnabled === true
-    merged.player.miniPlayerOpacity = clampSetting(
-      merged.player.miniPlayerOpacity,
-      DEFAULT_SETTINGS.player.miniPlayerOpacity,
-      10,
-      100
-    )
-    const rawPlayer = (parsed.player ?? {}) as Record<string, unknown>
-    merged.player.volume = clampSetting(merged.player.volume, DEFAULT_SETTINGS.player.volume, 0, 1)
-    const hasWetPercent = typeof rawPlayer.irsWetPercent === 'number'
-    const legacyDry = clampSetting(
-      merged.player.irsDryPercent,
-      DEFAULT_SETTINGS.player.irsDryPercent,
-      0,
-      100
-    )
-    merged.player.irsWetPercent = clampSetting(
-      hasWetPercent ? merged.player.irsWetPercent : 100 - legacyDry,
-      DEFAULT_SETTINGS.player.irsWetPercent,
-      0,
-      100
-    )
-    // 保留旧字段的镜像值，避免旧备份或外部读取者看到互相矛盾的干湿比例。
-    merged.player.irsDryPercent = 100 - merged.player.irsWetPercent
-    merged.player.replayGainEnabled = merged.player.replayGainEnabled === true
-    merged.player.replayGainMode = merged.player.replayGainMode === 'album' ? 'album' : 'track'
-    merged.player.replayGainPreampDb = clampSetting(
-      merged.player.replayGainPreampDb,
-      DEFAULT_SETTINGS.player.replayGainPreampDb,
-      -12,
-      12
-    )
-    merged.player.replayGainMaxDb = clampSetting(
-      merged.player.replayGainMaxDb,
-      DEFAULT_SETTINGS.player.replayGainMaxDb,
-      0,
-      12
-    )
-    const profiles = Array.isArray(merged.player.irsProfiles) ? merged.player.irsProfiles : []
-    merged.player.irsProfiles = profiles.filter(
-      (profile) => profile.id !== 'builtin-srs-normal-headphone'
-    )
-    merged.player.irsProfileId =
-      typeof merged.player.irsProfileId === 'string' ? merged.player.irsProfileId : ''
-    if (!merged.player.irsProfiles.some((profile) => profile.id === merged.player.irsProfileId)) {
-      merged.player.irsProfileId = ''
-      merged.player.irsEnabled = false
-    }
-    if (merged.behavior.themeFps !== null) {
-      merged.behavior.themeFps = clampSetting(merged.behavior.themeFps, 60, 0, 144)
-    }
+    // hasWetPercent 依赖磁盘上的 rawPlayer（缺省 irsWetPercent 时按旧的 dry 反推），故把它单独传进去。
+    normalizeSettings(merged, (parsed.player ?? {}) as Record<string, unknown>)
     clampWindowSize(merged)
     merged.version = DEFAULT_SETTINGS.version
     return merged
@@ -265,14 +262,7 @@ export function getSettings(): AppSettings {
  * @returns 合并并落盘后的完整设置快照。
  */
 export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
-  cache = deepMerge(getSettings(), patch) as AppSettings
-  cache.player.volume = clampSetting(cache.player.volume, DEFAULT_SETTINGS.player.volume, 0, 1)
-  cache.player.miniPlayerOpacity = clampSetting(
-    cache.player.miniPlayerOpacity,
-    DEFAULT_SETTINGS.player.miniPlayerOpacity,
-    10,
-    100
-  )
+  cache = normalizeSettings(deepMerge(getSettings(), patch) as AppSettings)
   clampWindowSize(cache)
   persist(cache)
   return cache

@@ -286,11 +286,11 @@ export class SyncListBridge {
   }
 
   private replacePlaylist(pid: number, lxSongs: Json[], removeMissing: boolean): void {
-    const existing = new Map<string, { id: number; source: string }>()
+    const existing = new Map<string, MusicItem>()
     for (const { songJson } of store.queryPlaylistSongsRaw(pid)) {
       const item = safeParse(songJson)
       if (!item) continue
-      existing.set(getMusicItemKey(item), { id: item.id, source: item.type })
+      existing.set(getMusicItemKey(item), item)
     }
 
     const now = Date.now()
@@ -312,8 +312,12 @@ export class SyncListBridge {
     }
 
     if (removeMissing && existing.size > 0) {
-      for (const song of existing.values()) {
-        store.removeFromPlaylistDirect(pid, song.id, song.source)
+      for (const item of existing.values()) {
+        // 表达不了 ≠ 远端删了：songToJson 导出不出的条目（local/joox 等）本轮本来就进不了远端列表，
+        // 不能因为「列表里没有」就当作远端已删除，否则一次整表覆盖就把本地歌单清空。
+        const song = songToJson(item)
+        if (song.id == null || song.source == null) continue
+        store.removeFromPlaylistDirect(pid, item.id, item.type)
       }
     }
   }

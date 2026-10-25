@@ -1001,9 +1001,15 @@ export function removeTask(taskKey: string, deleteFile = false): void {
   activeControllers.get(taskKey)?.abort()
   activeControllers.delete(taskKey)
   const t = tasks.get(taskKey)
-  if (t && deleteFile && t.filePath && existsSync(t.filePath)) {
+  if (t && deleteFile && t.filePath) {
     try {
       unlinkSync(t.filePath)
+    } catch {
+      /* ignore */
+    }
+    // .tmp 不依赖最终文件是否存在：暂停/失败/等待中的任务可能只留下临时文件，一并清掉。
+    try {
+      unlinkSync(`${t.filePath}.tmp`)
     } catch {
       /* ignore */
     }

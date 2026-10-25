@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { getMainWindow } from '../../windows/main'
 import { handle } from '../../ipc/helpers'
+import { applySettingsChanged } from '../../ipc/handlers/settings'
 import { getSettings, updateSettings } from '../../store/settings'
 import * as store from '../../store/library'
 import { songFromJson } from '../sync/codec'
@@ -169,7 +170,9 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
   }
 
   if (options.restoreSettings && root.settings) {
-    updateSettings(root.settings)
+    const restored = updateSettings(root.settings)
+    // 恢复是全量覆盖，等价于整份 settings 的 patch：广播与代理重设必须和普通设置变更走同一个出口
+    applySettingsChanged(restored, root.settings)
     result.settingsRestored = true
   }
 
