@@ -112,6 +112,16 @@ done
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 ```
 
+### 2.3 首启播放运行态复验（2026-10-25 追加）
+
+用真实 Electron 进程 + CDP（探针放在仓库外 `..\probe-artifacts`，避免被 `eslint .` 扫到）双击 `.song-row` 播放一首本地 flac，读回三处客观读数：
+
+- 主进程真值在跑：`window.api.nativeAudio.snapshot()` 连续返回 `{status: "playing", positionMs: 2521 → 5031 → 7531 → 10041 → 12561, droppedFrames: 0}`；`nativePlayer.snapshot()` 同步报 `sourceFormat 44100/2 → outputFormat 192000/2`。
+- 界面当时是坏的：播放条 `0:02 / --:--`、进度条 `scaleX(0)`，而秒数确实在走（0:02→0:12）。两层原因：① `src/renderer/src/stores/player.ts:160` 只在 `snapshot.durationMs != null` 时把原生时长写回 `duration`；② `crates/aurora-audio/src/sink.rs` 的 `SinkInternalState.duration_frames` 是死字段（:223 声明、:298 构造 `None`、:513 读取派生 `durationMs`，全文件无写入点），故 `durationMs` 恒 `null`，无标签/下载曲目（`item.duration` 为 0）在原生路径下永远 `--:--`。
+- 修复与复验：worker 解码首块时在同一把 decoder 锁内取 `dec.info().duration_frames`（`crates/aurora-audio/src/sink.rs:604-608`），并在既有 state 锁块里 `if guard.duration_frames.is_none()` 只写一次（`:629-630`），锁序保持 decoder→state。`npm run native:build` 重建后同一探针读到 `0:02 / 6:01`、`scaleX(0.00556021)` → `scaleX(0.0221772)`，主进程 `durationMs: 361677`。回归断言加在 `scripts/m43-native-audio-pump-tests.mjs:86`（未解码仍 `null`）与 `:107-110`（解码后等于按帧数换算的毫秒）。
+- 连带修掉两处 FLAC 缺陷（本轮 `npm run verify` 先挂在 m59 才查出）：`scripts/m59-rust-heavy-backend-tests.mjs:149-152` 的夹具缺 STREAMINFO 块头长度字节，被 `crates/aurora-core/src/download.rs:311-331` 按契约拒收导致断言恒 `null`；`src/main/modules/download/manager.ts:176` 的 TS 兜底把 3 字节块长按 4 字节读，实测真实 flac 得 8708 而非 34——原生模块缺席时该兜底对每个真实 FLAC 都返回 `null`。
+- 边界：本条只证到「解码器在推进、界面时长与进度条恢复」；**不证**「扬声器里确实有声音」（本会话无法监听系统输出），也不构成干净机器验收结论。门禁 `npm run test:m43` / `test:m59` / `test:safety` / `verify`（18 段）均退出码 0。
+
 ---
 
 ## 3. 新增测试与条款数总表
