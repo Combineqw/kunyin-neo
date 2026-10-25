@@ -83,12 +83,12 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 ## 2026-10-25 全仓巡检与缺陷修复批（事实记录）
 
-本批次按「先看开发文档、再检修 bug 与写得蠢的地方、改法自行决定」执行，覆盖 14 个主题批次、79 个已跟踪文件修改与 19 个新增文件（共 98 个代码/工程文件，`git diff --shortstat` = 9663 insertions(+), 856 deletions(-)；连同两处记档与本报告合计 101 个文件，另含本报告与两处记档）；逐条明细（文件:行号 / 改前 / 改后 / 为什么 / 对应测试名）与负向对照记录见仓库根 `kunyin-neo-remediation-report-2026-10-25.md`。
+本批次按「先看开发文档、再检修 bug 与写得蠢的地方、改法自行决定」执行，覆盖 14 个主题批次、79 个已跟踪文件修改与 19 个新增文件（共 98 个代码/工程文件，`git diff --shortstat` = 9665 insertions(+), 856 deletions(-)；连同两处记档与本报告合计 101 个文件，另含本报告与两处记档）；逐条明细（文件:行号 / 改前 / 改后 / 为什么 / 对应测试名）与负向对照记录见仓库根 `kunyin-neo-remediation-report-2026-10-25.md`。
 
 - 新增 13 套安全回归脚本并聚合为 `npm run test:safety`（本轮新建的 script，13 段；`test` 链由基线 16 段变 17 段），`npm run verify` 经 `npm run test` 自动覆盖；`scripts/preflight.mjs` 只校验 native 产物与 `out/renderer/index.html` 是否就绪，缺产物时提示改用 `npm run verify:full`，不自动构建。
 - 复跑命令：`npm run verify`（全链）、`npm run test:safety`（仅安全回归）、`cargo test --manifest-path crates/aurora-audio/Cargo.toml --lib`、`cargo test --manifest-path crates/aurora-core/Cargo.toml --lib`。本轮实测：`npm run verify`、`npm run test`、`npx vue-tsc -p tsconfig.web.json --noEmit`、`npx tsc -p tsconfig.node.json --noEmit`、`npx eslint --quiet src`、`git diff --check` 均退出码 0；`cargo test` 六 crate 全绿（aurora-audio 48 / aurora-core 70 / aurora-native 5 / aurora-app 25 / aurora-library 5 / aurora-player 3，均 0 failed）；七个 crate 的 `cargo clippy --all-targets`（先 `touch` 源文件强制重检）均 0 条诊断。
 - 已知未做项：`src/main/providers/kw/index.ts` 的 11 处 `.catch(() => '')` 未动（改动会变更渲染层空态契约，需产品先定义「无结果」与「失败」的展示约定）；本地音乐 `filePath` 的媒体根目录白名单需产品定义根目录后才能落地。`cargo clippy` 的既有诊断已不再是遗留项：87 处（aurora-audio 11 / aurora-core 14 / aurora-native 4 / aurora-app 56 / aurora-library 1 / src-tauri 1）经「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条比对（全部命中）确认为历史遗留后，在第 13 个提交 `126d635` 里一次性清零，七个 crate 现均 0 诊断。
-- 本批已拆成 14 个本地提交（基线 `c856e56`，10 个代码/测试批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正，代码 tip 是 clippy 批 `126d635`；仓库未配置 remote，未推送）；未做端到端打包、未改动 `PROJECT_STATUS.md`（该文件在仓库中并不存在）。提交后复跑 `npm run verify` 退出码 0；拆分完成时对 12 个提交逐个 `git checkout --detach` 复跑 `npm run verify` 亦均为 0（此后文档订正只 amend tip，前 11 个提交 hash 未变）。上列数据只记录事实，不构成本项目的验收通过结论。
+- 本批已拆成 16 个本地提交（基线 `c856e56`，10 个代码/测试批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正三批，代码 tip 是 clippy 批 `126d635`；仓库未配置 remote，未推送）；未做端到端打包、未改动 `PROJECT_STATUS.md`（该文件在仓库中并不存在）。提交后复跑 `npm run verify` 退出码 0；拆分完成时对 12 个提交逐个 `git checkout --detach` 复跑 `npm run verify` 亦均为 0（此后文档订正只 amend tip，前 11 个提交 hash 未变）。上列数据只记录事实，不构成本项目的验收通过结论。
 
 ## 下一步建议
 

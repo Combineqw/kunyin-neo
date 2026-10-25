@@ -2,8 +2,8 @@
 
 - 交付时间：2026-10-25（本机系统时钟）
 - 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
-- 基线提交：`c856e56`；本轮改动已拆成**14 个本地提交**（`c856e56..HEAD`，按报告 §4 的批次分组：A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」+「记档统计口径订正」；仓库未配置 remote，未推送）
-- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**纯代码与工程改动 98 个文件**（79 改 + 19 新增，`git diff --shortstat c856e56 HEAD -- . ':(exclude)kunyin-neo-remediation-report-2026-10-25.md' ':(exclude)MEMORY.md' ':(exclude)DEVELOPMENT_HANDOFF.md'` = **9663 insertions(+), 856 deletions(-)**，含 `CHANGELOG.md`），另 3 个是本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 两处记档（其插入行数随本报告自身内容变动，故不并计）。提交后 `git status --porcelain` 为 **0 项**
+- 基线提交：`c856e56`；本轮改动已拆成**16 个本地提交**（`c856e56..HEAD`，按报告 §4 的批次分组：A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」+「记档统计口径订正（三批：统计口径、格式化债留档、提交数收敛）」；仓库未配置 remote，未推送）
+- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**纯代码与工程改动 98 个文件**（79 改 + 19 新增，`git diff --shortstat c856e56 HEAD -- . ':(exclude)kunyin-neo-remediation-report-2026-10-25.md' ':(exclude)MEMORY.md' ':(exclude)DEVELOPMENT_HANDOFF.md'` = **9665 insertions(+), 856 deletions(-)**，含 `CHANGELOG.md`），另 3 个是本报告与 `MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 两处记档（其插入行数随本报告自身内容变动，故不并计）。提交后 `git status --porcelain` 为 **0 项**
 - 本报告只记录事实与证据，**不代替项目所有者下验收结论**
 
 ---
@@ -19,7 +19,7 @@
 - 用户原话（父会话 USER#2）：`继续开发这个项目，先检修bug以及写的很蠢的地方自己决定是否改掉，怎么改，先看开发文档！`
 - 用户随后（父会话 USER#7/USER#8）：`和我对话用中文，我先睡觉了` —— 因此**全程没有向用户提问，所有决策由我按「最小风险 + 可回归验证」原则自行作出并在此记录理由**。
 - 全程遵守 `DEVELOPMENT_HANDOFF.md` 末段「提交纪律」：不 force push、不提交密钥/真实音乐素材/`target`/`node_modules`/`dist`/`out`/`work`、不修改 `PROJECT_STATUS.md`（补一句事实：该文件在仓库里并不存在，`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无输出；这条纪律只是照录 `DEVELOPMENT_HANDOFF.md:101`）。
-- **提交粒度已按批次拆分**：`c856e56` 之后共 14 个提交，逐个批次对应 §4 的小节（A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正）。拆分这一步本身只改提交粒度、不改文件内容（拆分前后 `HEAD^{tree}` 均为 `67a6530c9cabf60f704b946bc4e4fb2394497725`）；此后又做了一次真实的**内容修复**（CRLF 可移植性，见 §8）、几轮文档订正与整批 clippy 清零，因此 tip tree 已不同于拆分完成时。与拆分完成点（`a4ebe85`，tree `67a6530c…`）相比，差异共 22 个文件：新增 1 个（`.gitattributes`），修改 21 个（15 个 Rust 源码 + 4 个文档 `CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md`、`MEMORY.md`、本报告 + 2 个脚本 `scripts/native-core-safety-tests.mjs`、`scripts/renderer-lifecycle-tests.mjs`）。（tip tree 哈希随每次文档订正自变，故此处只引用拆分点这个稳定值，可按 `git diff --name-only a4ebe85 HEAD` 复核。）仓库未配置 remote，因此**没有推送**；是否追加到远端由所有者决定。
+- **提交粒度已按批次拆分**：`c856e56` 之后共 16 个提交，逐个批次对应 §4 的小节（A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正三批）。拆分这一步本身只改提交粒度、不改文件内容（拆分前后 `HEAD^{tree}` 均为 `67a6530c9cabf60f704b946bc4e4fb2394497725`）；此后又做了一次真实的**内容修复**（CRLF 可移植性，见 §8）、几轮文档订正与整批 clippy 清零，因此 tip tree 已不同于拆分完成时。与拆分完成点（`a4ebe85`，tree `67a6530c…`）相比，差异共 22 个文件：新增 1 个（`.gitattributes`），修改 21 个（15 个 Rust 源码 + 4 个文档 `CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md`、`MEMORY.md`、本报告 + 2 个脚本 `scripts/native-core-safety-tests.mjs`、`scripts/renderer-lifecycle-tests.mjs`）。（tip tree 哈希随每次文档订正自变，故此处只引用拆分点这个稳定值，可按 `git diff --name-only a4ebe85 HEAD` 复核。）仓库未配置 remote，因此**没有推送**；是否追加到远端由所有者决定。
 
 ---
 
@@ -321,7 +321,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `src/main/providers/kw/index.ts` 里 11 处 `.catch(() => '')`（实测行号 `:102`、`:116`、`:133`、`:147`、`:160`、`:184`、`:245`、`:287`、`:305`、`:354`、`:368`） | **未改** | 这是各 provider 自己的降级策略（风控、超时都走这条路），改成抛错会改变整个 `kw` 音源的 UI 契约（列表页会突然大面积报错）。**打算怎么做**：应当给 `BaseProvider` 加统一的「部分失败」返回结构（`{ items, degraded: true, reason }`），让 UI 能把「部分结果 + 降级原因」一起显示，而不是二选一。这需要渲染层配合改造，不适合在本轮无人值守时动。 |
 | `filePath` 目录白名单 | **未做** | 需要产品先定义「媒体根目录」的范围（是否允许用户把下载目录设到 `D:\\` 根、是否允许网络路径）。没有这个定义就硬编码白名单，会直接让现有用户「下载到自定义目录」失效。**方向**：在 settings 里加 `mediaRoots: string[]`，`resolveDownloadDir` 与本地扫描都以它为边界。 |
 | `cargo clippy` 的既有诊断 | **已清零** | 原为 87 处（aurora-audio 11、aurora-core 14、aurora-native 4、aurora-app 56、aurora-library 1、src-tauri 1），已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过确认为历史遗留后，在第 13 个提交 `126d635` 里一次性清掉（改法见 §4.11）。其中 `crates/aurora-audio/src/dsp.rs:207` 的 `let q = 1.41421356;` 已换成 `std::f32::consts::SQRT_2` —— 该常量就是 `1.41421356` 的逐位等价写法，`crates/aurora-audio/src/dsp.rs` 的 8 条单测仍全绿，因此这里**不需要**再挂「留待听感验证」。仍有一条仍成立的观察：`.github/workflows/verify.yml` 不跑 `cargo clippy`，所以 clippy 回归目前只由人工/本报告保证，未进 CI。 |
-| 推送到远端 | **未做** | 仓库未配置 remote（`git remote -v` 空），无法推送。提交粒度**已拆成 14 个批次提交**（10 个代码/测试批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正）；拆分动作本身保持了 tree 哈希不变（拆分点 `a4ebe85` 的 tree 为 `67a6530c…`），其后的 CRLF 修复、文档订正与 clippy 清零使 tip tree 偏离该值（与拆分点相比差异 22 个文件，见 §1 第 4 条）。 |
+| 推送到远端 | **未做** | 仓库未配置 remote（`git remote -v` 空），无法推送。提交粒度**已拆成 16 个批次提交**（10 个代码/测试批 + 回归基础设施 + 文档 + clippy 清零 + 记档订正三批）；拆分动作本身保持了 tree 哈希不变（拆分点 `a4ebe85` 的 tree 为 `67a6530c…`），其后的 CRLF 修复、文档订正与 clippy 清零使 tip tree 偏离该值（与拆分点相比差异 22 个文件，见 §1 第 4 条）。 |
 | 端到端跑一次打包与安装 | **未做** | `npm run verify` 只覆盖 preflight + lint + typecheck + 单测；`npm run verify:full` 会先做原生构建与 renderer 构建。本轮改动没有触及构建脚本的产物布局，但**没有实际产出安装包**，也就不宣称安装包可用。 |
 | 代码格式化存量债（`cargo fmt --check` / `prettier`） | **未改** | 两项实测：① `cargo fmt --check` 在 `HEAD` 上共 **234 处**需重排（aurora-audio 26、aurora-core 61、aurora-native 12、aurora-app 135、src-tauri 4，aurora-library 与 aurora-player 均为 0），在基线 `c856e56` 上同口径是 **214 处**——说明本项目从未跑过 rustfmt，其中 **20 处是本文这批新引入的**，分布在 10 个文件（`crates/aurora-core/src/download.rs` 8vs2、`crates/aurora-audio/src/stream_decoder.rs` 3vs0、`crates/aurora-audio/src/sink.rs` 12vs10、`crates/aurora-core/src/settings_io.rs` 2vs0、`crates/aurora-core/src/lyrics.rs` 3vs1、`crates/aurora-app/src/window.rs` 92vs91、`crates/aurora-audio/src/cache.rs` 1vs0、`crates/aurora-audio/src/lib.rs` 2vs1、`crates/aurora-core/src/provider.rs` 28vs27、`crates/aurora-native/src/lib.rs` 12vs11）；② `npx eslint .` 有 **1553 条 warning**，全部是 `prettier/prettier`，分布在 45 个文件，其中 `src/common/domain/autoeq.ts` 一个文件占 **1298 条**（它是按 JSON 形态书写的 AutoEq 耳机补偿曲线数据表，双引号 + 4 空格缩进，仓库内没有生成脚本，`src/common/index.ts` 与 `src/renderer/src/views/settings/SettingPlay.vue` 引用它）。**为什么不改**：两者都不改语义、也不改质量，但全量格式化会往这批审计提交里掺 20 个 Rust 文件 + 45 个前端文件的纯空白 diff，使「哪些是修 bug、哪些是排版」失去可辨认性；而且「本项目不跑 rustfmt」是既有约定，属于项目所有者的政策决定，不该由本轮代改。**反向条件**：若要把 `cargo fmt --check` 或 `prettier --check` 加进 `.github/workflows/verify.yml` 做门禁，必须先把这两笔债一次清完（否则 CI 一上线就是满屏红），那时这是两个独立提交。另需知道：`npm run lint:gate` 用的是 `eslint --cache --quiet .`，`--quiet` 只报 error 不报 warning，所以这 1553 条 warning **永远不会**让 `npm run verify` 变红——这是既有设计，不是缺陷。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
@@ -394,7 +394,7 @@ git status --porcelain
 - 文档记档 2 个：`MEMORY.md`（追加 M60 条目与 v5.61 版本行，并把首行标题由 v5.60 升至 v5.61 — 2026-10-25）、`DEVELOPMENT_HANDOFF.md`（插入「2026-10-25 全仓巡检与缺陷修复批（事实记录）」小节）
 - 新增文档 1 个：`kunyin-neo-remediation-report-2026-10-25.md`（即本报告，随本轮提交入库）
 
-本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后，纯代码与工程部分为 **98 个文件（79 改 + 19 新增）、9663+/856-**，连同两处记档与本报告合计 **101 个文件**。
+本轮提交后 `git status --porcelain` 为 **0 项**；剔除本报告与两处记档后，纯代码与工程部分为 **98 个文件（79 改 + 19 新增）、9665+/856-**，连同两处记档与本报告合计 **101 个文件**。
 
 体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
