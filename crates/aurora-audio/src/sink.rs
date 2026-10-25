@@ -442,6 +442,15 @@ impl NativeAudioSink {
             // reporting a failure for audio the caller had just moved away
             // from.
             state.last_error = None;
+            // A seek is the replay path the play gate promises. `Ended` used to
+            // be a one-way door — only stop() cleared it — so play() kept
+            // answering "seek to replay" for a seek that could never leave
+            // `Ended`. Land on Paused, not Playing: play() keeps its gate, the
+            // caller still has to ask for playback. Every other state is left
+            // alone, so seeking during playback never pauses the stream.
+            if state.status == NativeSinkStatus::Ended {
+                state.status = NativeSinkStatus::Paused;
+            }
         }
         wake.notify_all();
         Ok(())

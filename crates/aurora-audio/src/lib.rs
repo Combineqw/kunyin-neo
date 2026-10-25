@@ -400,6 +400,13 @@ impl SharedPcmQueue {
         self.consumed_frames.load(Ordering::Relaxed)
     }
 
+    pub fn volume_state(&self) -> (f32, bool) {
+        (
+            f32::from_bits(self.gain_bits.load(Ordering::Relaxed)),
+            self.muted.load(Ordering::Relaxed),
+        )
+    }
+
     pub fn set_volume(&self, volume: f32, muted: bool) {
         let volume = if volume.is_finite() {
             volume.clamp(0.0, 1.0)
@@ -739,18 +746,22 @@ impl NativeOutputController {
         if was_running {
             let _ = self.pause();
         }
+        // Volume and mute are carried by the queue's atomics, not by the
+        // stream, so the freshly opened controller would otherwise start at
+        // full volume with mute cleared.
+        let (volume, muted) = self.queue.volume_state();
         let capacity = self.queue.capacity_frames();
         let new_controller = Self::open_device(target_device_name, exclusive, capacity)?;
+        new_controller.queue.set_volume(volume, muted);
 
-        self.format = new_controller.format;
-        self.device_name = new_controller.device_name;
-        self.requested_device_name = new_controller.requested_device_name;
-        self.device_fell_back = new_controller.device_fell_back;
-        self.is_exclusive = new_controller.is_exclusive;
-        #[cfg(windows)]
-        {
-            self.stream = new_controller.stream;
-        }
+        // The whole controller is replaced in one assignment, never field by
+        // field: the cpal callback closes over the *new* controller's queue, so
+        // `queue` has to move together with `stream`. Copying every field but
+        // the queue left producers pushing into a queue nothing drains — silent
+        // output, a frozen position and a sink worker stuck on a full queue.
+        // Volume and mute have to cross the swap for the same reason: they live
+        // on the queue's atomics, not on the stream.
+        *self = new_controller;
 
         if was_running {
             self.start()?;
