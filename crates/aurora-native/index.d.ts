@@ -161,9 +161,13 @@ export declare function downloadWrite(id: number, chunk: Buffer): string
 export declare function downloadCommit(id: number): string
 export declare function downloadAbort(id: number): boolean
 /**
- * Decrypt a downloaded QMC2 file in place with a bounded native buffer.
- * The file length is unchanged; each chunk is transformed using its absolute
- * encrypted offset so map and RC4 streams match the HTTP protocol path.
+ * Decrypt a downloaded QMC2 file with a bounded native buffer.
+ *
+ * 解密结果先写到同目录临时文件，容器校验通过之后才 rename 覆盖原文件。
+ * 原地改写（打开原文件 read+write 再逐块覆盖）没有回滚点：中途失败或进程被杀，
+ * 用户的原始 .mflac 就是半解密的垃圾，且不可回滚。
+ * 失败一律返回 false 而不是抛错 —— 调用方 src/main/modules/download/manager.ts:558
+ * 用返回值决定是否走 TS 回退路径；抛错会让整个下载任务失败，而原文件其实完好。
  */
 export declare function audioDecryptQmc2File(path: string, ekey: string): boolean
 /** Preserve the JSON-string API consumed by the Electron bridge and shadow tests. */
@@ -244,8 +248,16 @@ export declare function networkValidateProxy(enable: boolean, host: string, port
 export declare function lyricsParseSyllables(lrcText: string): string
 /** Compute real-time karaoke syllable progress within a line. */
 export declare function lyricsComputeSyllableProgress(lineJson: string, timeMs: number): string
-/** Render structured desktop lyric frame with progress, color palette, and typography. */
-export declare function lyricsRenderDesktopFrame(mainLine: string, subLine: string | undefined | null, progress: number, activeColor: string, normalColor: string, bgOpacity: number, textOpacity: number, fontSize: number, isPlaying: boolean): string
+/**
+ * Render structured desktop lyric frame with progress, color palette, and typography.
+ *
+ * `weight` / `shadow_opacity` / `stroke_width` 以前在这里写死 600 / 0.72 / 2，
+ * 渲染层想改字重、阴影或描边就只能改 Rust 重编译，等于这三个值对 JS 不可见。
+ * 现在由调用方传：默认语义仍是 600（CSS font-weight 常规档）、
+ * 0.72（阴影不透明度 0..1）、2（描边像素 0..12），越界值由
+ * `compute_desktop_lyric_appearance` 统一 clamp。
+ */
+export declare function lyricsRenderDesktopFrame(mainLine: string, subLine: string | undefined | null, progress: number, activeColor: string, normalColor: string, bgOpacity: number, textOpacity: number, fontSize: number, isPlaying: boolean, weight: number, shadowOpacity: number, strokeWidth: number): string
 /** Normalize music text using Rust unicode-aware normalizer. */
 export declare function matcherNormalizeMusicText(text: string): string
 /** Check if two artist strings match (equality or containment). */

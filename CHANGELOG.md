@@ -47,6 +47,14 @@
 
 - 本轮实测：`npm run lint:gate`、`npm run typecheck`、`npm run build`、`npm run test`（18 段）、`git diff --check` 均退出码 0；浅色与深色两套主题、以及滑杆上限修复的前后对照，都在真实 Electron 进程里用 CDP 读过 computed style 与像素统计复核（探针脚本不入库）。不构成所有者验收通过结论。
 
+## 2026-10-25 原生音频 Sink 时长与 FLAC 解析批
+
+- 工作区：原生 Sink 首次上报真实时长——`crates/aurora-audio/src/sink.rs` 的 `SinkInternalState.duration_frames` 此前只有三处（:223 声明、:298 构造为 `None`、:513 读取派生 `durationMs`），**永无写入点**，于是 `NativeSinkSnapshot.duration_ms` 恒为 `null`；渲染层 `src/renderer/src/stores/player.ts:160` 的 `if (snapshot.durationMs != null)` 从不成立，无标签/下载曲目（`item.duration` 为 0）在原生解码路径下总时长永远 `--:--`、进度条永远 `scaleX(0)`。现在 worker 解码首块时在同一把 decoder 锁内取 `dec.info().and_then(|info| info.duration_frames)`（:604-608），并在既有 state 锁块里 `if guard.duration_frames.is_none()` 只写一次（:629-630）——锁序仍是 decoder→state，不引入锁套锁。
+- 工作区：`scripts/m43-native-audio-pump-tests.mjs` 补原生时长回归——:86 断言未解码时 `snap0.durationMs` 仍为 `null`，:107-110 断言解码后等于 `Math.floor(wavFrames * 1000 / 44100)`；:89 的帧数按 `(wavBuf.length - 44) / 4` 算，因为合成 WAV 声明为 16-bit stereo、一帧 4 字节（按 `/2` 算会把 1200 样本读成 600ms 的两倍）。这条断言在修前恒失败、修后 `npm run test:m43` 退出 0。
+- 工作区：修掉 `src/main/modules/download/manager.ts:176` 的 FLAC 兜底——FLAC 块头是 1 字节标志/类型加 **3 字节**大端长度，原实现按 4 字节读会把 `buf[8]`（STREAMINFO 体首字节 = min block size，真实文件恒非 0）一起读进来：实测 `D:/text/Haunt Muskie - C418.flac` 头 42 字节为 `66 4c 61 43 00 00 00 22 04 00 04 00 00…`，按 4 字节读得 8708 而非 34，即原生模块缺席时这条兜底对**每一个真实 FLAC** 都返回 `null`、音质标签直接消失。改为按 3 字节读，与 `crates/aurora-core/src/download.rs:311-331` 的 `parse_flac_streaminfo_tag_bytes` 同一套契约；修后同文件原生与 TS 兜底输出对齐（真实文件 `[24Bit-44.1kHz]`、人造 16-bit 夹具 `[16Bit-44.1kHz]`、无块头夹具两边都 `null`）。
+- 工作区：`scripts/m59-rust-heavy-backend-tests.mjs:149-152` 的 FLAC 夹具补上 STREAMINFO 块头那三个长度字节——原夹具只写 `fLaC` magic 与偏移 18..21 的采样率位，块头 4..8 全 0 被解析器按契约判成长度 0 ≠ 34 而直接拒收，该断言恒 `null` 属夹具自伤而非产品缺陷。相应地在 `scripts/native-core-safety-tests.mjs:252-257` 增正负双向守卫（既有 `assert.match(/readUIntBE\(5, 3\) !== 34/)` 也有 `assert.doesNotMatch(/readUInt32BE\(5\)/)`）——注意负向字面量断言扫的是整个 `manager.ts` 源码，注释里写出被禁字面量同样会命中，故注释只描述「按 4 字节读」而不复写代码形态。
+- 本轮实测：`npm run test:m43`、`npm run test:m59`、`npm run test:safety`、`npm run verify`（18 段）、`git diff --check` 均退出码 0；真机 Electron + CDP 复核（探针手工构造 `duration: 0` 的条目模拟无标签曲目）读到播放条 `0:02 / 6:01`、`scaleX(0.00556021)`，主进程 `nativeAudio.snapshot()` 同步报 `durationMs: 361677`。未做：干净机器验收、用耳朵确认出声——本轮不构成所有者验收通过结论。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

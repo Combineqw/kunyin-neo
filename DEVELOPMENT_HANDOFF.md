@@ -105,6 +105,15 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 复跑命令：`npm run lint:gate`、`npm run typecheck`、`npm run build`、`npm run test`（18 段，末段 `npm run test:window-size`）、`git diff --check`，本轮实测均退出码 0。新增 `scripts/window-size-slider-tests.mjs` 做过反向对照：把 `:max="maxWidth"` 改回裸 `WINDOW_WIDTH_RANGE.max` 后以断言失败退出 1，还原后退出 0。
 - 运行态验收用真实 Electron 进程 + CDP 探针完成，脚本放在仓库外（`..\probe-artifacts`）以免被 `eslint .` 扫到；`@input` 跟手（1114→1002 且未落盘）、`@change` 落盘、重启还原、旧档位 `windowSizeId: 0` 迁移为 829x541 均已实测。未做：干净机器验收、用耳朵确认出声。
 
+## 2026-10-25 原生 Sink 时长上报与 FLAC 兜底批（事实记录）
+
+- 原生 Sink 上报真实时长：`crates/aurora-audio/src/sink.rs` 的 `SinkInternalState.duration_frames` 此前是死字段（:223 声明、:298 构造 `None`、:513 读取派生 `durationMs`，无任何写入点），`NativeSinkSnapshot.duration_ms` 恒 `null`。现 worker 解码首块时在同一把 decoder 锁内取 `dec.info().and_then(|info| info.duration_frames)`（:604-608），并在既有 state 锁块里 `if guard.duration_frames.is_none()` 只写一次（:629-630），锁序保持 decoder→state。
+- 界面后果与恢复：`src/renderer/src/stores/player.ts:160` 只在 `snapshot.durationMs != null` 时写回 `duration`，故无标签/下载曲目（`item.duration` 为 0）在原生路径下总时长永远 `--:--`、进度条永远 `scaleX(0)`（`PlayerBar.vue:127` 的 `duration <= 0` 判 `disabled`，:42-45 的 `fmt` 回 `--:--`）。修后真机 CDP 读到 `0:02 / 6:01`、`scaleX(0.00556021)` → `scaleX(0.0221772)`，主进程同步报 `durationMs: 361677`。
+- FLAC 兜底修复：`src/main/modules/download/manager.ts:176` 把 3 字节块长按 4 字节读（`readUInt32BE(5)` → `readUIntBE(5, 3)`），4 字节读会连 `buf[8]`（STREAMINFO 体首字节 = min block size，真实文件恒非 0）一起读进来。实测 `D:/text/Haunt Muskie - C418.flac` 头 42 字节 `66 4c 61 43 00 00 00 22 04 00 04 00 00…`：4 字节读 8708、3 字节读 34 —— 原生模块缺席时这条兜底对每一个真实 FLAC 都返回 `null`。
+- m59 夹具自伤：`scripts/m59-rust-heavy-backend-tests.mjs:149-152` 补 STREAMINFO 块头长度字节；原夹具块头 4..8 全 0，被 `crates/aurora-core/src/download.rs:311-331` 按契约拒收，断言恒 `null`。`scripts/native-core-safety-tests.mjs:252-257` 加正负双向守卫（负向断言会扫注释，注释里不得复写被禁字面量）。
+- 复跑命令：`npm run test:m43`、`npm run test:m59`、`npm run test:safety`、`npm run verify`（18 段）、`git diff --check`，本轮实测均退出码 0；新增断言做过反向对照——修前 `snap1.durationMs` 为 `null` 时 m43 断言失败。
+- 未做：干净机器验收、用耳朵确认出声。`crates/aurora-native/index.d.ts` 是 `npm run native:build` 的生成物刷新，随本批一并提交。
+
 ## 下一步建议
 
 下一步进入 M50：纯 Rust 原生 GUI 架构落地与端到端音频调度接管（Pure Rust Native GUI Architecture & End-to-End Audio Session Takeover）。根据终极形态战略规划，全面剥离 Electron 进程，使用纯 Rust 原生 GUI（基于 slint / iced 或 windows-rs 纯原生界面体系）直接绑定 `aurora-audio`、`aurora-player` 与 `aurora-library`，彻底告别 Web/WebView，形成真正的 100% 纯 Rust 独立现代化音乐播放器安装包。每个切片都要保留旧路径、加入确定性回归、升级 `MEMORY.md`，并单独提交和普通推送。

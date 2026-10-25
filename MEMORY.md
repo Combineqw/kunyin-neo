@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.62 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.63 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -29,7 +29,24 @@
   v5.27 M26 Rust FTS5 本地曲库搜索记档：2026-10-02；v5.28 M27 运行时桥接降压记档：2026-10-02；
   v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
-  v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25）
+  v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25）
+
+◆ M62 原生 Sink 时长上报与 FLAC 兜底修复 (Native Sink Duration Reporting & FLAC Fallback Repair)（2026-10-25，事实与回执）
+- 起因：首启播放运行态验收（真机 Electron + CDP）发现播放条一直显示 `0:02 / --:--` 且进度条恒 `scaleX(0)`，而主进程 `nativeAudio.snapshot()` 明明报 `status: playing`、`positionMs` 在推进、`droppedFrames` 为 0。逐层排查后确认是两个独立缺陷叠在一起：
+  · ① 渲染层 `src/renderer/src/stores/player.ts:160` 只在 `snapshot.durationMs != null` 时把原生时长写回 `duration`，原生侧恒 `null` 时回落到 :662 赋的 `item.duration`；曲目若没有标签时长（下载/无标签曲目为 0），`PlayerBar.vue:127` 的 `duration <= 0` 就把进度条判成 `disabled`、:42-45 的 `fmt` 把总时长渲染成 `--:--`。
+  · ② 原生侧真的一直报 `null`：`crates/aurora-audio/src/sink.rs` 的 `SinkInternalState.duration_frames` 全文件仅 :223 声明、:298 构造为 `None`、:513 读取派生 `durationMs` 三处，**从来没有写入点**，是死字段。
+- 修复（`crates/aurora-audio/src/sink.rs`）：
+  · worker 循环 :599-608 把解码与取时长收进同一把 decoder 锁——`let (decode_step, decoded_duration_frames) = { let mut dec = decoder_arc.lock()...; let step = dec.decode_next_chunk(); let duration_frames = dec.info().and_then(|info| info.duration_frames); (step, duration_frames) };`，真值来自 `crates/aurora-audio/src/stream_decoder.rs:631` 的 `info()` → `AudioStreamInfo.duration_frames`（`crates/aurora-audio/src/lib.rs:841-845`，字段是 `pub`）。
+  · :629-630 在既有 state 锁块里 `if guard.duration_frames.is_none() { guard.duration_frames = decoded_duration_frames; }`，与 `source_format` 的填充同一次加锁；锁序保持 decoder→state，不做锁套锁（`seek_ms` :399-429 的 decoder→dsp 也不与之成环）。
+- 验证：
+  · 纯 Node 直调 `.node`（不经 Electron）用 44100Hz 合成 WAV 走 `streamCacheCreate`→`streamCacheWriteChunk`→`audioSinkCreate(forceVirtual: true)`→`audioSinkPlay`：修前 `durationMs: null`，修后 `durationMs: 500`（22050 帧 ÷ 44100 —— 该探针自写的 EXPECT 1000 本身是错的，因为它按 `dataLen / 2` 推帧数，而 16-bit stereo 一帧 4 字节）；教训：造 WAV 时 `frames = dataLen / 4`。
+  · 真机 CDP 复核（探针手工构造 `duration: 0` 模拟无标签曲目）：修前 `0:02 / --:--` + `scaleX(0)`，修后 T+2s 读到 `0:02 / 6:01`、`scaleX(0.00556021)`，T+8s `scaleX(0.0221772)`，主进程同步报 `durationMs: 361677`。
+  · `scripts/m43-native-audio-pump-tests.mjs` 新增回归：:86 断言未解码时 `snap0.durationMs` 仍为 `null`；:89 用 `(wavBuf.length - 44) / 4` 算帧数；:107-110 断言解码后 `Math.floor(wavFrames * 1000 / 44100)`。`npm run test:m43` 退出 0。
+- 顺带修掉的两处 FLAC 缺陷（本轮 `npm run verify` 先挂在 m59 才查出）：
+  · `scripts/m59-rust-heavy-backend-tests.mjs:149-152` 的夹具补 STREAMINFO 块头长度字节——原夹具只写 `fLaC` magic 与偏移 18..21 的采样率位，块头 4..8 全 0，被 `crates/aurora-core/src/download.rs:311-331` 按契约判成长度 0 ≠ 34 直接拒收，断言恒 `null` 属夹具自伤。
+  · `src/main/modules/download/manager.ts:176` 的 TS 兜底把 3 字节块长按 4 字节读（`readUInt32BE(5)` → `readUIntBE(5, 3)`）：块头长度只占 `buf[5..8]`，4 字节读会连 `buf[8]`（STREAMINFO 体首字节 = min block size，真实文件恒非 0）一起读进来。实测 `D:/text/Haunt Muskie - C418.flac` 头 42 字节 `66 4c 61 43 00 00 00 22 04 00 04 00 00…`，4 字节读得 8708、3 字节读得 34 —— 即原生模块缺席时这条兜底对**每一个真实 FLAC** 都返回 `null`，音质标签直接消失。修后原生与 TS 输出对齐：真实文件 `[24Bit-44.1kHz]`（真实文件是 24 bit，脚本夹具的 16 bit 不代表它）、人造 16-bit `[16Bit-44.1kHz]`、无块头两边都 `null`。
+  · `scripts/native-core-safety-tests.mjs:252-257` 为该兜底加正负双向守卫。教训：`assert.doesNotMatch` 扫的是整个源文件，注释里复写被禁字面量同样会命中，第一次跑就 FAIL；注释只能描述「按 4 字节读」而不能写出代码形态。
+- 门禁与边界：`npm run test:m43` / `test:m59` / `test:safety` / `verify`（18 段）、`git diff --check` 均退出码 0；`cargo clippy --manifest-path crates/aurora-audio/Cargo.toml --all-targets` 干净。仓库既非 rustfmt-clean（`sink.rs` 有 12 处既有 Diff），本轮未擅自格式化。`crates/aurora-native/index.d.ts` 是 `npm run native:build` 刷新的生成物（自 `c856e56` 后未再提交），一并提交以消除陈旧声明。未做：干净机器验收、用耳朵确认出声。
 
 ◆ M61 上下条配色对齐、圆角上调与主窗口无级尺寸 (Toolbar/Player Color Alignment, Radius Uplift & Continuous Window Sizing)（2026-10-25，事实与回执）
 - 用户核心指示：“现在进行到哪一步了，上下条颜色对不齐，圆角小了，窗口尺寸改成无级切换”：

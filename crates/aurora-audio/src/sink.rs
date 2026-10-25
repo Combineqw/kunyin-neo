@@ -595,10 +595,17 @@ impl NativeAudioSink {
                 // to the old position and must be discarded.
                 let generation = seek_generation.load(Ordering::Acquire);
 
-                // Step decode
-                let decode_step = {
+                // Step decode. The probed duration is read inside this same
+                // lock: snapshot() derives durationMs from state.duration_frames
+                // and nothing ever wrote that field, so every sink reported a
+                // null duration and the UI had to fall back on track metadata
+                // (0 for untagged or downloaded files). Reading it here keeps a
+                // single lock order (decoder -> state) instead of nesting them.
+                let (decode_step, decoded_duration_frames) = {
                     let mut dec = decoder_arc.lock().unwrap_or_else(|p| p.into_inner());
-                    dec.decode_next_chunk()
+                    let step = dec.decode_next_chunk();
+                    let duration_frames = dec.info().and_then(|info| info.duration_frames);
+                    (step, duration_frames)
                 };
 
                 match decode_step {
@@ -618,6 +625,9 @@ impl NativeAudioSink {
                             let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
                             if guard.source_format.is_none() {
                                 guard.source_format = Some(chunk.format);
+                            }
+                            if guard.duration_frames.is_none() {
+                                guard.duration_frames = decoded_duration_frames;
                             }
                             if guard.status == NativeSinkStatus::Buffering {
                                 guard.status = NativeSinkStatus::Playing;

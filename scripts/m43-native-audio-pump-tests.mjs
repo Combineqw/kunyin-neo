@@ -82,6 +82,11 @@ assert.equal(snap0.sinkId, directSinkId)
 assert.equal(snap0.status, 'idle')
 assert.equal(snap0.isVirtual, true)
 assert.equal(snap0.outputFormat.sampleRate, 48000)
+// Nothing is decoded yet, so the stream duration is still unknown.
+assert.equal(snap0.durationMs, null)
+
+// 44-byte WAV header, 16-bit stereo frame = 4 bytes.
+const wavFrames = (wavBuf.length - 44) / 4
 
 // Play
 assert.equal(native.audioSinkPlay(directSinkId), true)
@@ -94,6 +99,16 @@ assert.ok(snap1Raw)
 const snap1 = JSON.parse(snap1Raw)
 assert.ok(snap1.status === 'playing' || snap1.status === 'ended')
 assert.ok(snap1.queuedFrames > 0 || snap1.status === 'ended')
+// The sink used to report durationMs: null forever: SinkInternalState had a
+// duration_frames field with no writer at all. The renderer could then only fall
+// back on track metadata (duration 0 for untagged or downloaded files), which
+// left the progress bar dead and the total time stuck at "--:--". The duration is
+// now taken from the decoder's probed stream info, so it must be the real value.
+assert.equal(
+  snap1.durationMs,
+  Math.floor((wavFrames * 1000) / 44100),
+  'native sink snapshot must report the decoded stream duration instead of null'
+)
 
 // Configure DSP dynamically
 const dspConfig = {

@@ -173,7 +173,10 @@ function flacQualityTag(filePath: string): string | null {
     // 首块必须真的是 STREAMINFO（type=0、长度=34）。不校验的话，任何以 'fLaC' 开头、
     // 但首块是 PADDING/SEEKTABLE 的文件都会被按 STREAMINFO 的偏移读出一组假采样率。
     // 与 crates/aurora-core/src/download.rs 的 parse_flac_streaminfo_tag_bytes 同一套校验。
-    if ((buf[4] & 0x7f) !== 0 || buf.readUInt32BE(5) !== 34) return null
+    // 块头是 1 字节标志+类型 加 3 字节大端长度：长度只占 buf[5..8]，必须按 3 字节读。
+    // 按 4 字节读会连 buf[8]（STREAMINFO 体第 1 个字节）一起读进来，而体开头是
+    // min block size，真实 FLAC 恒非 0——原生模块缺席时这条兜底会恒返回 null。
+    if ((buf[4] & 0x7f) !== 0 || buf.readUIntBE(5, 3) !== 34) return null
     // METADATA_BLOCK_STREAMINFO：跳过 4B magic + 4B block header，STREAMINFO 体从 8 开始。
     // sampleRate 20 bit 起于体偏移 10（即绝对 18），bitsPerSample 紧随。
     const b = buf

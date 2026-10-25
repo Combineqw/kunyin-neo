@@ -249,8 +249,12 @@ check('取消分支释放原生会话，但仍保住可续传的 .tmp', () => {
   const recovered = managerTs.match(/recoverNativeTemp\(/g) ?? []
   assert.ok(recovered.length >= 3, `定义 1 处 + 调用 2 处（取消/失败抢救），实际 ${recovered.length}`)
 })
-check('flacQualityTag 兜底也校验 STREAMINFO 块头', () => {
-  assert.match(managerTs, /if \(\(buf\[4\] & 0x7f\) !== 0 \|\| buf\.readUInt32BE\(5\) !== 34\) return null/)
+check('flacQualityTag 兜底也校验 STREAMINFO 块头且长度按 3 字节读', () => {
+  assert.match(managerTs, /if \(\(buf\[4\] & 0x7f\) !== 0 \|\| buf\.readUIntBE\(5, 3\) !== 34\) return null/)
+  // 块头长度只占 3 字节（buf[5..8]）。按 4 字节读会连 STREAMINFO 体的首字节一起读进来，
+  // 而体开头是 min block size，真实 FLAC 恒非 0，于是这条兜底对每个真实文件都返回
+  // null——原生模块缺席时音质标签直接消失。
+  assert.doesNotMatch(managerTs, /readUInt32BE\(5\)/)
 })
 check('verifyCompletedFiles 不再二次 stat，且状态变化后落盘', () => {
   const start = managerTs.indexOf('export function verifyCompletedFiles')
