@@ -320,6 +320,24 @@ check('K-3 seek 成功后清 last_error，且 seek_generation 仍在最前自增
     'seek_generation 必须早于端点刷新'
   )
 })
+// —— 8. 切设备要搬走音量与静音（L-1） —— //
+section('8. crates/aurora-audio/src/lib.rs 切设备保留音量（L-1）')
+
+check('L-1 SharedPcmQueue 暴露 volume_state，可读回当前音量与静音', () => {
+  assert.match(audioRs, /pub fn volume_state\(&self\) -> \(f32, bool\)/)
+})
+
+check('L-1 switch_device 在整体替换之前把旧 queue 的音量搬给新 queue', () => {
+  const switchFn = sliceFrom(audioRs, 'pub fn switch_device', 'pub fn ', 2500)
+  assert.match(switchFn, /volume_state\(\)/, '必须先把旧 queue 的音量读出来')
+  assert.match(switchFn, /set_volume\(/, '必须把读到的音量写进新 queue')
+  const carryAt = switchFn.indexOf('new_controller.queue.set_volume(')
+  const swapAt = switchFn.indexOf('*self = new_controller')
+  assert.ok(carryAt > -1, '新 controller 必须显式继承音量，而不是用默认值')
+  assert.ok(swapAt > -1, '整体替换仍是唯一赋值点')
+  assert.ok(carryAt < swapAt, '必须先搬音量再替换：*self 之后再写就是往新 controller 自己的值上写')
+})
+
 if (failures.length) {
   console.error('\n' + failures.length + ' 项失败，' + passed + ' 项通过')
   for (const failure of failures) {

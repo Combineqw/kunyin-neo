@@ -620,6 +620,60 @@ await check('I-11b 真跑：事务中途失败整体回滚，事件数不变', '
   assert.equal(playlog.countPlayEvents(), after, '失败的事务必须整体回滚')
 })
 
+// ── I-13 设置归一化 / 恢复出口 / 临时文件 ───────────────────────────────
+/** 从 decl 起按花括号配对截出函数体（形参里不含花括号的声明才适用）。 */
+function bodyFrom(text, decl) {
+  const at = text.indexOf(decl)
+  assert.ok(at > -1, '必须存在: ' + decl)
+  const open = text.indexOf('{', at)
+  assert.ok(open > 0, decl + ' 之后必须有函数体')
+  let depth = 0
+  for (let i = open; i < text.length; i += 1) {
+    if (text[i] === '{') depth += 1
+    else if (text[i] === '}') {
+      depth -= 1
+      if (depth === 0) return text.slice(open + 1, i)
+    }
+  }
+  throw new Error(decl + ' 的花括号不配对')
+}
+
+await check('I-13a load 与 updateSettings 共用 normalizeSettings', '两条写入路径走同一套归一化', () => {
+  const source = readRepo('src/main/store/settings.ts')
+  assert.match(source, /export function normalizeSettings\(/)
+  const loadBody = bodyFrom(source, 'function load()')
+  assert.match(loadBody, /normalizeSettings\(/, 'load 必须走 normalizeSettings')
+  const updateBody = bodyFrom(source, 'export function updateSettings(')
+  assert.match(
+    updateBody,
+    /normalizeSettings\(/,
+    'updateSettings 必须走同一套归一化，否则备份恢复来的越界值会原样落盘'
+  )
+})
+
+await check('I-13b 恢复设置走统一出口 applySettingsChanged', '恢复后窗口与渲染层同步到新设置', () => {
+  assert.match(
+    readRepo('src/main/ipc/handlers/settings.ts'),
+    /export function applySettingsChanged\(/,
+    '必须把「改设置后的连带动作」抽成一个出口'
+  )
+  assert.match(
+    readRepo('src/main/modules/backup/index.ts'),
+    /applySettingsChanged\(/,
+    '恢复路径必须调用统一出口，否则恢复完窗口和渲染层拿到的还是旧设置'
+  )
+})
+
+await check('I-13c removeTask 一并清掉 .tmp 残留', '暂停/失败任务的临时文件不残留', () => {
+  const body = bodyFrom(readRepo('src/main/modules/download/manager.ts'), 'export function removeTask(')
+  assert.match(body, /\$\{[^}]*filePath\}\.tmp/, '删除任务时必须 best-effort 清掉临时文件')
+  assert.doesNotMatch(
+    body,
+    /if \(existsSync\([^)]*\)\)\s*unlinkSync\(/,
+    '清理必须 best-effort：先 existsSync 再 unlink 存在竞态'
+  )
+})
+
 // ── 汇总 ───────────────────────────────────────────────────────────────
 // Windows 上 better-sqlite3 的句柄不关掉就删不掉目录（EBUSY），这里先把连接关掉。
 let failed = 0

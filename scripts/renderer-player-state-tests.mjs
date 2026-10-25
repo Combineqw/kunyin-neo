@@ -173,4 +173,41 @@ assert.match(mediaSession, /onUnmounted\(/, '必须用 onUnmounted 退订，否�
 assert.match(mediaSession, /import\s*\{[^}]*onUnmounted[^}]*\}\s*from\s*'vue'/, "必须从 'vue' 引入 onUnmounted")
 assert.match(mediaSession, /onUnmounted\(\s*off\w*\s*\)/, '必须把 onCommand 返回的退订函数交给 onUnmounted')
 
+// 7. step() 必须把算好的落点回传给 playItem（队列里的重复项不再无限重播）
+console.log('7. 验证 step() → playItem() 的落点回传...')
+
+/**
+ * 从 `function <name>` 声明起截到下一个同级函数声明为止。
+ * functionBody 是从参数列表之后的第一个 '{' 开始配对的，遇到对象字面量类型的形参
+ * （playItem 的 opts）会截进类型里就停，所以这里改按「下一个声明」定界。
+ */
+function declBlock(source, name) {
+  const decl = new RegExp('(?:^|\\n)[ \\t]*(?:async\\s+)?function\\s+' + name + '\\s*\\(')
+  const found = decl.exec(source)
+  assert.ok(found, `必须声明函数 ${name}`)
+  const rest = source.slice(found.index + found[0].length)
+  const next = /(?:^|\n)[ \t]*(?:async\s+)?function\s+\w+\s*\(/.exec(rest)
+  return next ? rest.slice(0, next.index) : rest
+}
+
+const playItemBlock = declBlock(player, 'playItem')
+const stepBody = functionBody(player, 'step')
+
+// 参数类型要收得住 indexHint：step() 传了，playItem 得能接。
+// 只匹配「类型声明」这一种形态，函数体里没有 indexHint: number，所以不会被正文蹭过去。
+assert.match(playItemBlock, /indexHint\s*\??\s*:\s*number/, 'playItem 的 opts 必须声明 indexHint?: number')
+assert.match(stepBody, /indexHint/, 'step() 必须把算好的落点传给 playItem')
+assert.match(
+  stepBody,
+  /playItem\([\s\S]{0,400}?indexHint\s*:\s*i\b/,
+  '落点必须是本轮的 i：换成别的值等于没传'
+)
+
+// 落点分支要早于 findIndex 兜底。注释里也写着 findIndex，所以匹配调用形态而不是裸词。
+const hintAt = playItemBlock.indexOf('opts?.indexHint')
+const findIndexAt = playItemBlock.search(/findIndex\s*\(/)
+assert.ok(hintAt > -1, 'playItem 必须识别 opts.indexHint')
+assert.ok(findIndexAt > -1, 'playItem 的兜底路径仍须按歌曲身份 findIndex')
+assert.ok(hintAt < findIndexAt, 'indexHint 分支必须在 findIndex 兜底之前，否则落点还是被打回第一份')
+
 console.log('All renderer player state invariant tests passed successfully!')

@@ -6,11 +6,12 @@
  * 把 .ts 就地转译，然后对真实实现跑行为断言——断言的是「取消有没有真的传下去」「空词
  * 会不会盖掉真词」，不是源码文本匹配。
  *
- * 覆盖的四个历史缺陷：
+ * 覆盖的五个历史缺陷：
  *   1. requestRaw 不接受外部 AbortSignal —— 下载取消后请求仍继续跑；
  *   2. requestRaw 的 timeout 罩住了整个下载 —— 慢速下载被当成超时掐断；
  *   3. 歌词负缓存写死版本号 —— fallbackChecked 恒为 true，酷狗回退永不触发；
  *   4. 本地补全末尾无条件写一份空词 —— 之后远程拿到真词也被下一次补全冲掉。
+ *   5. PLAYER_LYRIC 把 provider 请求失败当成「确实没词」写进负缓存 —— 一次断网就永久返回空词。
  */
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
@@ -626,6 +627,34 @@ section('4. enrich：真歌词不被空词覆盖，未跑酷狗时只写待回�
   assert.equal(localCached.fallbackChecked, true)
   assert.equal(remoteAsked, 0)
   ok('enrich：标签内自带歌词时直接记成完成，且不再发远程取词请求')
+}
+
+// ---------------------------------------------------------------- 5. PLAYER_LYRIC 负缓存
+section('5. handlers/player.ts：provider 请求失败不写「无词」终态')
+
+{
+  const handlerSrc = readFileSync(join(repo, 'src/main/ipc/handlers/player.ts'), 'utf8')
+  const lyricAt = handlerSrc.indexOf('IpcChannels.PLAYER_LYRIC')
+  assert.ok(lyricAt > -1, 'PLAYER_LYRIC 处理器必须仍在这里注册')
+  // 从注册点切到文件末尾：这之后就是该处理器的全部代码。
+  const handler = handlerSrc.slice(lyricAt)
+
+  assert.match(
+    handler,
+    /setCachedLyricMiss\(/,
+    '请求失败且没有主歌词时必须写「待重试」，不能把空词当成终态落盘'
+  )
+  ok('lyric handler：provider 失败且无主歌词时写待重试负缓存，不再把「没词」钉死')
+
+  assert.match(handler, /\.catch\(\(\)\s*=>\s*\{[\s\S]{0,200}?providerFailed = true/, 'getLyric 的 catch 分支必须置位 providerFailed')
+  ok('lyric handler：getLyric 的 catch 分支置位 providerFailed，把「请求失败」和「确实没词」分开')
+
+  assert.match(
+    handler,
+    /providerFailed\s*&&\s*!hasMainLyric\(lyric\)/,
+    '写待重试负缓存必须同时满足「provider 失败」与「主歌词仍为空」'
+  )
+  ok('lyric handler：只有 provider 失败且回退也没拿到词时才写待重试负缓存')
 }
 
 console.log('')

@@ -23,7 +23,9 @@ const rel = {
   playerBar: path.join('src', 'renderer', 'src', 'components', 'PlayerBar.vue'),
   contextMenu: path.join('src', 'renderer', 'src', 'components', 'ContextMenu.vue'),
   bridge: path.join('src', 'renderer', 'src', 'window-bridges', 'useDesktopLyricBridge.ts'),
-  audioGraph: path.join('src', 'renderer', 'src', 'audio', 'audioGraph.ts')
+  audioGraph: path.join('src', 'renderer', 'src', 'audio', 'audioGraph.ts'),
+  accountLogin: path.join('src', 'renderer', 'src', 'components', 'AccountLoginDialog.vue'),
+  playlists: path.join('src', 'renderer', 'src', 'views', 'PlaylistsView.vue')
 }
 
 const source = {}
@@ -353,6 +355,62 @@ check('F-12 loadForResume 入口复位 error（恢复成功不该留着上次的
   const clearAt = body.indexOf("error.value = ''")
   const loopAt = body.indexOf('for (const q of order)')
   assert.ok(clearAt >= 0 && clearAt < loopAt, 'error 复位必须早于取流循环')
+})
+
+// ---------------------------------------------------------------- F-13 扫码轮询
+check('F-13 二维码轮询不会在卸载之后才建立（disposed 守卫早于 setInterval）', () => {
+  const login = source.accountLogin
+  assert.match(login, /let disposed = false/, '必须声明卸载标记')
+  const unmountAt = login.indexOf('onBeforeUnmount(')
+  assert.ok(unmountAt > -1, '必须用 onBeforeUnmount 收尾')
+  const unmountBody = blockAt(login, login.indexOf('{', unmountAt), 'onBeforeUnmount')
+  assert.match(unmountBody, /disposed = true/, '卸载时必须置位 disposed')
+  assert.match(unmountBody, /clearWy\(/, '卸载时必须停掉微信轮询')
+  // setInterval 要带括号：定时器的类型标注（ReturnType<typeof setInterval>）里也有这个词。
+  const guardAt = login.search(/if \(disposed\)/)
+  const timerAt = login.search(/setInterval\(/)
+  assert.ok(guardAt > -1, 'await 之后必须有 if (disposed) 守卫')
+  assert.ok(timerAt > -1, '轮询定时器仍须创建')
+  assert.ok(
+    guardAt < timerAt,
+    '守卫必须早于 setInterval：二维码生成期间卸载时，不能把轮询再建起来'
+  )
+})
+
+// ---------------------------------------------------------------- F-14 曲库刷新防抖
+check('F-14 曲库变更事件走防抖，不再每条事件跑一次全量 refresh', () => {
+  const library = source.library
+  assert.doesNotMatch(
+    library,
+    /onChange\(\s*\(\)\s*=>\s*void\s+refresh\(\)/,
+    '每个变更事件都直接 refresh 会把扫描期间的事件放大成 N 次全量拉取'
+  )
+  const subscribeBody = functionBody(library, 'subscribe')
+  assert.doesNotMatch(subscribeBody, /onChange\(\s*\(\)\s*=>\s*void\s+refresh\(\)/)
+  assert.match(subscribeBody, /onChange\(/, '订阅仍然要接上')
+  // 防抖定时器就在 subscribe 的邻域；helper 允许改名，所以按行窗口而不是按函数名找。
+  const lines = library.split('\n')
+  const at = lines.findIndex((line) => line.includes('function subscribe('))
+  assert.ok(at > 0, '必须声明 subscribe')
+  const near = lines.slice(Math.max(0, at - 20), at + 40).join('\n')
+  assert.match(near, /setTimeout\(/, '必须用 setTimeout 合并刷新')
+  assert.match(near, /clearTimeout\(/, '必须用 clearTimeout 取消挂起的刷新')
+})
+
+// ---------------------------------------------------------------- F-15 拖拽落位
+check('F-15 向下拖拽落位把目标下标减一（主进程先删再插，否则落位晚一位）', () => {
+  const body = functionBody(source.playlists, 'onDrop')
+  assert.match(
+    body,
+    /targetIndex\s*\?\s*targetIndex\s*-\s*1/,
+    '向下拖拽必须把目标下标减一，否则落位晚一位'
+  )
+  assert.match(body, /movePlaylist\(/, '仍须调用 movePlaylist')
+  assert.doesNotMatch(
+    body,
+    /movePlaylist\(\s*from\s*,\s*targetIndex\s*\)/,
+    '不能把未修正的 targetIndex 直接传下去'
+  )
 })
 
 // ------------------------------------------------- Fourier: 抽取源码真跑
