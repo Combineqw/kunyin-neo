@@ -137,6 +137,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 一条环境坑（Windows）：`fs.copyFileSync` 还原后 sha256 一致，但 cargo 可能仍复用旧 rlib（CopyFile 保留源文件 mtime），需要 `utimesSync` 触碰源文件再重跑。
 - 未做：干净机器验收、用耳朵确认出声。
 
+## 2026-10-25 同步编解码往返与备份解压边界批（事实记录）
+
+- `src/main/modules/sync/codec.ts`：`eachQuality`（:401-406）把 `q.displaySize ?? sizeLabel(q.filesize)` + `if (!disp) continue` 改成 `q.displaySize?.trim() || sizeLabel(q.filesize) || ''`，远端缺 `size` 字段的音质档不再整档消失；`asLong`（:478-486）两个分支都改成 `Number.isSafeInteger`，字符串先 trim 且只认 `^-?\d+$`，`Number('')` / `Number(false)` / `Number([])` 不再退化成 `id=0`；`parseKgQualities`（:174-211）写入 `hash: strNonBlank(obj.hash)`，`kgQualitiesJson` / `kgQualityListJson`（:427/:436）回写 `if (q.hash) obj.hash = q.hash`；`songToJson`（:306）的 `default` 改为 `const _never: never = item`，local / joox 走显式 `case`。
+- `src/main/modules/sync/crypto.ts`：新增 `MAX_INFLATED_BYTES = 32 * 1024 * 1024`（:71），`decompressMsg`（:83-85）与 `decompressGzipBytes`（:90）都传 `maxOutputLength`；删除零引用的 `generateAESKey` 并去掉 `randomBytes` 导入。
+- `src/main/modules/backup/index.ts`：新增 `MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024`（:236），`decompressIfGzip`（:238-240）传 `maxOutputLength`；`parseLxPlaylists`（:245）把解压包进 try/catch，超限返回 `null`。
+- `src/main/providers/kg/item.ts`：`addQ`（:35-48）新增 `hash?: string` 第 6 参并写进 `q[id].hash`，8 个调用点（:84/:87/:92/:97、:154/:156/:160/:164）全部补齐。
+- `src/common/types/music.ts`：`Quality` 增加 `hash?: string`（:26）；删掉重复声明两遍的 `LocalMusicItem`（保留 :113-116 那份）。
+- 守卫脚本：新增 `scripts/sync-codec-roundtrip-tests.mjs`（23 条断言、7 小节），挂进 `test:safety`（13 套 → 14 套，`test` 链仍 18 段）；既有断言 0 删除、0 削弱。
+- 复跑命令：`npm run verify`（18 段）、`npm run typecheck`、`git diff --check`，本轮实测均退出码 0。
+- 负向对照 5 条（NC-1…NC-5）全部变红并逐字节还原：`asLong` 退回 `Number` / `Math.trunc` → 0/23 通过、kg hash 不回写 → 4/23、缺 size 整档丢弃 → 6/23、QQ hires 不改名 → 9/23、gunzip 无上限 → 14/23；还原后 `codec.ts` / `crypto.ts` 与改前逐字节一致。
+- 未做：干净机器验收、用耳朵确认出声。
 ## 下一步建议
 
 下一步进入 M50：纯 Rust 原生 GUI 架构落地与端到端音频调度接管（Pure Rust Native GUI Architecture & End-to-End Audio Session Takeover）。根据终极形态战略规划，全面剥离 Electron 进程，使用纯 Rust 原生 GUI（基于 slint / iced 或 windows-rs 纯原生界面体系）直接绑定 `aurora-audio`、`aurora-player` 与 `aurora-library`，彻底告别 Web/WebView，形成真正的 100% 纯 Rust 独立现代化音乐播放器安装包。每个切片都要保留旧路径、加入确定性回归、升级 `MEMORY.md`，并单独提交和普通推送。

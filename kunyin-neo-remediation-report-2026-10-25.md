@@ -348,6 +348,21 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 > **本批两处「改了但没写脚本断言」的说明**（不掩饰）：N-2 是纯删除（零调用点的死代码，靠 `tsc` 的 `noUnusedLocals` 与 eslint 兜住）；N-6 走真实远端列表语义（需要 mock 一整套 `sync/listBridge` 的远端拉取与会话），本轮只用 `npm run verify` 与类型检查兜住，**没有**源码级断言。这一点在两个批次里的取舍同 §6 的口径：宁可写明没覆盖，也不写一条「只要出现某个词就通过」的假断言。
 
+### 4.14 批次 O（LX 同步编解码往返与备份解压边界，5 个源码文件 + 1 个守卫脚本）
+
+> 本批七处是**行为缺陷**，不是等价改写；其中 O-7 是纯删除（死代码）。下表编号 **O-1…O-7** 对应本批的七处改动。
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| O-1 | `src/main/modules/sync/codec.ts:401-406` | `const disp = q.displaySize ?? sizeLabel(q.filesize)` 加 `if (!disp) continue` | `fn(id, q, q.displaySize?.trim() \|\| sizeLabel(q.filesize) \|\| '')` | `displaySize` 三处写入都是 `disp ?? undefined`、远端缺 `size` 字段时 `filesize` 为 0、`sizeLabel(0)` 返回 null，于是**整档音质被丢**（实测：kg 某档只有 hash 无 size，重编码后该键消失；全部档位都缺 size 时 `_qualitys` 变成空对象） | 脚本 O-3 三条断言 + NC-3 |
+| O-2 | `src/main/modules/sync/codec.ts:478-486` | `const n = typeof v === 'number' ? v : Number(v)`，只判 `Number.isFinite` | 数字分支改 `Number.isSafeInteger(v) ? v : null`；字符串分支先 trim、只认 `^-?\\d+$`、再 `Number.isSafeInteger` | `Number('')` / `Number(false)` / `Number([])` 全是 0，实测四种非法输入都得到 `item.id = 0`，两首不同歌都退化成 `wy_0`；`replacePlaylist`（`src/main/modules/sync/listBridge.ts:304`）的 `seen` 集合会静默少歌 | 脚本 O-1 三条断言 + NC-1 |
+| O-3 | `src/main/modules/sync/codec.ts:174-211`, `:427-442`；`src/common/types/music.ts:26` | `parseKgQualities` 只写 `filesize` / `bitrate` / `displaySize`，从不读 `obj.hash`；kg 编码里 `if (q.mediaInfo) obj.hash = q.mediaInfo` 对 kg 恒不执行 | `Quality` 增 `hash?: string`；解码写 `hash: strNonBlank(obj.hash)`；`kgQualitiesJson` / `kgQualityListJson` 回写 `if (q.hash) obj.hash = q.hash` | `buildKg`（`codec.ts:65-95`）的 `allHash` 靠 `qs[*].hash` 重建：实测解码得 `allHash` 为 h1/h2，重编码后 `_qualitys` 里的 hash 全丢，往返退回只剩 h1；换源重试依赖 allHash | 脚本 O-2 三条断言 + NC-2 |
+| O-4 | `src/main/modules/sync/crypto.ts:71`, `:83-85`, `:90` | `gunzipSync(Buffer.from(payload, 'base64'))` 与 `gunzipSync(data)` 均无输出上限 | 新增 `MAX_INFLATED_BYTES = 32 * 1024 * 1024`，两处都传 `maxOutputLength` | 实测 4 MiB 载荷压成 **5471 字节**的帧（约 767 倍放大），异常或恶意同步帧可把主进程内存打爆 | 脚本 O-6 两条断言 + NC-5 |
+| O-5 | `src/main/modules/sync/codec.ts:391-442` | tx / kg / std 三份近同的音质编码实现已漂移：kg 的 `mk` 多一个 `bitrate` 参数，tx/std 把 `hires` 改名 `flac24bit`，kg 不改名 | 维持现状并写进断言：kg 保持 `hires`，tx/std 统一 `flac24bit`；解码侧两种写法都接受 | 同一首 hires 经 tx 路径重编码后键是 `flac24bit`、经 kg 路径仍是 `hires`，两侧语义不一致 | 脚本 O-4 四条断言 + NC-4 |
+| O-6 | `src/main/modules/sync/codec.ts:289-310` | `default: return {}` | local / joox 走显式 `case` 返回空对象；`default` 改 `const _never: never = item` | 原写法让 6 成员联合的穷尽性检查失效，新增成员会悄悄退化成空对象；实测 local / joox 编码都返回空对象，调用方 `listBridge.ts:233/:319/:581` 三处 id/source 守卫齐备，故非运行时丢歌 | 脚本 O-5 一条断言 |
+| O-7 | `src/main/modules/sync/crypto.ts` 原 `:25-27`（删除） | `export function generateAESKey(): string { return randomBytes(16).toString('base64') }` | 整段删除，并从 `node:crypto` 导入里去掉 `randomBytes` | 全仓零引用（`src/**/*.ts` 与 `*.mjs` 都只有定义处一处） | 脚本 O-7 一条断言 |
+
+> **本批连带修复（同源风险，不属上表七处）**：`src/main/modules/backup/index.ts:236` / `:238-240` 的 `decompressIfGzip` 同样无上限，补 `MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024`；`parseLxPlaylists`（`:245`）把解压包进 try/catch，超限与「不是有效的 LX 备份」走同一条 `return null`。`src/main/providers/kg/item.ts:35-48` 的 `addQ` 增第 6 参 `hash?: string`，8 个调用点（`:84` / `:87` / `:92` / `:97`、`:154` / `:156` / `:160` / `:164`）补齐——否则 O-3 的 `_qualitys[k].hash` 无从产生。`src/common/types/music.ts` 删掉重复声明两遍的 `LocalMusicItem`（TS 声明合并让 typecheck 一直静默通过）。
 ---
 
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）

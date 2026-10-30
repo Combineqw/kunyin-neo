@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.65 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.66 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -30,8 +30,28 @@
   v5.29 M28 Rust 同步协议边界记档：2026-10-02；v5.30 M29 QQ Provider Rust 归一化记档：2026-10-02；
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
   v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25；
-  v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25）
+  v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
+  v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25）
 
+◆ M65 同步编解码往返与备份解压边界批 (LX Sync Codec Round-Trip & Decompression Bounds)（2026-10-25，事实与回执）
+- 起因：接 M64 继续巡检尚未覆盖的模块，沿 LX 同步线格式 `src/main/modules/sync/codec.ts`（470 行）与加解密 `src/main/modules/sync/crypto.ts`（100 行）逐行走，并用裸 node + `registerHooks` + `stripTypeScriptTypes` 就地加载真实 .ts 做实测复现，坐实七处缺陷。
+- 七处缺陷与修法：
+  · ① 音质档整档丢失：`eachQuality`（codec.ts:401-406）原写 `const disp = q.displaySize ?? sizeLabel(q.filesize)` + `if (!disp) continue`，而 `displaySize` 三处写入都是 `disp ?? undefined`、远端缺 `size` 字段时 `filesize` 为 0、`sizeLabel(0)` 返回 null → 整档被丢。改为 `q.displaySize?.trim() || sizeLabel(q.filesize) || ''`，缺 size 的档位以 `size: ""` 保留。
+  · ② id 退化成 0 撞键：`asLong`（codec.ts:478-486）原用 `Number(v)`，`Number('')` / `Number(false)` / `Number([])` 都是 0，多首歌同时退化成 `wy_0`，`replacePlaylist`（`src/main/modules/sync/listBridge.ts:304`）的 `seen` 集合会静默少歌。改为字符串先 trim、只认 `^-?\d+$` 且 `Number.isSafeInteger`；数字分支同样要求 `Number.isSafeInteger`。
+  · ③ 酷狗 allHash 往返退化：`parseKgQualities`（codec.ts:174-211）从不读 `obj.hash`，`if (q.mediaInfo) obj.hash = q.mediaInfo` 对 kg 恒不执行，而 `buildKg`（codec.ts:65-95）靠 `qs[*].hash` 重建 allHash。给 `Quality` 加 `hash?: string`（`src/common/types/music.ts:26`），`parseKgQualities` 写入 `hash: strNonBlank(obj.hash)`，`kgQualitiesJson` / `kgQualityListJson`（codec.ts:427/:436）回写 `if (q.hash) obj.hash = q.hash`。
+  · ④ 解压无输出上限：`decompressMsg`（crypto.ts:83-85）与 `decompressGzipBytes`（crypto.ts:90）调 `gunzipSync` 均无 `maxOutputLength`；实测 4 MiB 载荷压成 5471 字节（≈767×），异常或恶意同步帧可把主进程打爆。新增 `MAX_INFLATED_BYTES = 32 * 1024 * 1024`（crypto.ts:71）并传入两个调用点。
+  · ⑤ 三份音质 switch 拷贝分歧：tx / kg / std 三套近同实现已漂移（kg 的 `mk` 多一个 `bitrate` 参数、`hires` 与 `flac24bit` 键名各写各的）。按现状对齐：kg 保持 `hires` 键，tx 与 std 统一写 `flac24bit`，解码侧两种写法都接受。
+  · ⑥ `songToJson` 的 `default: return {}` 废掉穷尽性检查：改为 `const _never: never = item`（codec.ts:306），成员增加时直接编译失败；local / joox 走显式 `case` 返回 `{}`，调用方 `listBridge.ts:233/:319/:581` 三处 id/source 守卫齐备。
+  · ⑦ 死代码：`crypto.ts` 的 `generateAESKey` 全仓零引用，删除并去掉 `node:crypto` 的 `randomBytes` 导入。
+- 连带修复（同源风险）：
+  · `src/main/modules/backup/index.ts` 的 `decompressIfGzip`（:238-240）同样无上限，新增 `MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024`（:236）；`parseLxPlaylists`（:245）把解压包进 try/catch，超限时与「不是有效的 LX 备份」走同一条 `return null`，不让 `ERR_BUFFER_TOO_LARGE` 冒到渲染层。
+  · `src/main/providers/kg/item.ts` 的 `addQ`（:35-48）新增 `hash?: string` 第 6 参并写进 `q[id].hash`，8 个调用点全部补齐（`parseSearchItem` 的 :84/:87/:92/:97、`buildFromHashes` 的 :154/:156/:160/:164），否则 `_qualitys[k].hash` 无从产生。
+  · `src/common/types/music.ts` 删掉重复声明两遍的 `LocalMusicItem`（保留 :113-116 那份）——TS 的 interface 声明合并让 typecheck 一直静默通过。
+- 验证：
+  · 新增 `scripts/sync-codec-roundtrip-tests.mjs`（23 条断言、7 小节），挂进 `test:safety`（13 套 → 14 套），`test` 链仍 18 段；既有断言 0 删除、0 削弱；
+  · `npm run verify` 退出码 0（日志 /tmp/verify-batchO.log，948 行，尾部 window-size 通过，链尾 `全部通过（23 项）`）；`npm run typecheck` 退出码 0；
+  · 负向对照 5 条全部变红并逐字节还原：NC-1 `asLong` 退回 `Number` / `Math.trunc` → 0/23 通过、NC-2 kg hash 不回写 → 4/23、NC-3 缺 size 整档丢弃 → 6/23、NC-4 QQ hires 不改名 → 9/23、NC-5 gunzip 无上限 → 14/23；还原后两文件 sha256 与改前一致。
+- 边界：未做干净机器验收、未用耳朵确认出声；本轮不构成所有者验收通过结论。`bitrate` 字段在渲染层 `.ts` / `.vue` 里零使用，故 ⑤ 的 `bitrate` 差异当前无用户可见后果，属一致性清理；`asLong` 拒绝小数（原实现会 `Math.trunc`）属口径收紧，LX 线格式的 id 本就是整数。
 ◆ M64 播放队列落点回传与歌词/设置/音频边界批 (Queue Index Hint & Lyric/Settings/Audio Boundary Repair)（2026-10-25，事实与回执）
 - 起因：接 M63 继续巡检，沿「播放队列 / 歌词缓存 / 同步整表覆盖 / 设置写入 / 下载任务删除 / 音频设备切换」六条链各走一遍读路径，坐实十处缺陷。最严重的一条是播放队列的落点会被丢弃：
   · ① 队列落点被打回重复项首项：`src/renderer/src/stores/player.ts` 的 `playItem` 原本只用 `list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))` 重定位索引，而 `playNext`（:1012-1032）为保证「这首放完再放一遍」会在当前位保留同一首歌两份（:1026-1030 只在前一份不在当前位时才摘除，随后 `q.splice(index.value + 1, 0, item)`）。于是队列 [A,A,B] 播完第一个 A，`step(1)` 取到第二个 A，playItem 又把它打回 0 —— 同一首无限重播、后面的歌永远播不到，切歌按钮同样原地打转；

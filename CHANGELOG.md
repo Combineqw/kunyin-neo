@@ -84,6 +84,12 @@
 - 本轮实测：`npm run verify`（18 段，含 `test:safety` 的 13 套）、`npm run lint:gate`、`npm run typecheck`、`git diff --check` 均退出码 0；`cargo test` 在 `crates/aurora-audio` 48 passed、`crates/aurora-core` 70 → 75 passed（新增 5 条），均 0 failed。负向对照 10 条逐条变红并逐字节还原（详见 `kunyin-neo-remediation-report-2026-10-25.md` §5 的 NC-39…NC-48），其中一条**第一次是假绿**：`indexHint\s*:\s*i` 无词边界，`index.value` 的首字母就蹭过去了，收紧成 `i\b` 后才变红——已如实记录。未做：干净机器验收、用耳朵确认出声——本轮不构成所有者验收通过结论。
 - 排查后确认不是缺陷、本轮未改的三处：`setRemoteIdDirect` 只 UPDATE 不调 `notifyChange`，不构成读路径自激；`codec.ts:312` 的 `lxId` 恒为模板字符串，`typeof lxId === 'string'` 过滤不会让远端删除失效；`src/main/modules/backup/index.ts` 与 `src/main/ipc/handlers/settings.ts` 之间无循环导入。
 
+## 2026-10-25 同步编解码往返与备份解压安全批
+
+- 工作区：修 LX 同步线格式的七处缺陷（`src/main/modules/sync/codec.ts`、`src/main/modules/sync/crypto.ts`）——远端缺 `size` 字段的音质档整档丢失、`asLong` 把空串 / `false` / `[]` 退化成 `id=0` 导致多首撞键、酷狗 `_qualitys[k].hash` 往返丢失使 `allHash` 退化、`gunzipSync` 无输出上限（实测 4 MiB → 5471 字节，约 767× 放大）、三份音质 switch 拷贝的 `hires` / `flac24bit` 键名漂移、`songToJson` 的 `default: return {}` 废掉穷尽性检查、零引用的 `generateAESKey`。
+- 工作区：`src/main/modules/backup/index.ts` 的 LX 备份解压同样补上 64 MiB 输出上限，并把解压包进 try/catch，超限与「不是有效的 LX 备份」走同一条 `null` 返回，不让 `ERR_BUFFER_TOO_LARGE` 冒到渲染层。
+- 工作区：`src/main/providers/kg/item.ts` 的 `addQ` 增加 `hash` 参数并在 8 个调用点补齐，`src/common/types/music.ts` 的 `Quality` 增加 `hash?: string`，同时删掉重复声明了两遍的 `LocalMusicItem`。
+- 工作区：新增 `scripts/sync-codec-roundtrip-tests.mjs`（23 条断言、7 小节）并挂进 `test:safety`（13 套 → 14 套，`test` 链仍 18 段），`npm run verify` 退出码 0；负向对照 5 条全部变红并逐字节还原。
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
