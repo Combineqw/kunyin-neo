@@ -22,6 +22,8 @@ export interface Quality {
   md5?: string
   /** QQ 用它塞 mediaMid / 特殊音质 vs 等 */
   mediaInfo?: string
+  /** 酷狗每个音质档有独立文件 hash（换源重试要靠它），LX 同步 JSON 里存在 `_qualitys[k].hash` */
+  hash?: string
   displaySize?: string
 }
 
@@ -108,14 +110,6 @@ export interface JooxMusicItem extends BaseMusicItem {
 }
 
 /** 本地文件（「添加本地歌曲」导入）。id 为文件路径哈希（确定性，重复导入自动去重）。 */
-export interface LocalMusicItem extends BaseMusicItem {
-  type: 'local'
-  filePath: string
-}
-
-/**
- * 本地文件（「添加本地歌曲」导入）。id 为文件路径哈希（确定性，重复导入自动去重）。
- */
 export interface LocalMusicItem extends BaseMusicItem {
   type: 'local'
   filePath: string
