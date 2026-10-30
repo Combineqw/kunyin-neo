@@ -236,7 +236,7 @@ check('偏移未知时不记账，Range 头仍原样转发', () => {
 check('tapShadowStream 只在偏移已知时启用', () => {
   assert.match(
     protocolTs,
-    /else if \(upstreamStart != null\) \{\s*body = tapShadowStream\(body, upstreamStart, token\)/
+    /else if \(effectiveStart != null\) \{\s*body = tapShadowStream\(body, effectiveStart, token\)/
   )
 })
 

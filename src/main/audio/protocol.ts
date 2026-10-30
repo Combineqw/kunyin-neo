@@ -329,7 +329,30 @@ function decryptStream(
       closeNativeStream()
     }
   })
-  return src.pipeThrough(transform)
+  const out = src.pipeThrough(transform)
+  // 上游流中途报错时 TransformStream 的 flush 不会执行，原生会话会一直挂在 Rust 侧
+  // （MAX_QMC2_STREAMS 攒满后新歌直接放不出来），所以这里显式接管读取，三条出口都关会话。
+  const reader = out.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          closeNativeStream()
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (e) {
+        closeNativeStream()
+        controller.error(e)
+      }
+    },
+    cancel(reason) {
+      closeNativeStream()
+      return reader.cancel(reason)
+    }
+  })
 }
 
 function tapShadowStream(
@@ -437,8 +460,16 @@ export function installAudioProtocol(): void {
       }
     }
     if (upstream.status >= 400 || !upstream.body) {
+      // 错误响应同样带 body，不取消就会一直占着上游连接（连接池耗尽后新请求发不出去）
+      void upstream.body?.cancel().catch(() => {})
       return new Response(null, { status: upstream.status >= 400 ? upstream.status : 502 })
     }
+
+    // 上游忽略 Range（回了 200 全量）时数据其实从文件头开始：解密起点与影子缓存偏移
+    // 都必须回到 0，否则按请求的偏移记账会解出噪声、并把错位数据写进缓存。
+    const effectiveStart =
+      upstream.status === 200 && upstreamStart != null && upstreamStart > 0 ? 0 : upstreamStart
+    if (effectiveStart !== upstreamStart) nativeRemoteStreamPlanRange(token, 0)
 
     const out = new Headers()
     out.set('Access-Control-Allow-Origin', '*')
@@ -452,9 +483,10 @@ export function installAudioProtocol(): void {
     )
     const cl = upstream.headers.get('content-length')
     const cr = upstream.headers.get('content-range')
-    const status = upstream.status
+    // 206 必须带 Content-Range，否则是非法响应（<audio> 会直接放弃）；上游漏给时按整段 200 回。
+    const status = upstream.status === 206 && !cr ? 200 : upstream.status
     if (cl) out.set('Content-Length', cl)
-    if (cr) out.set('Content-Range', cr)
+    if (cr && status === 206) out.set('Content-Range', cr)
 
     const nativeStreamId = spec.ekey ? nativeAudioStreamCreate(spec.ekey) : null
     const fallbackFactory = spec.ekey ? () => createAudioDecryptor(spec.ekey!) : null
@@ -476,14 +508,14 @@ export function installAudioProtocol(): void {
         fallbackFactory,
         // 后缀区间拿不到真实偏移，解密器只能按 0 起步（与改动前一致）；
         // 但影子缓存此时不写，见上面的 shadowToken。
-        upstreamStart ?? 0,
+        effectiveStart ?? 0,
         spec.ekey,
         nativeStreamId,
         request.signal,
         shadowToken
       )
-    } else if (upstreamStart != null) {
-      body = tapShadowStream(body, upstreamStart, token)
+    } else if (effectiveStart != null) {
+      body = tapShadowStream(body, effectiveStart, token)
     }
 
     return new Response(body as BodyInit, { status, headers: out })
