@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T，共 19 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到 `HEAD` 共 56 个提交、`git diff --shortstat` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（含 25 个新增脚本文件与 1 个删除文件，非 Markdown 口径见 §10）。本轮新增的 25 个脚本文件里 24 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **23 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **24 段** = 23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-90**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T，共 19 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）（含 25 个新增脚本文件与 1 个删除文件，非 Markdown 口径见 §10）。本轮新增的 25 个脚本文件里 24 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **23 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **24 段** = 23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-90**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
@@ -756,7 +756,7 @@ git status --porcelain
 
 **追加批 T（请求头兜底与 Rust 同口径）**：3 个文件 = 1 个源码文件（`src/main/native/bridge.ts`，runtime 没有这个函数）+ 1 个新增守卫脚本（`scripts/network-headers-fallback-parity-tests.mjs`）+ `package.json`（`test:safety` 加一段），`git diff --shortstat 28875e0 HEAD` = `3 files changed, 205 insertions(+), 10 deletions(-)`。
 
-提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算**：`git diff --name-status c856e56 HEAD -- . :!*.md` = **141 个文件（110 改 + 30 新增 + 1 删）**、`13912 insertions(+), 1452 deletions(-)`；含全部文档为 **146 个文件（114 改 + 31 新增 + 1 删）**、`14958 insertions(+), 1455 deletions(-)`。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，「124 个文件 / 10764+」是批次 Q 之后的值，均已作废，保留在此只为说明订正来源。
+提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算，锚在批次 T 的代码提交 `03d9eae` 上**（不锚 tip：记档提交会让它每次 +1 文件、几十行）：`git diff --name-status c856e56 03d9eae -- . :!*.md` = **141 个文件（110 改 + 30 新增 + 1 删）**、`git diff --shortstat c856e56 03d9eae -- . :!*.md` = `13912 insertions(+), 1452 deletions(-)`；含全部文档为 **146 个文件（114 改 + 31 新增 + 1 删）**、`14958 insertions(+), 1455 deletions(-)`。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，「124 个文件 / 10764+」是批次 Q 之后的值，均已作废，保留在此只为说明订正来源。
 
 > **路径写法坑**：`':(exclude)*.md'` 这种带引号的 pathspec 在 node `execSync` 里会被 Windows 的引号规则拆坏，git 报 `fatal: ':(exclude)*.md': '':(exclude)*.md'' is outside repository`。改用简写 `:!*.md` 即可，两者语义相同。
 
