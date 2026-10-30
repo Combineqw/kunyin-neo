@@ -888,9 +888,18 @@ export function nativeMatcherNormalizeMusicText(text) {
   } catch {
     // fallback
   }
-  return text
-    .normalize('NFKC')
-    .toLocaleLowerCase()
+  // 口径必须与 crates/aurora-core/src/matcher.rs:29-80 一致：Rust 只折 U+3000 与
+  // U+FF01–U+FF5E，不做 NFKC。用 normalize('NFKC') 会把 ①→1、ﬁ→fi、ｶﾞ→ガ、
+  // Ⅳ→iv、㎡→m2 折掉，同一对标题在原生可用与不可用时判成不同的歌。
+  let folded = ''
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0x3000) folded += ' '
+    else if (code >= 0xff01 && code <= 0xff5e) folded += String.fromCodePoint(code - 0xfee0)
+    else folded += ch
+  }
+  return folded
+    .toLowerCase()
     .replace(/\b(?:feat|ft)\.?\b/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
 }

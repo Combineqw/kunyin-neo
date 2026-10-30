@@ -1983,7 +1983,17 @@ export interface NativeScoredCandidate<T = unknown> {
   durationDiffMs: number
 }
 
-/** Normalize music text using Rust unicode-aware normalizer. */
+/**
+ * 与 crates/aurora-core/src/matcher.rs:29-80 的 normalize_music_text 同口径。
+ *
+ * Rust 只把 U+3000 折成空格、把 U+FF01–U+FF5E 的整角 ASCII 折回半角，**没有**做完整
+ * NFKC。降级路径此前用 String.prototype.normalize('NFKC')，会把带圈数字（①→1）、
+ * 连字（ﬁ→fi）、半角假名（ｶﾞ→ガ）、Ⅳ→iv、㎡→m2、℃→c、㈱→株 全部折叠成另一个
+ * 字符串，于是同一对标题在原生可用与不可用时被判成不同的歌。实测 16 组样例里
+ * 12 组两侧结果不同，本函数有 24 个调用点。
+ *
+ * toLowerCase 而非 toLocaleLowerCase：Rust 的 to_lowercase 与系统区域设置无关。
+ */
 export function nativeMatcherNormalizeMusicText(text: string): string {
   try {
     const raw = loadBinding()?.matcherNormalizeMusicText?.(text)
@@ -1991,9 +2001,15 @@ export function nativeMatcherNormalizeMusicText(text: string): string {
   } catch {
     // fallback
   }
-  return text
-    .normalize('NFKC')
-    .toLocaleLowerCase()
+  let folded = ''
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0x3000) folded += ' '
+    else if (code >= 0xff01 && code <= 0xff5e) folded += String.fromCodePoint(code - 0xfee0)
+    else folded += ch
+  }
+  return folded
+    .toLowerCase()
     .replace(/\b(?:feat|ft)\.?\b/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
 }

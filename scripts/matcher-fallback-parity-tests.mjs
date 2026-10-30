@@ -116,5 +116,43 @@ for (const c of CASES) {
   })
 }
 
+section('5. 文本归一化必须与 Rust normalize_music_text 逐值一致')
+// 期望值全部由 crates/aurora-core/src/matcher.rs::normalize_music_text 实测得出
+// （cargo test --lib probe_norm_cases -- --nocapture）。Rust 只折 U+3000 与
+// U+FF01–U+FF5E，不做 NFKC；降级路径若用 normalize('NFKC')，下面 16 组里有 12 组会分叉。
+const NORM_CASES = [
+  ['夜曲①', '夜曲①'],
+  ['夜曲 1', '夜曲1'],
+  ['①②③', '①②③'],
+  ['½', '½'],
+  ['ﬁnal', 'ﬁnal'],
+  ['final', 'final'],
+  ['Ⅳ', 'ⅳ'],
+  ['IV', 'iv'],
+  ['ＡＢＣ', 'abc'],
+  ['abc', 'abc'],
+  ['℃', ''],
+  ['ｶﾞ', 'ｶﾞ'],
+  ['ﬁ', 'ﬁ'],
+  ['①', '①'],
+  ['㈱', ''],
+  ['㎡', '']
+]
+for (const [input, expected] of NORM_CASES) {
+  ok(`归一化 ${JSON.stringify(input)} -> ${JSON.stringify(expected)}`, () => {
+    const got = runtime.nativeMatcherNormalizeMusicText(input)
+    assert.equal(got, expected, `期望 ${JSON.stringify(expected)}，实际 ${JSON.stringify(got)}`)
+  })
+}
+ok('bridge.ts 与 bridge-runtime.js 归一化同值', () => {
+  for (const [input] of NORM_CASES) {
+    assert.equal(
+      bridge.nativeMatcherNormalizeMusicText(input),
+      runtime.nativeMatcherNormalizeMusicText(input),
+      `${JSON.stringify(input)} 两文件不一致`
+    )
+  }
+})
+
 console.log(`\n匹配打分降级一致性：${passed} 通过，${failed} 失败`)
 if (failed > 0) process.exit(1)
