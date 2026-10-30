@@ -221,11 +221,12 @@ export class SyncClient {
     if (saved) {
       const msg = `${SyncProtocol.AUTH_MSG}\n\n${deviceName}`
       const enc = aesEncrypt(msg, saved.aesKey)
-      const resp = await this.callAuth(base, enc, saved.clientId)
+      const auth = await this.callAuth(base, enc, saved.clientId)
       // 拿到响应可能已经过了几秒；此时用户若已断开，连密钥协商的后续都不该发生。
       if (isStale()) throw new ConnectAbandoned()
-      if (resp != null) {
-        const hello = safe(() => aesDecrypt(resp, saved.aesKey))
+      const authBody = auth.body
+      if (authBody != null) {
+        const hello = safe(() => aesDecrypt(authBody, saved.aesKey))
         if (hello === SyncProtocol.HELLO_MSG) return saved
       }
     }
@@ -240,20 +241,21 @@ export class SyncClient {
     ].join('\n')
     const aesKey = deriveAESKey(cdk)
     const enc = aesEncrypt(body, aesKey)
-    const resp = await this.callAuth(base, enc, null)
+    const auth = await this.callAuth(base, enc, null)
     // 停在这里尤其重要：CDK 激活是服务端的一次性动作，用户断开后不该再白白消耗它。
     if (isStale()) throw new ConnectAbandoned()
-    if (resp == null) throw new Error('CDK 激活失败')
-    const decrypted = rsaDecrypt(resp, kp.privateKey).toString('utf-8')
+    if (auth.body == null) throw new Error(`CDK 激活失败（HTTP ${auth.status}）`)
+    const decrypted = rsaDecrypt(auth.body, kp.privateKey).toString('utf-8')
     const info = JSON.parse(decrypted) as { clientId: string; key: string; serverName?: string }
     return { clientId: info.clientId, aesKey: info.key, serverName: info.serverName ?? '' }
   }
 
+  /** 失败时把 HTTP 状态一起带回去：401 是 CDK 不对，5xx 是服务端自己的问题，两者提示不该一样。 */
   private async callAuth(
     base: string,
     encMsg: string,
     clientId: string | null
-  ): Promise<string | null> {
+  ): Promise<{ body: string | null; status: number }> {
     const headers: Record<string, string> = { m: encMsg }
     if (clientId) headers.i = clientId
     const r = await requestRaw(`${base}/ah`, {
@@ -261,8 +263,8 @@ export class SyncClient {
       headers,
       idleTimeout: HANDSHAKE_IDLE_TIMEOUT_MS
     })
-    if (!r.ok) return null
-    return r.text()
+    if (!r.ok) return { body: null, status: r.status }
+    return { body: await r.text(), status: r.status }
   }
 
   private openWebSocket(base: string, session: SyncSession, epoch: number): void {

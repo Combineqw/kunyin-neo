@@ -103,13 +103,13 @@ const { default: FakeWebSocket } = await import('stub:ws')
 const HELLO_MSG = 'Hello~::^-^::~v4~'
 const SESSION = { clientId: 'cid-1', aesKey: deriveAESKey('cdk-1'), serverName: 'srv' }
 
-function setup() {
+function setup({ saved = SESSION } = {}) {
   ctl.handler = null
   ctl.calls.length = 0
   ctl.inits.length = 0
   FakeWebSocket.instances.length = 0
   timers.length = 0
-  const state = { load: () => SESSION, save: () => {}, clearSession: () => {} }
+  const state = { load: () => saved, save: () => {}, clearSession: () => {} }
   const bridge = { registerHandlers() {}, unregisterHandlers() {} }
   return new SyncClient(state, bridge)
 }
@@ -212,6 +212,24 @@ console.log('4. 握手响应体必须带空闲超时，否则连接会永久停�
   check('空闲超时不能长到用户等不起（<= 30s）', () => {
     assert.ok(hello.init.idleTimeout <= 30000, `实际 ${hello.init.idleTimeout}`)
     assert.ok(ah.init.idleTimeout <= 30000, `实际 ${ah.init.idleTimeout}`)
+  })
+}
+
+console.log('')
+console.log('5. CDK 激活被拒时，错误提示必须带上 HTTP 状态')
+{
+  const client = setup({ saved: null })
+  ctl.handler = async (url) => {
+    if (url.endsWith('/hello')) return { ok: true, text: async () => HELLO_MSG }
+    if (url.endsWith('/ah')) return { ok: false, status: 401, text: async () => '' }
+    throw new Error('unexpected ' + url)
+  }
+  client.connect('http://sync.test', 'bad-cdk', 'dev')
+  await tick()
+  check('鉴权失败后状态为 failed', () => assert.equal(client.status, 'failed'))
+  check('错误提示里带 401', () => {
+    const msg = String(client.lastError || '')
+    assert.ok(msg.includes('401'), '实际提示: ' + msg)
   })
 }
 
