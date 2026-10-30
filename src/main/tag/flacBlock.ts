@@ -44,19 +44,26 @@ export function buildVorbisComment(vendor: string, comments: string[]): Buffer {
 }
 
 export function parseVorbisComment(data: Buffer): VorbisComment {
+  // 长度字段全部来自文件本身：越界的 toString 不报错、只把结果钳到数据末尾，
+  // 残缺评论会被当成正常值写回文件，所以这里一律显式报错而不是返回截断串。
   let offset = 0
-  const vendorLength = data.readUInt32LE(offset)
-  offset += 4
-  const vendor = data.toString('utf8', offset, offset + vendorLength)
-  offset += vendorLength
-  const commentCount = data.readUInt32LE(offset)
-  offset += 4
+  const readLength = (): number => {
+    if (offset + 4 > data.length) throw new Error('Vorbis Comment 长度字段越界')
+    const value = data.readUInt32LE(offset)
+    offset += 4
+    return value
+  }
+  const readString = (length: number): string => {
+    if (offset + length > data.length) throw new Error('Vorbis Comment 字符串越界')
+    const value = data.toString('utf8', offset, offset + length)
+    offset += length
+    return value
+  }
+  const vendor = readString(readLength())
+  const commentCount = readLength()
   const comments: string[] = []
   for (let i = 0; i < commentCount; i++) {
-    const len = data.readUInt32LE(offset)
-    offset += 4
-    comments.push(data.toString('utf8', offset, offset + len))
-    offset += len
+    comments.push(readString(readLength()))
   }
   return { vendor, comments }
 }

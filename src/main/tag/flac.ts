@@ -160,69 +160,59 @@ export async function writeFlac(filePath: string, meta: MusicMeta): Promise<void
     openStream = out
     out.write(marker)
 
+    // 先把 metadata 块整体读进内存再决定怎么写：PICTURE 要按 pictureType 匹配、
+    // VORBIS_COMMENT 要落在读侧最终生效的那一块，不看清全部块就没法判断替换哪一块。
+    const blocks: { type: number; payload: Buffer }[] = []
     let offset = 4
-    let tasks = 1 + (picture ? 1 : 0)
-    let vorbisPending = true
-    let picturePending = picture !== null
-    let audioOffset = -1
-
-    // 遍历 metadata 块；最后一个块之后是音频帧
     for (;;) {
       const header = Buffer.alloc(4)
       if ((await fh.read(header, 0, 4, offset)).bytesRead < 4) throw new Error('Unexpected EOF')
-      const isLastBlock = (header[0] & 0x80) !== 0
       const type = header[0] & 0x7f
       const length = (header[1] << 16) | (header[2] << 8) | header[3]
       offset += 4
       // 块长来自文件本身且是 24 位无符号数，最坏可声明 16MiB；越界时 createReadStream
       // 会静默读到文件尾，产出一个「看起来成功」但内容被截断的临时文件，随后覆盖原文件。
       if (offset + length > fileSize) throw new Error('FLAC 元数据块长度超出文件大小，已中止写入')
-
-      if (type === MDB_TYPE_VORBIS_COMMENT && vorbisPending) {
-        writeBlock(out, MDB_TYPE_VORBIS_COMMENT, vorbis, isLastBlock && tasks === 1)
-        vorbisPending = false
-        tasks--
-      } else if (type === MDB_TYPE_PICTURE && picturePending) {
-        writeBlock(out, MDB_TYPE_PICTURE, picture as Buffer, isLastBlock && tasks === 1)
-        picturePending = false
-        tasks--
-      } else {
-        // 原样透传：若还要在末尾追加新块，则原 last 块摘掉 last 标志
-        const writeAsLast = isLastBlock && tasks === 0
-        const newHeader = Buffer.alloc(4)
-        newHeader[0] = type | (writeAsLast ? 0x80 : 0)
-        newHeader[1] = header[1]
-        newHeader[2] = header[2]
-        newHeader[3] = header[3]
-        out.write(newHeader)
-        if (length > 0) {
-          await pipeline(
-            createReadStream(filePath, { start: offset, end: offset + length - 1 }),
-            out,
-            { end: false }
-          )
-        }
-      }
-
-      if (isLastBlock) {
-        audioOffset = offset + length
-        break
-      }
+      const payload = Buffer.alloc(length)
+      if (length > 0) await readFully(fh, payload, offset)
+      blocks.push({ type, payload })
       offset += length
+      if ((header[0] & 0x80) !== 0) break
+    }
+    const audioOffset = offset
+
+    // 读侧每遇到一个 VC 块都整份覆盖、每遇到一个 type=3 的 PICTURE 也都覆盖，
+    // 也就是「最后一个生效」；新值写在前面的块上会被后面的旧块盖回去。
+    const isFrontCover = (block: { type: number; payload: Buffer }): boolean =>
+      block.type === MDB_TYPE_PICTURE &&
+      parsePictureBlock(block.payload)?.pictureType === PICTURE_TYPE_FRONT_COVER
+    let vorbisIndex = -1
+    let pictureIndex = -1
+    for (let i = 0; i < blocks.length; i++) {
+      if (blocks[i].type === MDB_TYPE_VORBIS_COMMENT) vorbisIndex = i
+      else if (isFrontCover(blocks[i])) pictureIndex = i
     }
 
-    // 原文件没有可原位替换的块 → 在最后一个块之后追加新块
-    if (tasks > 0) {
-      if (vorbisPending) {
-        writeBlock(out, MDB_TYPE_VORBIS_COMMENT, vorbis, tasks === 1)
-        vorbisPending = false
-        tasks--
+    // 只保留一个 VC 块和一个 type=3 的 PICTURE 块：同类块留多份会让读侧取到旧值，
+    // 而 FLAC 规范本身也只允许每种类型各一块。
+    const kept: { type: number; payload: Buffer }[] = []
+    for (let i = 0; i < blocks.length; i++) {
+      const block = blocks[i]
+      if (block.type === MDB_TYPE_VORBIS_COMMENT) {
+        if (i === vorbisIndex) kept.push({ type: block.type, payload: vorbis })
+      } else if (isFrontCover(block)) {
+        // 没有新封面时（只补其它字段）必须原样留住旧封面，否则「补齐」会顺手删掉封面
+        if (i === pictureIndex) kept.push({ type: block.type, payload: picture ?? block.payload })
+      } else {
+        kept.push(block)
       }
-      if (picturePending) {
-        writeBlock(out, MDB_TYPE_PICTURE, picture as Buffer, tasks === 1)
-        picturePending = false
-        tasks--
-      }
+    }
+    // 原文件没有可原位替换的块 → 追加在最后一个块之后
+    if (vorbisIndex < 0) kept.push({ type: MDB_TYPE_VORBIS_COMMENT, payload: vorbis })
+    if (picture && pictureIndex < 0) kept.push({ type: MDB_TYPE_PICTURE, payload: picture })
+
+    for (let i = 0; i < kept.length; i++) {
+      writeBlock(out, kept[i].type, kept[i].payload, i === kept.length - 1)
     }
 
     // 音频帧流式复制
@@ -248,6 +238,11 @@ export async function writeFlac(filePath: string, meta: MusicMeta): Promise<void
 }
 
 function writeBlock(out: Writable, type: number, payload: Buffer, isLast: boolean): void {
+  // 块长只有 24 位：超出的高位被静默丢弃，写出的块与内存里的 payload 长度对不上，
+  // 播放器会按错位的边界解析后面的块，整份 FLAC 直接报废。
+  if (payload.length > 0xffffff) {
+    throw new Error(`FLAC 元数据块最大 16MiB，当前 ${payload.length} 字节，已中止写入`)
+  }
   const header = Buffer.alloc(4)
   header[0] = (type & 0x7f) | (isLast ? 0x80 : 0)
   header[1] = (payload.length >>> 16) & 0xff

@@ -113,6 +113,15 @@ function writePage(out: Writable, page: OggPage): void {
 
 // —— 读 ——
 
+/**
+ * 评论包累积上限。
+ *
+ * 段表允许把一页的 255 段全部标成 255，于是一个包可以横跨任意多页 —— 一个 34MiB 的
+ * 畸形文件就能让这里一直 push 到内存耗尽。评论包只装文本与封面，32MiB 与 mp3.ts
+ * 的标签上限对齐。
+ */
+const MAX_COMMENT_PACKET_SIZE = 32 * 1024 * 1024
+
 export async function readOggMeta(filePath: string): Promise<MusicMeta | null> {
   const fh = await open(filePath, 'r')
   try {
@@ -139,6 +148,7 @@ export async function readOggMeta(filePath: string): Promise<MusicMeta | null> {
       if (done) break
       chunks.push(page.body)
       total += page.body.length
+      if (total > MAX_COMMENT_PACKET_SIZE) return null
     }
     const packet = Buffer.concat(chunks, total)
 
@@ -250,27 +260,33 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
     let segOffset = 0
     let bodyOffset = 0
     let seq = 1
+    // 续包位（0x01）说的是「这一页开头接着上一页没写完的包」，与页序号无关：
+    // 页边界正好落在包边界时，新页装的是新包，标成续包会让解码器把它接到上一个包尾巴上。
+    let continued = false
     while (segOffset < allSegments.length) {
       const count = Math.min(255, allSegments.length - segOffset)
       const pageSegs = allSegments.subarray(segOffset, segOffset + count)
       let pageBodySize = 0
       for (const s of pageSegs) pageBodySize += s
       const pageBody = allBody.subarray(bodyOffset, bodyOffset + pageBodySize)
-      const headerType = segOffset > 0 ? 0x01 : 0x00
       writePage(out, {
-        headerType,
+        headerType: continued ? 0x01 : 0x00,
         granulePosition: 0n,
         serialNumber: page0.serialNumber,
         pageSequenceNumber: seq,
         segmentTable: pageSegs,
         body: pageBody
       })
+      // 末段 lacing === 255 表示这个包还差字节，下一页要接着写
+      continued = pageSegs[pageSegs.length - 1] === 255
       segOffset += count
       bodyOffset += pageBodySize
       seq++
     }
 
-    // 后续页面序号整体平移，CRC 由 writePage 重算
+    // 后续页面序号整体平移，CRC 由 writePage 重算。
+    // 只平移被改写的那条流：链式 ogg 里后面的逻辑流序号从 0 重新开始，
+    // 一律平移会把它算成负数，writeUInt32LE 直接抛 RangeError。
     const seqAdjust = seq - (1 + pagesConsumed)
     for (;;) {
       let page: OggPage
@@ -279,11 +295,12 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
       } catch {
         break
       }
+      const adjust = page.serialNumber === page0.serialNumber ? seqAdjust : 0
       writePage(out, {
         headerType: page.headerType,
         granulePosition: page.granulePosition,
         serialNumber: page.serialNumber,
-        pageSequenceNumber: page.pageSequenceNumber + seqAdjust,
+        pageSequenceNumber: page.pageSequenceNumber + adjust,
         segmentTable: page.segmentTable,
         body: page.body
       })
