@@ -212,8 +212,15 @@ check('旧的单头正则写法已从 protocol.ts 移除', () => {
   assert.doesNotMatch(protocolTs, /\/bytes=\(\\d\+\)-\.exec/, '不得再出现未锚定的 bytes=(\\d+)- 解析')
 })
 
-check('本地文件 Range 解析（bytes=N-M）未被误伤', () => {
-  assert.match(protocolTs, /\/bytes=\(\\d\+\)-\(\\d\*\)\//)
+check('本地文件 Range 解析改走 resolveLocalRange，bytes=N-M 仍被识别', () => {
+  const fn = sliceFrom(protocolTs, 'export function resolveLocalRange', '/** 本地文件响应')
+  assert.match(fn, /\^bytes=\(\\d\*\)-\(\\d\*\)\$/, 'Range 正则必须锚定，且两侧都允许为空')
+  assert.match(
+    protocolTs,
+    /if \(start >= size \|\| end < start\) return 'unsatisfiable'/,
+    '倒置区间必须判为不可满足，而不是交给 createReadStream 抛错'
+  )
+  assert.match(protocolTs, /const parsed = resolveLocalRange\(range, size\)/, 'serveLocalFile 必须走统一解析')
 })
 
 check('偏移未知时不记账，Range 头仍原样转发', () => {

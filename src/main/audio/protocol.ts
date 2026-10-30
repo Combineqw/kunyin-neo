@@ -78,8 +78,38 @@ function mimeFromUrl(url: string): string | undefined {
   }
 }
 
+/**
+ * 解析 Range 头，返回可满足的字节闭区间。
+ * - null：无 Range 或语法认不出来 → 按整文件回 200；
+ * - 'unsatisfiable'：语法合法但不可满足 → 回 416；
+ * - 其余为 [start, end]（含 end）→ 回 206。
+ *
+ * 后缀区间 bytes=-N 此前完全不认，会被静默当成整文件返回；
+ * 倒置区间（如 bytes=100-50）会一路走到 createReadStream 抛 ERR_OUT_OF_RANGE。
+ */
+export function resolveLocalRange(
+  range: string | null,
+  size: number
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!range) return null
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+  if (!m || (!m[1] && !m[2])) return null
+  let start: number
+  let end: number
+  if (!m[1]) {
+    // bytes=-N：只要末尾 N 字节
+    start = Math.max(0, size - parseInt(m[2], 10))
+    end = size - 1
+  } else {
+    start = parseInt(m[1], 10)
+    end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1
+  }
+  if (start >= size || end < start) return 'unsatisfiable'
+  return { start, end }
+}
+
 /** 本地文件响应：fs.createReadStream + 手工 206 Range（seek 全靠它） */
-function serveLocalFile(filePath: string, range: string | null): Response {
+export function serveLocalFile(filePath: string, range: string | null): Response {
   let size: number
   try {
     size = statSync(filePath).size
@@ -87,25 +117,29 @@ function serveLocalFile(filePath: string, range: string | null): Response {
     return new Response(null, { status: 404 })
   }
   const mime = LOCAL_MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
-  let start = 0
-  let end = size - 1
-  let status = 200
   const headers = new Headers({
     'Access-Control-Allow-Origin': '*',
     'Accept-Ranges': 'bytes',
     'Content-Type': mime
   })
-  const m = range ? /bytes=(\d+)-(\d*)/.exec(range) : null
-  if (m) {
-    start = parseInt(m[1], 10)
-    if (m[2]) end = Math.min(parseInt(m[2], 10), size - 1)
-    if (start >= size) {
-      headers.set('Content-Range', `bytes */${size}`)
+  if (size === 0) {
+    // 空文件：end 会算成 -1，createReadStream 直接抛 ERR_OUT_OF_RANGE。
+    if (range) {
+      headers.set('Content-Range', 'bytes */0')
       return new Response(null, { status: 416, headers })
     }
-    status = 206
-    headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
+    headers.set('Content-Length', '0')
+    return new Response(null, { status: 200, headers })
   }
+  const parsed = resolveLocalRange(range, size)
+  if (parsed === 'unsatisfiable') {
+    headers.set('Content-Range', `bytes */${size}`)
+    return new Response(null, { status: 416, headers })
+  }
+  const start = parsed ? parsed.start : 0
+  const end = parsed ? parsed.end : size - 1
+  const status = parsed ? 206 : 200
+  if (parsed) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
   headers.set('Content-Length', String(end - start + 1))
   const body = Readable.toWeb(
     createReadStream(filePath, { start, end })
