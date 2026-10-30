@@ -291,7 +291,11 @@ export class SyncClient {
         ws.terminate()
         return
       }
-      this.reconnectAttempts = 0
+      // 这里**不能**清零 reconnectAttempts：open 只说明 TCP 连上了，
+      // 服务器完全可能接受后立刻关闭（鉴权被拒、配额用尽、正在重启）。
+      // 在那条路径上每次重连都会重新从 3s 起步，scheduleReconnect 的
+      // 3/5/10/20/30s 指数退避会退化成恒定 3s 无限重连，等于把退避废掉。
+      // 真正的「连上了」以收到服务端消息为准，见 message 处理里的清零。
       const localRpc = new SyncRpc(
         (m) => this.sendFrame(m),
         () => {}
@@ -324,6 +328,8 @@ export class SyncClient {
         this._lastError = `decompress failed: ${(e as Error).message}`
         return
       }
+      // 收到任何帧（含心跳）都说明服务端确实在服务这条连接，此时才允许把退避重置。
+      this.reconnectAttempts = 0
       if (plain === 'ping' || plain === 'pong') return
       this.rpc?.handleIncoming(plain)
       if (this._status === 'syncing') this.setStatus('connected', null)
