@@ -31,6 +31,9 @@ function isLxSyncable(p: Playlist): boolean {
   return !p.isSystem && (p.remoteSource == null || p.remoteSource === 'lx')
 }
 
+/** 服务端迟迟不发握手结束通知时，最多等这么久就把攒下的本地变更推出去。 */
+const READY_WATCHDOG_MS = 15000
+
 export class SyncListBridge {
   private activeRpc: SyncRpc | null = null
   private lastSyncedMd5: string | null = null
@@ -46,6 +49,7 @@ export class SyncListBridge {
   private readyFlushTimer: ReturnType<typeof setTimeout> | null = null
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private retryAttempts = 0
+  private readyWatchdogTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private resolveMode: () => string) {}
 
@@ -104,6 +108,28 @@ export class SyncListBridge {
     })
 
     this.startLocalChangeWatcher()
+    this.startReadyWatchdog()
+  }
+
+  /**
+   * 服务端不发 list_sync_finished / finished 时（旧版或异常实现），listReady 会永远为假，
+   * tryPushListData 每次都只是置 pendingLocalPush 就返回，本地改动无限期排队。
+   * 这里兜一个底：超时后按「握手已结束」处理，把攒下的变更推出去。
+   */
+  private startReadyWatchdog(): void {
+    if (this.readyWatchdogTimer) clearTimeout(this.readyWatchdogTimer)
+    this.readyWatchdogTimer = setTimeout(() => {
+      this.readyWatchdogTimer = null
+      if (this.listReady || !this.activeRpc) return
+      void this.markHandshakeFinished(0)
+    }, READY_WATCHDOG_MS)
+  }
+
+  private clearReadyWatchdog(): void {
+    if (this.readyWatchdogTimer) {
+      clearTimeout(this.readyWatchdogTimer)
+      this.readyWatchdogTimer = null
+    }
   }
 
   unregisterHandlers(): void {
@@ -125,6 +151,7 @@ export class SyncListBridge {
       this.retryTimer = null
     }
     this.retryAttempts = 0
+    this.clearReadyWatchdog()
     this.lastSyncedMd5 = null
     this.pendingHandshakeMd5 = null
     this.handshakeListDataSent = false
@@ -183,6 +210,7 @@ export class SyncListBridge {
   }
 
   private async markHandshakeFinished(delayReadyMs: number): Promise<void> {
+    this.clearReadyWatchdog()
     let forcePushAfterFinish = false
     if (
       !this.initialSyncActive &&

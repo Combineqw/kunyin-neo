@@ -80,6 +80,8 @@ const PL = [
 
 const SONG = { source: 'tx', name: 'x', singer: 'y', interval: '00:30', meta: { id: 123, songId: 'm1' } }
 
+const liveBridges = []
+
 function makeBridge() {
   ctl.playlists = PL.slice()
   ctl.throwOn = null
@@ -88,6 +90,7 @@ function makeBridge() {
   const rpc = { register: (name, fn) => handlers.set(name, fn), call: async () => null }
   const bridge = new SyncListBridge(() => 'push')
   bridge.registerHandlers(rpc)
+  liveBridges.push(bridge)
   return { bridge, rpc, dispatchAction: (action) => handlers.get('onListSyncAction')([action]) }
 }
 
@@ -196,6 +199,35 @@ console.log('5. 断开时重试定时器必须被清掉，不能留着打空 RPC
   check('断开后重试定时器被清掉', () => assert.equal(bridge.retryTimer, null));
   check('断开后重试计数复位', () => assert.equal(bridge.retryAttempts, 0));
 }
+
+console.log('');
+console.log('6. 服务端不发握手结束通知时，本地变更不能永远排队')
+{
+  const { bridge, rpc } = makeBridge();
+  const pushed = [];
+  rpc.call = async (method, args) => {
+    pushed.push(args && args.action);
+    return null;
+  };
+  bridge.listReady = false;
+  bridge.pendingLocalPush = true;
+  await bridge.tryPushListData();
+  check('listReady 为假时本地变更只能排队，不推送', () => assert.equal(pushed.length, 0));
+
+  const dog = bridge.readyWatchdogTimer;
+  check('registerHandlers 之后就排入了握手看门狗', () => assert.ok(dog, '没有看门狗定时器'));
+  if (dog) {
+    bridge.readyWatchdogTimer = null;
+    await dog._onTimeout();
+    // markHandshakeFinished 内部还会排一个 setTimeout(0) 的 readyFlush，必须等真实定时器
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  check('看门狗超时后 listReady 被置真', () => assert.equal(bridge.listReady, true));
+  check('攒下的本地变更被推出去', () => assert.ok(pushed.length >= 1, '排队中的变更被丢了'));
+  bridge.unregisterHandlers();
+}
+
+for (const b of liveBridges) b.unregisterHandlers()
 
 console.log('');
 console.log('同步远端动作失败处理：' + passed + ' 通过，' + failed + ' 失败')
