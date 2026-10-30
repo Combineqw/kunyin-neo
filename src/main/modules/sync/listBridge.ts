@@ -356,8 +356,15 @@ export class SyncListBridge {
       action.data && typeof action.data === 'object' ? (action.data as Json) : ({} as Json)
     try {
       this.dispatchAction(kind, data)
-    } catch {
-      /* ignore malformed action */
+    } catch (e) {
+      // 应用失败时绝不能把本地记成「已与服务器一致」：那会让下一次推送因 md5 相同被
+      // 跳过，本地与服务端从此永久分歧；而后续任何本地改动又会把服务端刚删掉的歌
+      // 原样推回去（复活）。保留旧基线，只把失败暴露出来。
+      console.warn(
+        `[sync] 远端动作 ${kind} 应用失败，未推进同步基线：${(e as Error)?.message ?? String(e)}`
+      )
+      store.refreshAfterRestore()
+      return
     }
     store.refreshAfterRestore()
     this.lastSyncedMd5 = md5OfListData(this.buildListData())
