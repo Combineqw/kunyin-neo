@@ -6,7 +6,12 @@
  * 3s 起步，scheduleReconnect 的 3/5/10/20/30s 指数退避退化成恒定 3s 无限重连——
  * 退避本来就是为了不把服务器打垮，这里等于自己把它废掉了。
  *
- * 断言行为（下一次重连的定时器延迟是多少），不匹配源码文本。
+ * 另一个缺陷（同文件 callAuth :243-253 与 connect :77-91）：/hello 与 /ah 的 requestRaw
+ * 都没传 idleTimeout，而 request.ts 在响应头到达后就 clearTimeout，body 空闲超时默认 0
+ * 等于不启用。服务端回了头却不再发 body 时 r.text() 永久挂起，连接卡在 connecting；
+ * 而 connect() 在 busy 且参数相同时直接 return，用户点「重连」没有任何效果。
+ *
+ * 断言行为（下一次重连的定时器延迟、body 卡住时是否还能重试），不匹配源码文本。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -15,7 +20,7 @@ import { fileURLToPath } from 'node:url'
 
 const STUBS = new Map()
 STUBS.set('stub:ws', "export default class FakeWebSocket {\n  static OPEN = 1\n  static instances = []\n  constructor(url) {\n    this.url = url\n    this.readyState = 1\n    this.closed = false\n    this.terminated = false\n    this.handlers = new Map()\n    FakeWebSocket.instances.push(this)\n  }\n  on(event, fn) {\n    const list = this.handlers.get(event) || []\n    list.push(fn)\n    this.handlers.set(event, list)\n    return this\n  }\n  emit(event, ...args) {\n    for (const fn of this.handlers.get(event) || []) fn(...args)\n    return this\n  }\n  send() {}\n  close() { this.closed = true }\n  terminate() { this.terminated = true; this.closed = true }\n}")
-STUBS.set('stub:net-request', "export const ctl = { handler: null, calls: [] }\nexport function requestRaw(url, init) {\n  ctl.calls.push(url)\n  if (!ctl.handler) throw new Error('测试未设置 requestRaw 响应')\n  return ctl.handler(url, init)\n}")
+STUBS.set('stub:net-request', "export const ctl = { handler: null, calls: [], inits: [] }\nexport function requestRaw(url, init) {\n  ctl.calls.push(url)\n  ctl.inits.push({ url, init })\n  if (!ctl.handler) throw new Error('测试未设置 requestRaw 响应')\n  return ctl.handler(url, init)\n}")
 
 registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -101,6 +106,7 @@ const SESSION = { clientId: 'cid-1', aesKey: deriveAESKey('cdk-1'), serverName: 
 function setup() {
   ctl.handler = null
   ctl.calls.length = 0
+  ctl.inits.length = 0
   FakeWebSocket.instances.length = 0
   timers.length = 0
   const state = { load: () => SESSION, save: () => {}, clearSession: () => {} }
@@ -183,5 +189,31 @@ console.log('3. 服务端真的在说话（收到消息）：退避必须重置�
 }
 
 console.log('');
+console.log('4. 握手响应体必须带空闲超时，否则连接会永久停在 connecting')
+{
+  const client = setup()
+  await connectAndGetSocket(client)
+  const hello = ctl.inits.find((c) => c.url.endsWith('/hello'))
+  const ah = ctl.inits.find((c) => c.url.endsWith('/ah'))
+  check('/hello 传了正整数 idleTimeout', () => {
+    assert.ok(hello, '没有发出 /hello')
+    assert.ok(
+      Number.isInteger(hello.init.idleTimeout) && hello.init.idleTimeout > 0,
+      `idleTimeout 应为正整数，实际 ${JSON.stringify(hello.init.idleTimeout)}`
+    )
+  })
+  check('/ah 传了正整数 idleTimeout', () => {
+    assert.ok(ah, '没有发出 /ah')
+    assert.ok(
+      Number.isInteger(ah.init.idleTimeout) && ah.init.idleTimeout > 0,
+      `idleTimeout 应为正整数，实际 ${JSON.stringify(ah.init.idleTimeout)}`
+    )
+  })
+  check('空闲超时不能长到用户等不起（<= 30s）', () => {
+    assert.ok(hello.init.idleTimeout <= 30000, `实际 ${hello.init.idleTimeout}`)
+    assert.ok(ah.init.idleTimeout <= 30000, `实际 ${ah.init.idleTimeout}`)
+  })
+}
+
 console.log('重连退避：' + passed + ' 通过，' + failed + ' 失败');
 if (failed > 0) process.exit(1)

@@ -21,6 +21,12 @@ import { SyncRpc } from './rpc'
 import type { SyncListBridge } from './listBridge'
 import { nativeSyncNormalizeBaseUrl } from '../../native/bridge'
 
+/**
+ * 握手响应体只有几十字节。request.ts 在响应头到达后就停掉整体超时，body 空闲超时默认 0
+ * （不启用），于是服务端发完头却卡住 body 时 r.text() 会永久挂起，连接永远停在 connecting。
+ */
+const HANDSHAKE_IDLE_TIMEOUT_MS = 10000
+
 export type SyncStatus = 'idle' | 'connecting' | 'syncing' | 'connected' | 'failed'
 export interface SyncSession {
   clientId: string
@@ -194,7 +200,10 @@ export class SyncClient {
   }
 
   private async probeHello(base: string): Promise<void> {
-    const r = await requestRaw(`${base}/hello`, { method: 'GET' })
+    const r = await requestRaw(`${base}/hello`, {
+      method: 'GET',
+      idleTimeout: HANDSHAKE_IDLE_TIMEOUT_MS
+    })
     if (!r.ok) throw new Error(`hello 失败: HTTP ${r.status}`)
     const body = (await r.text()).trim()
     if (body !== SyncProtocol.HELLO_MSG) {
@@ -247,7 +256,11 @@ export class SyncClient {
   ): Promise<string | null> {
     const headers: Record<string, string> = { m: encMsg }
     if (clientId) headers.i = clientId
-    const r = await requestRaw(`${base}/ah`, { method: 'GET', headers })
+    const r = await requestRaw(`${base}/ah`, {
+      method: 'GET',
+      headers,
+      idleTimeout: HANDSHAKE_IDLE_TIMEOUT_MS
+    })
     if (!r.ok) return null
     return r.text()
   }
