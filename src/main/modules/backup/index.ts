@@ -230,14 +230,28 @@ export interface LxImportSummary {
   detail: string
 }
 
+/** 导入的 .lxmc / playList_v2 备份是外部文件，可能是用户随手下载的任意 gzip，
+ *  解压前没有任何可信的长度声明——必须给 zlib 一个硬上限，否则一个几百 KB 的
+ *  高压缩比文件就能把主进程内存吃满。64MiB 覆盖得住十万首级歌单的备份。 */
+const MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024
+
 function decompressIfGzip(bytes: Buffer): Buffer {
-  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return gunzipSync(bytes)
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    return gunzipSync(bytes, { maxOutputLength: MAX_LX_BACKUP_BYTES })
+  }
   return bytes
 }
 
 function parseLxPlaylists(filePath: string): LxPlaylist[] | null {
   const raw = readFileSync(filePath)
-  const text = decompressIfGzip(raw).toString('utf-8').trim()
+  let text: string
+  try {
+    text = decompressIfGzip(raw).toString('utf-8').trim()
+  } catch {
+    // 解压超限或 gzip 损坏：与「不是有效的 LX 备份」同一条处理路径（返回 null，
+    // 由 IPC 层回给渲染层「格式不支持」），不要把 zlib 的 ERR_BUFFER_TOO_LARGE 抛到界面上。
+    return null
+  }
   let root: any
   try {
     root = JSON.parse(text)

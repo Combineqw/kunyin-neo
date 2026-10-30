@@ -8,7 +8,6 @@ import {
   createHash,
   generateKeyPairSync,
   privateDecrypt,
-  randomBytes,
   constants as cryptoConstants,
   type KeyObject
 } from 'node:crypto'
@@ -19,11 +18,6 @@ import { SyncProtocol } from './protocol'
 export function deriveAESKey(password: string): string {
   const md5hex = createHash('md5').update(password, 'utf-8').digest('hex')
   return Buffer.from(md5hex.substring(0, 16), 'ascii').toString('base64')
-}
-
-/** 16 字节随机 → base64。 */
-export function generateAESKey(): string {
-  return randomBytes(16).toString('base64')
 }
 
 /** AES-128 ECB + PKCS7，输出 base64。 */
@@ -71,6 +65,11 @@ export function generateRsa(): SyncKeyPair {
   }
 }
 
+/** 解压输出的硬上限。gzip 压缩比可以做到数百倍（实测 4MB 文本压成 5.4KB），
+ *  对端只需发来一个小帧就能让主进程分配任意大的 Buffer。同步消息是歌单 JSON，
+ *  32MiB 已远超任何真实歌单；超限时 zlib 直接抛 ERR_BUFFER_TOO_LARGE 而不是先分配。 */
+const MAX_INFLATED_BYTES = 32 * 1024 * 1024
+
 /** > 1024 字节时 gzip+base64，加 `cg_` 前缀（按字节计长度）。 */
 export function compressMsg(msg: string): string {
   const bytes = Buffer.from(msg, 'utf-8')
@@ -81,12 +80,14 @@ export function compressMsg(msg: string): string {
 export function decompressMsg(msg: string): string {
   if (!msg.startsWith(SyncProtocol.COMPRESS_PREFIX)) return msg
   const payload = msg.substring(SyncProtocol.COMPRESS_PREFIX.length)
-  return gunzipSync(Buffer.from(payload, 'base64')).toString('utf-8')
+  return gunzipSync(Buffer.from(payload, 'base64'), {
+    maxOutputLength: MAX_INFLATED_BYTES
+  }).toString('utf-8')
 }
 
 /** 直接对二进制 gzip 数据解压（服务端发的原始 gzip 二进制帧）。 */
 export function decompressGzipBytes(data: Buffer): string {
-  return gunzipSync(data).toString('utf-8')
+  return gunzipSync(data, { maxOutputLength: MAX_INFLATED_BYTES }).toString('utf-8')
 }
 
 /** 检测 gzip magic bytes 0x1f 0x8b。 */
