@@ -1805,7 +1805,15 @@ export function nativeMiniPlayerComputeAppearance(
   }
 }
 
-/** Generate platform-specific headers for online stream and lyric requests. */
+/**
+ * Generate platform-specific headers for online stream and lyric requests.
+ *
+ * 实际生效的请求头不在这里：统一 UA 在 src/main/net/request.ts，各音源专属头在
+ * src/main/providers/*。本函数当前无调用点，它的存在只为给 N-API 的
+ * network_build_headers 留一个 TypeScript 孪生；因此兜底必须与
+ * crates/aurora-core/src/network.rs::build_network_headers 逐值一致，
+ * 否则同一份契约会有两个答案。
+ */
 export function nativeNetworkBuildHeaders(
   provider: string,
   targetUrl: string,
@@ -1818,22 +1826,68 @@ export function nativeNetworkBuildHeaders(
   } catch {
     // fallback
   }
+  // 镜像 crates/aurora-core/src/network.rs::build_network_headers 与
+  // OnlineProvider::from_str_loose：先 trim、再按 ASCII 小写折叠，并接受别名。
+  const key = provider.trim().replace(/[A-Z]/g, (c) => c.toLowerCase())
+  const canonical =
+    key === 'tx' || key === 'tencent'
+      ? 'qq'
+      : key === '163' || key === 'netease'
+        ? 'wy'
+        : key === 'kugou'
+          ? 'kg'
+          : key === 'kuwo'
+            ? 'kw'
+            : key === 'migu'
+              ? 'mg'
+              : key === 'bilibili'
+                ? 'bili'
+                : key
+  const providerId = ['qq', 'wy', 'kg', 'kw', 'mg', 'bili'].includes(canonical) ? canonical : 'general'
   const headers: Record<string, string> = {
     Accept: '*/*',
-    'Connection': 'keep-alive',
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    Connection: 'keep-alive'
   }
-  if (provider === 'qq') {
-    headers['Referer'] = 'https://y.qq.com/'
-  } else if (provider === 'wy') {
-    headers['Referer'] = 'https://music.163.com/'
+  switch (providerId) {
+    case 'qq':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0'
+      headers['Referer'] = 'https://y.qq.com/'
+      headers['Origin'] = 'https://y.qq.com'
+      break
+    case 'wy':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      headers['Referer'] = 'https://music.163.com/'
+      headers['Origin'] = 'https://music.163.com'
+      break
+    case 'kg':
+      headers['User-Agent'] = 'KuGou2012-9020-Metadata'
+      headers['Referer'] = 'https://www.kugou.com/'
+      break
+    case 'kw':
+      headers['User-Agent'] = 'kwplayer_ar_10.5.2.0_auto.apk'
+      headers['Referer'] = 'https://www.kuwo.cn/'
+      headers['csrf'] = 'KUWO_DESKTOP_AURORA'
+      break
+    case 'mg':
+      headers['User-Agent'] = 'Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)'
+      headers['Referer'] = 'https://music.migu.cn/'
+      break
+    case 'bili':
+      headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
+      headers['Referer'] = 'https://www.bilibili.com/'
+      break
+    default:
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
   }
   if (rangeStart != null) {
     headers['Range'] = rangeEnd != null ? `bytes=${rangeStart}-${rangeEnd}` : `bytes=${rangeStart}-`
   }
   return {
-    provider,
+    provider: providerId,
     target_url: targetUrl,
     headers
   }
