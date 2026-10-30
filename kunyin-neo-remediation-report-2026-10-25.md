@@ -2,15 +2,15 @@
 
 - 交付时间：2026-10-25（本机系统时钟）
 - 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
-- 基线提交：`c856e56`；本轮改动拆成**13 个批次提交 + 其后若干纯文档提交**（`c856e56..HEAD`；13 个批次 = A/B、D、E、F、G、H、J、S、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」；纯文档部分是记档口径订正、格式化债留档、提交数收敛、端到端打包实测留档、以及订正已被真机实测证伪的表述——因为写文档本身就在增提交，**总数一律以 `git rev-list --count c856e56..HEAD` 现算为准，不在此写死具体数字**；仓库未配置 remote，未推送）
-- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**非 Markdown 的代码与工程改动是 97 个文件（78 改 + 19 新增），`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = 9655 insertions(+), 856 deletions(-)**——这个口径**不含任何文档，写文档不会让它变**，故以此为权威口径。另 4 个 `.md` 是本报告、`MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 与 `CHANGELOG.md`；前三者的插入行数随本报告与记档内容变动、`CHANGELOG.md` 的插入行数也随每条记档的措辞变动（本批 13 行），所以**文档行数一律不并入代码口径，也不在文档里写死**，需要时现算：`git diff --shortstat c856e56 HEAD -- '*.md'`。（§10 用的是另一口径：把 `CHANGELOG.md` 当工程文件一起算，即 98 个文件 = 79 改 + 19 新增、`-- . ':(exclude)<本报告>/MEMORY/HANDOFF'` = 9668 insertions(+)、856 deletions(-)；两者差的就是 `CHANGELOG.md` 这一个文件、13 行。）**批次 N 之后的现算口径**（2026-10-25 追加）：`d7102e5..HEAD` 又改了 19 个文件（全部是已跟踪文件，无新增无删除，+532/−150），因此当前 tip 的非 Markdown 口径是 **124 个文件（103 改 + 20 新增 + 1 删除）**、`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = **10764 insertions(+), 1217 deletions(-)**；含文档则是 129 个文件（107 改 + 21 新增 + 1 删除）。**提交数一律现算、不写死**：`git rev-list --count c856e56..HEAD` 的值会随后续每一次记档提交各加 1（本报告自身所在的提交也在其中），任何写下的数字都会在下一份文档提交时立刻过期；本批 4 个源码/测试提交的哈希固定为 `d87aa5a`/`9a423fd`/`7b39011`/`25cf924`，记档提交是紧随其后的那一个。**顺带更正一处**：同一条命令在 `d7102e5`（本批之前）上给的是 **117 个文件（96 改 + 20 新增 + 1 删除）**，与本行上面那句「97 个文件（78 改 + 19 新增）」对不上——那组数字是更早一版稿子留下的，本次一并订正为现算值。提交后 `git status --porcelain` 为 **0 项**
+- 基线提交：`c856e56`；本轮改动拆成**13 个批次提交 + 其后若干纯文档提交**（`c856e56..HEAD`；13 个批次 = A/B、D、E、F、G、H、J、S（同步客户端与凭证）、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」，其后追加 M…T 各批；纯文档部分是记档口径订正、格式化债留档、提交数收敛、端到端打包实测留档、以及订正已被真机实测证伪的表述——因为写文档本身就在增提交，**总数一律以 `git rev-list --count c856e56..HEAD` 现算为准，不在此写死具体数字**；仓库未配置 remote，未推送）
+- 规模：共 **101 个文件**（81 改 + 20 新增）。其中**非 Markdown 的代码与工程改动是 97 个文件（78 改 + 19 新增），`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = 9655 insertions(+), 856 deletions(-)**——这个口径**不含任何文档，写文档不会让它变**，故以此为权威口径。另 4 个 `.md` 是本报告、`MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 与 `CHANGELOG.md`；前三者的插入行数随本报告与记档内容变动、`CHANGELOG.md` 的插入行数也随每条记档的措辞变动（本批 13 行），所以**文档行数一律不并入代码口径，也不在文档里写死**，需要时现算：`git diff --shortstat c856e56 HEAD -- '*.md'`。（§10 用的是另一口径：把 `CHANGELOG.md` 当工程文件一起算，即 98 个文件 = 79 改 + 19 新增、`-- . ':(exclude)<本报告>/MEMORY/HANDOFF'` = 9668 insertions(+)、856 deletions(-)；两者差的就是 `CHANGELOG.md` 这一个文件、13 行。）**批次 N 之后的现算口径**（2026-10-25 追加）：`d7102e5..HEAD` 又改了 19 个文件（全部是已跟踪文件，无新增无删除，+532/−150），因此当前 tip 的非 Markdown 口径是 **141 个文件（110 改 + 30 新增 + 1 删除）**、`git diff --shortstat c856e56 HEAD -- . :!*.md` = **13912 insertions(+), 1452 deletions(-)**；含文档则是 **146 个文件（114 改 + 31 新增 + 1 删除）**、`14958 insertions(+), 1455 deletions(-)`。**提交数一律现算、不写死**：`git rev-list --count c856e56..HEAD` 的值会随后续每一次记档提交各加 1（本报告自身所在的提交也在其中），任何写下的数字都会在下一份文档提交时立刻过期；本批 4 个源码/测试提交的哈希固定为 `d87aa5a`/`9a423fd`/`7b39011`/`25cf924`，记档提交是紧随其后的那一个。**顺带更正一处**：同一条命令在 `d7102e5`（本批之前）上给的是 **117 个文件（96 改 + 20 新增 + 1 删除）**，与本行上面那句「97 个文件（78 改 + 19 新增）」对不上——那组数字是更早一版稿子留下的，本次一并订正为现算值。提交后 `git status --porcelain` 为 **0 项**
 - 本报告只记录事实与证据，**不代替项目所有者下验收结论**
 
 ---
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … R，共 18 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到 `HEAD` 共 55 个提交、`git diff --shortstat` = `145 files changed, 14754 insertions(+), 1446 deletions(-)`**（含 23 个新增回归脚本与 1 个删除文件，非 Markdown 口径见 §10）。**24 个回归脚本里 23 段进了本轮新建的 npm script `test:safety`**（22 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-89**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T，共 19 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到 `HEAD` 共 56 个提交、`git diff --shortstat` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（含 25 个新增脚本文件与 1 个删除文件，非 Markdown 口径见 §10）。本轮新增的 25 个脚本文件里 24 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **23 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **24 段** = 23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-90**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
@@ -138,7 +138,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **23 段**（22 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 22 个脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有第 23 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **24 段**（23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 22 个脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有第 23 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
@@ -165,6 +165,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/sync-reconnect-backoff-tests.mjs` | **10 条** | 批次 Q Q-5 / Q-7 / Q-9：重连退避 3/5/10/20/30s、服务端帧到达才清零、握手 `idleTimeout`、CDK 失败带 HTTP 状态码 |
 | `scripts/window-size-slider-tests.mjs` | 49 条 `assert.*`（7 个小节） | 无级窗口尺寸：`minWindowWidth/Height` 与 `maxWindowWidth/Height` 常量、设置页滑杆上限被工作区收窄与草稿值夹紧、拖动只 `setSize` 松手才落盘、主进程建窗与 IPC 同样夹在区间内、设置存储的旧档位迁移与读取夹紧、以及「本测试已接入 npm test 链」的自检。**原稿 §3 漏了这一行**（脚本在 `test:window-size` 里单独跑，不在 `test:safety` 的 13 段内），现补齐。 |
 | `scripts/quality-fallback-parity-tests.mjs` | **25 条** | 批次 R：音质择优降级路径与 Rust 等级表逐值对齐（10 组 Rust 实测值）、两份实现同值、首选不可得时不再退化成「取第一个」 |
+| `scripts/network-headers-fallback-parity-tests.mjs` | **26 条** | 批次 T：请求头兜底与 Rust `build_network_headers` 逐值对齐（17 组音源含别名与大小写、3 组 Range、3 条结构性约束） |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -474,6 +475,51 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 > - **本批的口径说明**：`scripts/quality-fallback-parity-tests.mjs` 的第 0 节有**三条**判据确保测的是兜底而不是 Rust：① 钩子确实拦截过 native 目录的 `node:fs` 解析（`stubApplied === true`）；② 本机确实有可加载的 `.node`（否则「走了兜底」无法证明）；③ 兜底源码里已不存在 `return availableQualities[0]`。最初第 0 节照抄了匹配打分脚本的写法 `existsSync(join(root,'crates','aurora-native')) === false`，但那个目录**本来就存在**，断言直接红（22 通过 / 1 失败）——这是一次自己抓到的假守卫，已改掉。
 > - **本批同时订正了批次 Q 记档的一处错误结论**：§4.16 与 §6 原先把 10 个函数写成「全仓零调用点的死兜底」，实际只 `grep` 了 `src/`。其中 4 个被既有测试调用且在 `test` 链里（`scripts/m52-rust-advancement-tests.mjs:63/71/78`、`scripts/m57-rust-ui-migration-tests.mjs:73-74`），**不是死代码、不能删**。原本计划把它们当死代码删掉的批次 R 因此改成了「修 `nativeSelectOptimalQuality` 的兜底口径」。
 
+
+### 4.18 批次 T（请求头兜底与 Rust 同口径，1 个源码文件 + 1 个守卫脚本）
+
+提交 `03d9eae`。对象是 `src/main/native/bridge.ts` 的 `nativeNetworkBuildHeaders`：全仓零调用点，但它是 N-API `network_build_headers` 的 TypeScript 孪生，兜底与 Rust 差得很多。
+
+| 项 | Rust `build_network_headers` | 修前 TS 兜底 |
+| --- | --- | --- |
+| `Accept` / `Connection` | 有 | 有 |
+| `Accept-Language` | `zh-CN,zh;q=0.9,en;q=0.8` | **无** |
+| `Origin` | qq、wy 各一 | **无** |
+| `csrf` | kw 为 `KUWO_DESKTOP_AURORA` | **无** |
+| 专属 UA | qq/wy/kg/kw/mg/bili 六套 | **只有一套通用 Chrome/128** |
+| `Referer` | 六源各一 | **只覆盖 qq、wy** |
+| 音源名解析 | `from_str_loose`：trim + ASCII 小写 + 别名 | **严格全等** |
+
+音源名解析的差异最容易咬人：`crates/aurora-core/src/network.rs:27-38` 的 `OnlineProvider::from_str_loose` 接受 `tx`/`tencent`、`163`/`netease`、`kugou`、`kuwo`、`migu`、`bilibili`，且 `trim()` 后按 `to_ascii_lowercase()` 折叠，未识别的一律落到 `General`。所以 `'QQ'`、`' tencent '`、`'netease'` 在两套实现里会拿到不同的请求头。
+
+期望值取自 Rust 实测而非手推：在 `crates/aurora-core/src/network.rs` 的 tests 模块临时插 `probe_header_cases`，跑 `cargo test --lib probe_header_cases -- --nocapture`，共 17 组音源 + 3 组 Range。还原后 `network.rs` sha256 = `8cdda4095e79db762e1273a6009056874e3bde9a13636b0bf62871233c66b653`。
+
+| 输入 | `from_str_loose` 规范化后 |
+| --- | --- |
+| `qq` / `tx` / `QQ` / ` tencent ` | `qq` |
+| `wy` / `163` / `netease` | `wy` |
+| `kg` / `kugou` | `kg` |
+| `kw` / `kuwo` | `kw` |
+| `mg` / `migu` | `mg` |
+| `bili` / `bilibili` / `BILI` | `bili` |
+| `unknown` / 空串 | `general` |
+
+`Range` 只有三态——**`rangeStart` 为 `None` 时，即使给了 `rangeEnd` 也不加这个头**：
+
+| 入参 `(start, end)` | 实测 `Range` |
+| --- | --- |
+| `(0, 1023)` | `bytes=0-1023` |
+| `(1024, None)` | `bytes=1024-` |
+| `(None, 10)` | 不加 `Range` 头 |
+
+新增 `scripts/network-headers-fallback-parity-tests.mjs`（26 条）：第 0 节三条判据确保测的是兜底而不是 Rust（钩子确实拦截过 native 目录的 `node:fs`、本机确实有可加载的 `.node`、兜底里已不存在旧的 qq/wy 双 Referer 写法），第 1 节 17 组逐值比对完整 header map 与 `provider` 字段，第 2 节 3 组 Range，第 3 节 3 条结构性约束（`Origin` 只在 qq/wy、`csrf` 只在 kw、每种音源都有三个基础头）。
+
+> - **口径说明一**：这个函数全仓零调用点，修它不改变任何线上行为。之所以修而不是删，是因为 `bridge.ts` 在本仓库承担「N-API 的 TypeScript 孪生」这一职责，孪生留着错的兜底比没有孪生更危险——下一个人想改请求头时，最可能先看到这里。因此同时在函数 JSDoc 里写明「实际生效的请求头在 `src/main/net/request.ts` 与 `src/main/providers/*`，本函数当前无调用点」。
+> - **口径说明二**：真正生效的两套请求头都在别处——统一 UA 在 `src/main/net/request.ts:45-46`（Chrome/120），各音源专属头散在 `src/main/providers/kw/index.ts:287`（`okhttp/3.10.0`）、`src/main/providers/kg/index.ts:508-511`（`KuGou2012-9020-ExpandSearchManager`）、`src/main/providers/qq/index.ts:69-72`（`QQMusic/2104583050`）。本批**不动**这三处：它们是线上行为，改 UA 需要联网实测，不在本轮可验证范围内。
+> - **同批顺带核过、结论是不改的**：`nativeAudioReplayGainLinear` / `nativeAudioReplayGainDb` 也是零调用点，但 TS 侧 `src/common/domain/replayGain.ts:30-49` 与 Rust `crates/aurora-audio/src/lib.rs:205-259` 的 `resolve_replay_gain_db` 逐分支一致（归一化 −60..20 / 峰值 0..16、album/track 回退顺序、preamp 非有限值归零、`upper` 先夹 0..12 再夹 −18..upper、`-0` 归 0），没有分叉，故不动。`nativeScanLyrics` 是纯转发无兜底逻辑、`nativeNetworkValidateProxy` 的兜底只是拼 `http://host:port`，均无分叉。
+> - **同批还订正了一个统计错误**：此前记的「10 个零调用点兜底」是用 `read` 工具取全文后统计的，而 `read` 单次返回会被截断（`limit: 2000` 实际只回了 1734 行），导致中间段落缺失、`export function native*` 数成 95 个。改用 node 直读文件后真实数字是 **103 个 `export function native*`，其中 10 个零外部调用点**：`nativeScanLyrics`、`nativeAudioReplayGainLinear`、`nativeAudioReplayGainDb`、`nativeLyricsParse`、`nativeLyricsFindActiveLine`、`nativeDesktopLyricComputeAppearance`、`nativeMiniPlayerComputeAppearance`、`nativeNetworkBuildHeaders`、`nativeNetworkPlanStreamRange`、`nativeNetworkValidateProxy`。**结论：凡是要数行数或数函数个数的统计，必须用 node 直读文件，不能用 read 工具的返回行数。**
+> - **批号说明**：本节在报告里的编号是 **T** 而不是 S。§4.8 早已用掉 S（同步客户端与凭证），若也叫 S，读的人按「批次 S」去对提交会对到两处，故顺延一位。提交信息里不带批号，不受影响。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -550,6 +596,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-87 | Q | 同上文件 `:519-525` 撤掉容器校验，退回只看大小 | `EXIT=1`，6 通过 / 2 失败（失败信息含 `filePath=...\case2\周杰伦 - 晴天.flac`） | sha256 一致 |
 | NC-88 | R | 只把 `bridge-runtime.js` 那份退回 `return availableQualities[0]` | `EXIT=1`，18 通过 / 7 失败（失败信息含 `'flac' !== '128k'`） | sha256 `0c329b51752a0ea9e101e4ace9e2951d38267ae14d19f559b7620afd62512bdd` |
 | NC-89 | R | 只把 `bridge.ts` 那份退回（runtime 保持修好） | `EXIT=1`，23 通过 / 2 失败（精确命中「两份实现同值」） | sha256 `1bb7c31794422ccf4910427f8fc012ac36f118ee1300e900e184d3dfb6bc27c0` |
+| NC-90 | T | 把请求头兜底退回「三头 + 只认 qq/wy 两个 Referer」的旧实现 | `EXIT=1`，5 通过 / 21 失败（命中缺失的 Accept-Language、Origin、csrf、别名与大小写） | sha256 `7dc49180afff96ad31bb6b98888a9cb4d448b7dc3fdabab6c7bcdd6917150045` |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -644,8 +691,9 @@ node --experimental-strip-types scripts/download-decrypt-failure-tests.mjs
 
 # 批次 R 的守卫脚本
 node --experimental-strip-types scripts/quality-fallback-parity-tests.mjs
+node --experimental-strip-types scripts/network-headers-fallback-parity-tests.mjs
 
-# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 23 段）
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 24 段）
 npm run test
 
 # 单跑本轮新增的两套
@@ -706,7 +754,11 @@ git status --porcelain
 
 **追加批 R（音质择优降级路径与 Rust 同口径）**：4 个文件 = 2 个源码文件（`src/main/native/bridge.ts`、`src/main/native/bridge-runtime.js`）+ 1 个新增守卫脚本（`scripts/quality-fallback-parity-tests.mjs`）+ `package.json`（`test:safety` 加一段），`git diff --shortstat 0491917 HEAD` = `4 files changed, 191 insertions(+), 3 deletions(-)`。
 
-提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算**：`git diff --name-status c856e56 HEAD -- . ':(exclude)*.md'` = **124 个文件（103 改 + 20 新增 + 1 删）**、`10764 insertions(+), 1217 deletions(-)`；含全部文档为 **129 个文件（107 改 + 21 新增 + 1 删）**。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，已作废，保留在此只为说明订正来源。
+**追加批 T（请求头兜底与 Rust 同口径）**：3 个文件 = 1 个源码文件（`src/main/native/bridge.ts`，runtime 没有这个函数）+ 1 个新增守卫脚本（`scripts/network-headers-fallback-parity-tests.mjs`）+ `package.json`（`test:safety` 加一段），`git diff --shortstat 28875e0 HEAD` = `3 files changed, 205 insertions(+), 10 deletions(-)`。
+
+提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算**：`git diff --name-status c856e56 HEAD -- . :!*.md` = **141 个文件（110 改 + 30 新增 + 1 删）**、`13912 insertions(+), 1452 deletions(-)`；含全部文档为 **146 个文件（114 改 + 31 新增 + 1 删）**、`14958 insertions(+), 1455 deletions(-)`。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，「124 个文件 / 10764+」是批次 Q 之后的值，均已作废，保留在此只为说明订正来源。
+
+> **路径写法坑**：`':(exclude)*.md'` 这种带引号的 pathspec 在 node `execSync` 里会被 Windows 的引号规则拆坏，git 报 `fatal: ':(exclude)*.md': '':(exclude)*.md'' is outside repository`。改用简写 `:!*.md` 即可，两者语义相同。
 
 体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
