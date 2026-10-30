@@ -823,6 +823,30 @@ export function nativeExtractBackendMusicId(platform, id, mid, hash) {
   }
 }
 
+// Rust select_optimal_quality（crates/aurora-core/src/provider.rs:863-908）的等级表。
+// 兜底必须与它同口径：只做「精确命中、否则取第一个」会让
+// ['128k','320k','flac'] + 'hires' 得到 '128k'，而原生得到 'flac'——
+// 没构建 .node 的机器上 scripts/m57-rust-ui-migration-tests.mjs:74 会直接红。
+function qualityRank(q) {
+  switch (q) {
+    case 'master':
+    case 'atmos_plus':
+    case 'atmos':
+    case 'dolby':
+      return 50
+    case 'hires':
+      return 40
+    case 'flac':
+      return 30
+    case '320k':
+      return 20
+    case '128k':
+      return 10
+    default:
+      return 0
+  }
+}
+
 export function nativeSelectOptimalQuality(availableQualities, preferredQuality) {
   try {
     const call = loadBinding()?.providerSelectOptimalQuality
@@ -834,7 +858,23 @@ export function nativeSelectOptimalQuality(availableQualities, preferredQuality)
   }
   if (!availableQualities.length) return '128k'
   if (availableQualities.includes(preferredQuality)) return preferredQuality
-  return availableQualities[0]
+  const targetRank = qualityRank(preferredQuality)
+  let bestSub = null
+  let bestSubRank = -1
+  let bestOverall = availableQualities[0]
+  let bestOverallRank = qualityRank(bestOverall)
+  for (const q of availableQualities) {
+    const rank = qualityRank(q)
+    if (rank <= targetRank && rank > bestSubRank) {
+      bestSub = q
+      bestSubRank = rank
+    }
+    if (rank > bestOverallRank) {
+      bestOverall = q
+      bestOverallRank = rank
+    }
+  }
+  return bestSub ?? bestOverall
 }
 
 export function nativeParseMediaInfoResponse(source, qualityId, response, nowMs = Date.now()) {
