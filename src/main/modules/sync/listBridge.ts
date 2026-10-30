@@ -44,6 +44,8 @@ export class SyncListBridge {
   private watchUnsub: (() => void) | null = null
   private watchTimer: ReturnType<typeof setTimeout> | null = null
   private readyFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempts = 0
 
   constructor(private resolveMode: () => string) {}
 
@@ -118,6 +120,11 @@ export class SyncListBridge {
       clearTimeout(this.readyFlushTimer)
       this.readyFlushTimer = null
     }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.retryAttempts = 0
     this.lastSyncedMd5 = null
     this.pendingHandshakeMd5 = null
     this.handshakeListDataSent = false
@@ -150,9 +157,29 @@ export class SyncListBridge {
     try {
       await rpc.call('onListSyncAction', { action: 'list_data_overwrite', data: payload })
       this.lastSyncedMd5 = md5
+      this.retryAttempts = 0
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+      }
     } catch {
+      // 只置 pendingLocalPush 是不够的：它唯一的消费点是 scheduleReadyFlush，
+      // 只在 listReady 由假转真那一次发生。listReady 已为真时再没人接，这次本地
+      // 变更就永久丢了，直到用户又改一次歌单。这里自己排一个带退避的重试。
       this.pendingLocalPush = true
+      this.scheduleRetryPush()
     }
+  }
+
+  private scheduleRetryPush(): void {
+    if (this.retryTimer) return
+    if (!this.activeRpc) return
+    const attempt = ++this.retryAttempts
+    const delayMs = attempt <= 1 ? 3000 : attempt === 2 ? 10000 : 30000
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.tryPushListData(true)
+    }, delayMs)
   }
 
   private async markHandshakeFinished(delayReadyMs: number): Promise<void> {

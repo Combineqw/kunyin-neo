@@ -9,7 +9,11 @@
  * 下一次推送因 md5 相同被跳过 → 本地与服务端永久分歧；
  * 任何后续本地改动又会把服务端刚删掉的歌原样推回去（复活）。
  *
- * 断言行为（lastSyncedMd5 是否被覆盖、有无告警、失败后能否重新推送），不匹配源码文本。
+ * 另一个缺陷（同文件 tryPushListData，:140-156）：推送失败时只置 pendingLocalPush = true，
+ * 而这个标志唯一的消费点是 scheduleReadyFlush（:185-198），只在 listReady 由假转真那一次
+ * 发生。listReady 已为真时它再没人接，这次本地变更就永久丢了——直到用户再改一次歌单。
+ *
+ * 断言行为（lastSyncedMd5 是否被覆盖、有无告警、失败后能否自动重试），不匹配源码文本。
  */
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
@@ -146,6 +150,51 @@ console.log('3. 失败后本地再变更，必须能重新推送（不能因基�
   ctl.throwOn = null
   await bridge.tryPushListData()
   check('失败后推送不被 md5 短路，确实发出 RPC', () => assert.ok(pushed.length > 0))
+}
+
+console.log('');
+console.log('4. 推送失败后必须自动重试，不能等到用户再改一次歌单')
+{
+  const { bridge, rpc } = makeBridge();
+  let fail = true;
+  const attempts = [];
+  rpc.call = async (method, args) => {
+    attempts.push(args && args.action);
+    if (fail) throw new Error('network down');
+    return null;
+  };
+  bridge.listReady = true;
+  bridge.lastSyncedMd5 = null;
+  await bridge.tryPushListData();
+  check('首次推送确实尝试过', () => assert.ok(attempts.length === 1));
+  check('失败后 lastSyncedMd5 没有被推进', () => assert.equal(bridge.lastSyncedMd5, null));
+  check('失败后已排入重试定时器', () => assert.ok(bridge.retryTimer, '没有任何重试定时器'));
+  fail = false;
+  const timer = bridge.retryTimer;
+  if (timer) {
+    bridge.retryTimer = null;
+    await timer._onTimeout();
+    await new Promise((r) => setImmediate(r));
+  }
+  check('重试成功后确实把列表推上去了', () => assert.ok(attempts.length >= 2, '只尝试了 ' + attempts.length + ' 次'));
+  check('重试成功后 lastSyncedMd5 被推进', () => assert.equal(typeof bridge.lastSyncedMd5, 'string'));
+  check('重试成功后定时器被清掉，不会继续空转', () => assert.equal(bridge.retryTimer, null));
+}
+
+console.log('');
+console.log('5. 断开时重试定时器必须被清掉，不能留着打空 RPC')
+{
+  const { bridge, rpc } = makeBridge();
+  rpc.call = async () => {
+    throw new Error('network down');
+  };
+  bridge.listReady = true;
+  bridge.lastSyncedMd5 = null;
+  await bridge.tryPushListData();
+  check('失败后已排入重试定时器', () => assert.ok(bridge.retryTimer));
+  bridge.unregisterHandlers();
+  check('断开后重试定时器被清掉', () => assert.equal(bridge.retryTimer, null));
+  check('断开后重试计数复位', () => assert.equal(bridge.retryAttempts, 0));
 }
 
 console.log('');
