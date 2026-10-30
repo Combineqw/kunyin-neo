@@ -293,17 +293,190 @@ try {
 
   // ————————————————————————————————————————————————
   section('8. C-8 替换失败必须可回滚（源码不变量）')
-  for (const name of ['tag/flac.ts', 'tag/ogg.ts']) {
+  for (const name of ['tag/flac.ts', 'tag/ogg.ts', 'tag/mp3.ts']) {
     const s = src(name)
     assert.ok(/function replaceWithBackup/.test(s), name + ' 缺少 replaceWithBackup')
     assert.ok(!/await unlink\(filePath\)/.test(s), name + ' 仍在用「先删原文件再 rename」')
     assert.ok(/existsSync\(filePath\)/.test(s), name + ' 异常路径必须先确认正式文件存在才删临时文件')
   }
-  ok('flac.ts / ogg.ts：均改用 replaceWithBackup，且异常路径保留唯一副本')
+  ok('flac.ts / ogg.ts / mp3.ts：均改用 replaceWithBackup，且异常路径保留唯一副本')
+
+  // ————————————————————————————————————————————————
+  section('8b. 标签读写守卫（T-1/T-3/T-4/T-5/T-6/T-7/T-9/T-10 回归）')
+  const { parseVorbisComment, buildVorbisComment, buildPictureBlock, parsePictureBlock } = await load(
+    'tag/flacBlock.ts'
+  )
+
+  // 越界时 Buffer.toString 不报错、只钳到末尾，残缺评论会被当成正常值写回
+  const truncatedComment = Buffer.alloc(12)
+  truncatedComment.writeUInt32LE(0, 0) // vendor 长度 0
+  truncatedComment.writeUInt32LE(1, 4) // 声明 1 条评论
+  truncatedComment.writeUInt32LE(100, 8) // 但这条评论的长度字段本身已越界
+  assert.throws(() => parseVorbisComment(truncatedComment), /Vorbis Comment/, '评论长度越界必须抛错')
+  ok('flacBlock.parseVorbisComment：长度字段越界 → 抛错，不再返回截断串')
+
+  // v2.3 扩展头的长度字段不含自身，故前缀共 4 + 6 = 10 字节
+  const extHeader = Buffer.alloc(10)
+  extHeader.writeUInt32BE(6, 0)
+  const extFrames = Buffer.concat([
+    extHeader,
+    frameV23('TIT2', Buffer.from([0, ...Buffer.from('Keep Me', 'latin1')]))
+  ])
+  const extTag = Buffer.alloc(10)
+  extTag.write('ID3', 0, 'latin1')
+  extTag[3] = 3
+  extTag[5] = 0x40
+  toSynchsafe(extFrames.length, extTag, 6)
+  const extMeta = await readMp3(writeTemp('ext-header.mp3', Buffer.concat([extTag, extFrames])))
+  assert.notEqual(extMeta, null, '带扩展头的 v2.3 标签不能被当成「空标签」')
+  assert.equal(extMeta.title, 'Keep Me', '必须跳过扩展头再解析帧')
+  ok('readMp3：v2.3 扩展头（flags=0x40）→ 正确读出 TIT2，不再返回 {}')
+
+  function frameV22(id, body) {
+    const head = Buffer.alloc(6)
+    head.write(id, 0, 'latin1')
+    head[3] = (body.length >>> 16) & 0xff
+    head[4] = (body.length >>> 8) & 0xff
+    head[5] = body.length & 0xff
+    return Buffer.concat([head, body])
+  }
+  const v22Meta = await readMp3(
+    writeTemp('v22.mp3', id3Tag(2, [frameV22('TT2', Buffer.from([0, ...Buffer.from('Old Title', 'latin1')]))]))
+  )
+  assert.notEqual(v22Meta, null, 'v2.2 标签不能返回 {}')
+  assert.equal(v22Meta.title, 'Old Title')
+  ok('readMp3：ID3v2.2（3 字节帧 ID）→ 正确读出 TT2，不再返回 {}')
+
+  const { writeMp3 } = await load('tag/mp3.ts')
+  const hugeFile = writeTemp(
+    'huge-declared.mp3',
+    Buffer.concat([Buffer.from('ID3\x03\x00\x00\x7f\x7f\x7f\x7f', 'latin1'), Buffer.alloc(200, 0xaa)])
+  )
+  const hugeBefore = readFileSync(hugeFile)
+  await assert.rejects(() => writeMp3(hugeFile, { title: 'X' }), /超出文件大小/, '声明长度超文件必须抛错')
+  assert.ok(readFileSync(hugeFile).equals(hugeBefore), '抛错后原文件必须原样保留')
+  assert.ok(!existsSync(hugeFile + '.tmp'), '异常路径不能留下临时文件')
+  ok('writeMp3：头声明 268435455 字节 > 文件 210 字节 → 抛错，原文件原样保留')
+
+  const { readFlacMeta, writeFlac } = await load('tag/flac.ts')
+  function flacBlock(type, payload, last) {
+    const head = Buffer.alloc(4)
+    head[0] = (last ? 0x80 : 0) | type
+    head.writeUIntBE(payload.length, 1, 3)
+    return Buffer.concat([head, payload])
+  }
+  // 读侧每遇到一个 VC 块 / 一个 type=3 PICTURE 都整份覆盖，故多块文件里只有最后一块生效
+  const artistPhoto = Buffer.from([0xff, 0xd8, 0xaa, 0xaa, 0xff, 0xd9])
+  const newCover = Buffer.from([0xff, 0xd8, 0xcc, 0xcc, 0xcc, 0xff, 0xd9])
+  const multiFlac = writeTemp(
+    'multi.flac',
+    Buffer.concat([
+      Buffer.from('fLaC', 'latin1'),
+      flacBlock(0, Buffer.alloc(34), false),
+      flacBlock(4, buildVorbisComment('vendor', ['TITLE=First VC']), false),
+      flacBlock(
+        6,
+        buildPictureBlock({
+          pictureType: 8,
+          mimeType: 'image/jpeg',
+          description: '',
+          width: 1,
+          height: 1,
+          bitsPerPixel: 24,
+          colors: 0,
+          pictureData: artistPhoto
+        }),
+        false
+      ),
+      flacBlock(4, buildVorbisComment('vendor', ['TITLE=Second VC']), true),
+      Buffer.alloc(64, 0x11)
+    ])
+  )
+  await writeFlac(multiFlac, { title: 'New Title', pictureData: newCover })
+  const multiBytes = readFileSync(multiFlac)
+  const multiMeta = await readFlacMeta(multiFlac)
+  assert.equal(multiMeta.title, 'New Title', '读侧最后一个 VC 块必须已是新值')
+  assert.deepEqual(multiMeta.pictureData, newCover, '封面必须换成新图')
+  assert.ok(multiBytes.includes(artistPhoto), '艺人照（type=8）不得被顶掉')
+  function walkFlacBlocks(bytes) {
+    const out = []
+    let offset = 4
+    for (;;) {
+      const type = bytes[offset] & 0x7f
+      const length = (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]
+      out.push({ type, payload: bytes.subarray(offset + 4, offset + 4 + length) })
+      const last = (bytes[offset] & 0x80) !== 0
+      offset += 4 + length
+      if (last) break
+    }
+    return out
+  }
+  const multiBlocks = walkFlacBlocks(multiBytes)
+  assert.equal(multiBlocks.filter((b) => b.type === 4).length, 1, '多 VC 块必须收敛为一块')
+  const covers = multiBlocks.filter((b) => b.type === 6 && parsePictureBlock(b.payload)?.pictureType === 3)
+  assert.equal(covers.length, 1, '不得出现两个 type=3 封面')
+  ok('writeFlac：多 VC / 多 PICTURE → 读回即新值，艺人照保留，VC 与 type=3 封面各只剩一块')
+
+  // fillAudioTags 只补 artist 时 meta 里没有 pictureData：写侧必须原样留住旧封面。
+  // 旧实现把 pictureIndex 停在 -1，kept 循环把所有 type=3 块都判成「不是要保留的那块」而丢弃。
+  const fillFlac = writeTemp(
+    'fill-cover.flac',
+    Buffer.concat([
+      Buffer.from('fLaC', 'latin1'),
+      flacBlock(0, Buffer.alloc(34), false),
+      flacBlock(4, buildVorbisComment('vendor', ['TITLE=Old']), false),
+      flacBlock(
+        6,
+        buildPictureBlock({
+          pictureType: 3,
+          mimeType: 'image/jpeg',
+          description: '',
+          width: 1,
+          height: 1,
+          bitsPerPixel: 24,
+          colors: 0,
+          pictureData: artistPhoto
+        }),
+        true
+      ),
+      Buffer.alloc(64, 0x11)
+    ])
+  )
+  await writeFlac(fillFlac, { artist: 'New Artist' })
+  const fillMeta = await readFlacMeta(fillFlac)
+  assert.equal(fillMeta.artist, 'New Artist', '新字段必须写进去')
+  assert.deepEqual(fillMeta.pictureData, artistPhoto, '没有新封面时必须原样留住旧封面')
+  ok('writeFlac：不带 pictureData 只补其它字段 → 旧封面保留，不被顺手删掉')
+
+  const guardFlac = writeTemp(
+    'guard.flac',
+    Buffer.concat([Buffer.from('fLaC', 'latin1'), flacBlock(0, Buffer.alloc(34), true), Buffer.alloc(64, 0x11)])
+  )
+  const guardBefore = readFileSync(guardFlac)
+  const bigJpeg = Buffer.alloc(17 * 1024 * 1024)
+  bigJpeg[0] = 0xff
+  bigJpeg[1] = 0xd8
+  await assert.rejects(
+    () => writeFlac(guardFlac, { title: 'Keep', pictureData: bigJpeg }),
+    /16MiB/,
+    '超过 16MiB 的 PICTURE 必须抛错'
+  )
+  assert.ok(readFileSync(guardFlac).equals(guardBefore), '抛错后 FLAC 必须原样保留')
+  ok('writeFlac：17MiB PICTURE → 抛错，FLAC 未被改写（块长只有 24 位）')
+
+  // ogg.ts 用 TS 参数属性，--experimental-strip-types 下 import 即抛错，只能做源码不变量
+  const oggSrc = src('tag/ogg.ts')
+  assert.ok(/MAX_COMMENT_PACKET_SIZE = 32 \* 1024 \* 1024/.test(oggSrc), '评论包必须有总长上限')
+  assert.ok(/total > MAX_COMMENT_PACKET_SIZE/.test(oggSrc), '拼包过程中必须逐页检查上限')
+  assert.ok(/headerType: continued \? 0x01 : 0x00/.test(oggSrc), '续包标志必须按上一页末段 lacing 推导')
+  assert.ok(
+    /serialNumber === page0\.serialNumber/.test(oggSrc),
+    '序号平移只能作用于同一条逻辑流，链式 ogg 的后续流从 0 重新计数'
+  )
+  ok('ogg.ts：评论包上限 32MiB、续包标志按包边界、序号平移仅限本流')
 
   // ————————————————————————————————————————————————
   section('9. C-6 / C-7 越界数据不得中断整份标签写入')
-  const { parsePictureBlock } = await load('tag/flacBlock.ts')
   // 完整 32 字节前缀：pictureType/mimeLen/descLen/width/height/bitsPerPixel/colors/dataLen
   const picOk = Buffer.alloc(32)
   picOk.writeUInt32BE(3, 0)
