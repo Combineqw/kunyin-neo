@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.66 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.67 — 2026-10-25】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -31,8 +31,41 @@
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
   v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25；
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
-  v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25）
+  v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25）
 
+◆ M66 歌词解析与音频标签边界批 (Lyric Parse & Audio Tag Boundary Repair)（2026-10-25，事实与回执）
+- 起因：接 M65 继续巡检此前从未覆盖的两个模块——歌词解密解析 `src/main/crypto/lyric.ts`（564 行）与音频标签读写 `src/main/tag/`（ogg 371 / mp3 308 / flac 258 / flacBlock 143 / image 69 行）。两者都吃外部字节流（长度字段、编码、时间轴对齐），是「畸形输入就出事」和「静默吞失败」的高发区。先派两个只读审计子代理各走一遍，协调者逐条独立复现后才动手，不采信子代理自述结论。
+- 歌词侧五处缺陷与修法：
+  · ① parseKrc 正文丢失（最严重）：逐字正则 `rxWord = /<(\d+),(\d+),(\d+)>([^<]*)/g` 只吃标签之后的散字，正文靠 `textContent += wm[4]` 累积。首个标签之前的文本不在任何匹配里；整行无标签时 `textContent` 为空，整行正文全丢——而 `src/main/providers/kg/lyric.ts:139` 的 `if (!r.lrc) return { ...EMPTY_LYRIC }` 让 lrc 成为「歌词存在与否」的唯一判据，丢字等于整行消失。改为新增 `rxWordClean = /<-?\d+,-?\d+(?:,-?\d+)?>/g`（与 parseKuwo:284 同一个正则），用 `const plainText = cleanLine.replace(rxWordClean, '').trim()` 取代累积，`lrcOut.push(timeTag + plainText)`、`charOut.push(timeTag + (chaseContent || plainText))`。
+  · ② parseKuwo 音译误判吞掉英文唱词：`isRoma = hasTags && allZero && !!clean && isLatin`（:382）把「有逐字标签 + 所有时长都是 0 + 正文是拉丁字母」一律判成音译行并从主轨剔除。`<0,0>` 是「该行无逐字时间」的常见占位写法，整行英文给 0 时长完全合法，结果整首英文歌消失。改为 `const syllablesOfLine = line.clean.trim().split(/\s+/).length`、`const perSyllable = line.wordTimings.length >= syllablesOfLine`，条件收紧为 `if (line.isRoma && perSyllable && last != null && !isLatinText(parsed[last].clean))`——真音译是逐音节一个标签（`<0,0>yan <0,0>zin`），整行占位只有一个标签。同时抽出 `isLatinText(s)` 辅助函数统一口径。
+  · ③ parseKuwo 主唱词与译文错位：重复时间戳的配对分支只认「时间戳重复」，不用同行已算好的 `line.hasTags`（:380）判哪行才是主唱词。`[主唱词][译文]` 布局把带标签的主唱词当译文丢弃、把纯文本译文推成主行；`[译文][主唱词]` 布局把翻译挂到「上一条主行」，整体前移一行，且第一组配对时 `mainIdx` 为空 → `last == null` → 跳过，首行译文永久丢失。改为 `const mainFirst = line.hasTags && !next.hasTags`、`const mainAt = mainFirst ? i : i + 1`、`const trans = mainFirst ? next : line`，让译文挂自己这一对的主行。
+  · ④ parseKrcLanguage 多语种串轨：所有 `type !== 0` 的项被合并进同一个 transList，第二类翻译的首行落在索引 N（第一类的行数）上，而 parseKrc:247 认为索引 N 对应第 N+1 句歌词 → 多语言译文整体错行；若第一类长度完整，第二语言则超出 idx 范围被静默忽略。新增 `let transType: number | null = null`，非 0 分支只取第一个非 0 类型、其余 `continue`，与 contentV2 只取 type 2 同口径。
+  · ⑤ decryptKrc 静默吞异常：裸 `catch { return '' }`，而同文件 decryptQrc:100-105 有 `console.warn`（注释原话「否则 QQ/JOOX 歌词消失时完全没有可查的信息」）。改为 `catch (e)` 并 `console.warn(\`[lyric] KRC 解密失败（输入 ${data.length} 字节）: ${(e as Error)?.message ?? e}\`)`。
+- 歌词徽标连带修复：`src/main/providers/kg/lyric.ts:92` 原写 `if (r.char) badges.push('逐字') else if (r.lrc) badges.push('逐行')`，但 parseKrc 的 charOut 对每一行都 push `timeTag + chaseContent`，即使 chaseContent 为空，字符串 `"[00:02.000]"` 仍为真值 → r.char 恒真 →「逐行」徽标永远不可能出现。改为 `if (/<\d{2}:\d{2}\.\d{3}>/.test(r.char))`。
+- 标签侧十一处缺陷与修法（均由审计子代理实测复现后修，协调者逐条读代码复核）：
+  · T-1 flac.ts:184-214 写侧只替换「第一个」PICTURE 不看 pictureType，而读侧 :56-63 每遇 type=3 就覆盖 → 最后一个生效。实测块序列 [type0, type6(新), type6(旧), type4] 读回旧封面，封面没换且艺人照被顶掉。改为先把全部 metadata 块读进内存，用 `isFrontCover(block)` 定位最后一个 type=3 块按 kept 重建。
+  · T-2 mp3.ts:291-318 先 unlink 再 rename、无备份，外层 catch 再删 temp，中途失败音乐文件彻底消失（仓库自己 flac.ts:126-138 / ogg.ts:191-203 早已是 replaceWithBackup，注释原话「不能沿用「先 unlink 再 rename」…音乐文件就彻底消失」）。改为新增 replaceWithBackup 与另两处同构。
+  · T-3 mp3.ts:45,70-144 忽略 header[5] 的 0x80(unsync)/0x40(扩展头) 标志，且解析失败返回 {} 而非 null，绕过 index.ts:78 的 `existing == null` 保护 → 静默抹掉原 TIT2/TPE1/APIC。实测 v2.3 flags=0x40 文件 readMp3→{}，合并写回后只剩 {"album":"NewAlbum"}。改为传 flags 进 parseFrames，unsync 走 removeUnsync、扩展头按 v2.4 synchsafe / v2.3 readUInt32BE+4 跳过，首帧 ID 不像帧 ID 且未解析出任何帧时返回 null。
+  · T-4 mp3.ts:53-61,82-191 无 ID3v2.2 支持。补 V22_FRAME_IDS（TT2/TP1/TAL/TRK/ULT/PIC）、idLength=3 / headerLength=6、decodeApicFrameV22、skipNullTerminated。
+  · T-5 mp3.ts:260-296 skipSize 不与 fileSize 比较，实测 210 字节文件写出 41 字节。改为超限抛 `MP3 标签长度 ${skipSize} 超出文件大小 ${fileSize}，已中止写入`，并把建流移到校验之后（否则校验失败时 .tmp 句柄未关，Windows 上 EBUSY 删不掉）。
+  · T-6 flac.ts:239-245 24 位块长静默截断，实测 17MiB 封面 → declared 1048618。改为超 0xffffff 抛 `FLAC 元数据块最大 16MiB，当前 ${payload.length} 字节，已中止写入`。
+  · T-7 flac.ts:184-214 多 VC 只换第一个，实测读回 {"title":"Second VC"}。与 T-1 同一处重建逻辑一并修掉。
+  · T-8 ogg.ts:265-281 headerType 只按 `segOffset > 0` 判续包，实测 255 段整边界时 setup 头被当续片。改为循环外 `let continued = false`，页尾 `continued = pageSegs[pageSegs.length - 1] === 255`。
+  · T-9 flacBlock.ts:50-66 越界 toString 静默截断（实测 comments=["A"]）。readLength/readString 越界改抛 'Vorbis Comment 长度字段越界' / 'Vorbis Comment 字符串越界'。
+  · T-10 ogg.ts:123-151 评论包累积无上限（mp3 有 32MiB）。新增 MAX_COMMENT_PACKET_SIZE = 32 * 1024 * 1024，超限 return null。
+  · T-11 ogg.ts:298-303 seqAdjust 不分 serial，实测 RangeError Received -1（原文件未损）。改为 `const adjust = page.serialNumber === page0.serialNumber ? seqAdjust : 0`。
+- 协调者自查追加的两处（审计未报）：
+  · flac.ts:193/:205 无新封面时会把旧封面删掉：原写 `else if (picture && isFrontCover(blocks[i])) pictureIndex = i`，picture 为 undefined 时 pictureIndex 停在 -1，kept 循环里所有 type=3 块都被判成「不是要保留的那块」而丢弃——fillAudioTags 只补 artist 就会顺手删掉封面。去掉 `picture &&` 守卫，并把 `payload: picture as Buffer` 改为 `picture ?? block.payload`。
+  · mp3.ts:30 把「没有 ID3 头」当成「读不到标签」返回 null：裸 mp3（下载文件常见）经 index.ts:78 的 null 保护被永久拒绝写入，标签永远补不上。改为前三字节不是 "ID3" 时返回 {}（文件本来就没有标签，没有可覆盖的东西），真正的「读不到」由截断头、tagSize 越界与 parseFrames 的 null 分支负责。
+- 死文件复活：`scripts/tag-roundtrip.test.ts`（322 行）全仓唯一引用是它自己 :6 的注释，package.json 无任何 script 指向它，从未被执行过。它做的是真·端到端（合成 mp3/flac/ogg → 写入 → 读回 → music-metadata 独立交叉验证 → 独立实现 Ogg CRC 校验），且 ogg.ts 带 TS 参数属性、strip-only 模式根本 import 不了，这是 ogg 唯一的端到端覆盖，故修好并接线而非删除：
+  · 它自己的 `picturePayload` 用 `Buffer.alloc(4 * 5 + 4 + mime.length + data.length)` = 33+data，而实际写入 8 个 4 字节字段 + mime + data = 41+data，`data.copy` 静默截掉 PNG 末尾 8 字节 → 封面不是合法 PNG → 读侧丢弃 → 断言「原有封面应保留」失败。改为 `4 * 8 + mime.length + data.length`。
+  · 去掉 esbuild 依赖（esbuild 只是 electron-vite/vite 的传递依赖，靠 hoisting 才在 node_modules/.bin，接进测试链不稳），改为文件内自注册 `node:module` 的 resolve 钩子（补 .ts 与 /index.ts）后动态 import，运行命令 `node --experimental-transform-types scripts/tag-roundtrip.test.ts`。
+- 验证：
+  · 新增 `scripts/lyric-parse-tests.mjs`（14 条断言），挂进 `test:safety`；`scripts/tag-roundtrip.test.ts` 复活后新增 `test:tag-roundtrip` 并挂进 `test:safety`（15 套 → 16 段），`test` 链仍 18 段；既有断言 0 删除、0 削弱。
+  · `npm run verify` 退出码 0（日志 _review/verify-batchP3.log，1027 行，0 条 error TS）；链内断言 35 / 28 / 23 / 14 项与 tag-roundtrip 7 组全过。
+  · 逐条实测对照（%TEMP% 探针）：主唱词+译文改前 lrc 被译文占据、trans 错位丢行 → 改后 lrc=Hello/World、trans=你好/世界；中文+整行占位英文改前整行消失 → 改后回主轨；全英文歌 <0,0> 改前整首丢失 → 改后两行都保住；真音译仍正确挂 roma/chroma，无回归
+- 负向对照 10 条（NC-54…NC-63）逐条变红并逐字节还原，其中两条**第一次是假绿**（已如实记入报告 §5）：NC-57 断言「译文轨只有 1 行」时，`parseKrc` 的 `if (idx < lang.transList.length)` 让多余的尾部永远走不到消费点，改成「2 句歌词 + 第一语种只有 1 行」才暴露第二语种顶到索引 1；NC-62 的 `writeAudioTags` 在 `!meta.picture` 时优先走 `nativeWriteAudioTags`，`tag-roundtrip` 根本进不到 `writeFlac`，改为在 section 8b 直接调 `writeFlac` 断言旧封面仍在。
+- 边界：未做干净机器验收、未用耳朵确认出声；本轮不构成所有者验收通过结论。qqDes.ts 全文未发现行为缺陷，但其 DES 测试向量与 FIPS 不符（DES(0123456789ABCDEF, key 133457799BBCDFF1) 得 1B678051A0D83115，FIPS 期望 85E813540F0AB405），属「移植自非标准实现」，当前无用户可见后果，未改。parseTxQrc 的逐字轨 chaseText 不补尾部（子代理 F6）经复核在当前消费链下无可见后果，本轮未动。
 ◆ M65 同步编解码往返与备份解压边界批 (LX Sync Codec Round-Trip & Decompression Bounds)（2026-10-25，事实与回执）
 - 起因：接 M64 继续巡检尚未覆盖的模块，沿 LX 同步线格式 `src/main/modules/sync/codec.ts`（470 行）与加解密 `src/main/modules/sync/crypto.ts`（100 行）逐行走，并用裸 node + `registerHooks` + `stripTypeScriptTypes` 就地加载真实 .ts 做实测复现，坐实七处缺陷。
 - 七处缺陷与修法：

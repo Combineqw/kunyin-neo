@@ -365,6 +365,39 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 > **本批连带修复（同源风险，不属上表七处）**：`src/main/modules/backup/index.ts:236` / `:238-240` 的 `decompressIfGzip` 同样无上限，补 `MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024`；`parseLxPlaylists`（`:245`）把解压包进 try/catch，超限与「不是有效的 LX 备份」走同一条 `return null`。`src/main/providers/kg/item.ts:35-48` 的 `addQ` 增第 6 参 `hash?: string`，8 个调用点（`:84` / `:87` / `:92` / `:97`、`:154` / `:156` / `:160` / `:164`）补齐——否则 O-3 的 `_qualitys[k].hash` 无从产生。`src/common/types/music.ts` 删掉重复声明两遍的 `LocalMusicItem`（TS 声明合并让 typecheck 一直静默通过）。
 ---
 
+### 4.15 批次 P（歌词解析与音频标签边界，6 个源码文件 + 2 个守卫脚本）
+
+> 本批 18 处是**行为缺陷**，不是等价改写；其中 P-1（`parseKrc` 正文丢失）与 T-2（MP3 先 unlink 再 rename）是会造成用户可见数据丢失/文件消失的两条。下表编号 **P-1…P-5** 为歌词侧、**T-1…T-11** 为标签侧，**X-1/X-2** 为协调者自查追加的两处。
+
+| 编号 | 文件:行号 | 改前 | 改后 | 为什么 | 测试 |
+| --- | --- | --- | --- | --- | --- |
+| P-1 | `src/main/crypto/lyric.ts` `parseKrc` | 逐字正则 `rxWord = /<(\d+),(\d+),(\d+)>([^<]*)/g` 只吃标签之后的散字，正文靠 `textContent += wm[4]` 累积，`lrcOut.push(timeTag + textContent)` | 新增 `rxWordClean = /<-?\d+,-?\d+(?:,-?\d+)?>/g`；`const plainText = cleanLine.replace(rxWordClean, '').trim()`；`lrcOut.push(timeTag + plainText)`、`charOut.push(timeTag + (chaseContent \|\| plainText))` | 首个标签之前的文本不在任何匹配里；整行无标签时 `textContent` 为空、整行正文全丢。而 `providers/kg/lyric.ts:139` 的 `if (!r.lrc) return { ...EMPTY_LYRIC }` 让 lrc 成为「歌词存在与否」的唯一判据——丢字等于整行消失 | `lyric-parse-tests` P-1 组（4 条） |
+| P-2 | `src/main/crypto/lyric.ts` `parseKuwo` :382 | `isRoma = hasTags && allZero && !!clean && isLatin` | 抽出 `isLatinText(s)`；新增 `syllablesOfLine = line.clean.trim().split(/\s+/).length`、`perSyllable = line.wordTimings.length >= syllablesOfLine`；条件改为 `line.isRoma && perSyllable && last != null && !isLatinText(parsed[last].clean)` | `<0,0>` 是「该行无逐字时间」的常见占位写法，整行英文给 0 时长完全合法，原判据把整首英文歌判成音译并从主轨剔除；真音译是逐音节一个标签，整行占位只有一个标签 | `lyric-parse-tests` P-2 组 |
+| P-3 | `src/main/crypto/lyric.ts` `parseKuwo` 重复时间戳分支 | 只判「时间戳重复」，把后一行一律当译文挂到上一条主行 | `const mainFirst = line.hasTags && !next.hasTags`、`const mainAt = mainFirst ? i : i + 1`、`const trans = mainFirst ? next : line` | 不用同行已算好的 `line.hasTags`（:380）判主唱词：`[主唱词][译文]` 布局把主唱词当译文丢弃、把纯文本译文推成主行；`[译文][主唱词]` 布局整体前移一行，且第一组配对时 `mainIdx` 为空 → `last == null` → 首行译文永久丢失 | `lyric-parse-tests` P-3 组 |
+| P-4 | `src/main/crypto/lyric.ts` `parseKrcLanguage` :152-158 | 所有 `type !== 0` 的项合并进同一个 `transList` | 新增 `let transType: number \| null = null`，非 0 分支只取第一个非 0 类型、其余 `continue` | 第二类翻译的首行落在索引 N（第一类行数）上，而 `parseKrc:247` 认为索引 N 对应第 N+1 句 → 多语言译文整体错行；若第一类长度完整，第二语言则超出 idx 范围被静默忽略。与 contentV2 只取 type 2 同口径 | `lyric-parse-tests` P-4 组 |
+| P-5 | `src/main/crypto/lyric.ts` `decryptKrc` :60-64 | 裸 `catch { return '' }`，无任何日志 | `catch (e)` + `console.warn(\`[lyric] KRC 解密失败（输入 ${data.length} 字节）: ${(e as Error)?.message ?? e}\`)` | 同文件 `decryptQrc:100-105` 早有 `console.warn`（注释原话「否则 QQ/JOOX 歌词消失时完全没有可查的信息」），KRC 侧漏掉 | 静态断言 |
+| T-1 | `src/main/tag/flac.ts:184-214` | 写侧只替换「第一个」PICTURE 且不看 `pictureType` | 先把全部 metadata 块读进内存，用 `isFrontCover(block)` 定位最后一个 type=3 块按 `kept` 重建 | 读侧 :56-63 每遇 type=3 就覆盖 → 最后一个生效。实测块序列 `[type0, type6(新), type6(旧), type4]` 读回旧封面：封面没换且艺人照被顶掉 | `tag-crypto-safety` section 8b |
+| T-2 | `src/main/tag/mp3.ts:291-318` | `unlink` → `rename` → `copyFile`，外层 catch 再删 temp | 新增 `replaceWithBackup`，与 `flac.ts:126-138` / `ogg.ts:191-203` 同构 | 中途失败音乐文件彻底消失；仓库另两处注释原话「不能沿用「先 unlink 再 rename」…音乐文件就彻底消失」 | `tag-crypto-safety` section 8b |
+| T-3 | `src/main/tag/mp3.ts:45,70-144` | `parseFrames(tagData, header[3])` 忽略 `header[5]` 的 0x80/0x40；解析失败返回 `{}` | 传 `flags`：unsync 走 `removeUnsync`、扩展头按 v2.4 synchsafe / v2.3 `readUInt32BE + 4` 跳过；首帧 ID 不像帧 ID 且未解析出任何帧时返回 `null` | `{}` 绕过 `index.ts:78` 的 `existing == null` 保护。实测 v2.3 flags=0x40 文件 `readMp3`→`{}`，合并写回后只剩 `{"album":"NewAlbum"}`，原 TIT2/TPE1/APIC 静默丢失 | `tag-crypto-safety` section 8b |
+| T-4 | `src/main/tag/mp3.ts:53-61,82-191` | 无 ID3v2.2 支持 | 补 `V22_FRAME_IDS`（TT2/TP1/TAL/TRK/ULT/PIC）、`idLength=3` / `headerLength=6`、`decodeApicFrameV22`、`skipNullTerminated` | v2.2 文件走 v2.3 帧长解析会整体错位，等于读不到任何标签 | `tag-crypto-safety` section 8b |
+| T-5 | `src/main/tag/mp3.ts:260-296` | `skipSize` 不与 `fileSize` 比较；建流在校验之前 | 超限抛 `MP3 标签长度 ${skipSize} 超出文件大小 ${fileSize}，已中止写入`；建流移到校验之后 | 实测 210 字节文件写出 41 字节（截断原文件）；建流在前时校验失败会让 .tmp 句柄未关，Windows 上 EBUSY 删不掉 | `tag-crypto-safety` section 8b |
+| T-6 | `src/main/tag/flac.ts:239-245` | 24 位块长静默截断 | 超 `0xffffff` 抛 `FLAC 元数据块最大 16MiB，当前 ${payload.length} 字节，已中止写入` | 实测 17MiB 封面 → declared 1048618，写出的是坏块 | `tag-crypto-safety` section 8b |
+| T-7 | `src/main/tag/flac.ts:184-214` | 多 VC 只换第一个 | 与 T-1 同一处重建逻辑一并修掉 | 实测读回 `{"title":"Second VC"}`，新标题写进了不会被读到的那一块 | `tag-crypto-safety` section 8b |
+| T-8 | `src/main/tag/ogg.ts:265-281` | `headerType = segOffset > 0 ? 0x01 : 0x00` | 循环外 `let continued = false`，页尾 `continued = pageSegs[pageSegs.length - 1] === 255` | 实测 255 段整边界时 setup 头被当续片；续包判定必须看「本页最后一格是否 255」而不是「是不是第一格」 | `tag-crypto-safety` section 8b |
+| T-9 | `src/main/tag/flacBlock.ts:50-66` | 越界 `toString` 静默截断 | `readLength` / `readString` 越界抛 `Vorbis Comment 长度字段越界` / `Vorbis Comment 字符串越界` | 实测 comments=`["A"]`，被截断的评论当成正常值返回 | `tag-crypto-safety` section 8b |
+| T-10 | `src/main/tag/ogg.ts:123-151` | 评论包累积无上限 | 新增 `MAX_COMMENT_PACKET_SIZE = 32 * 1024 * 1024`，超限 `return null` | mp3 早有 32MiB 上限，ogg 漏掉；畸形文件可把主进程打爆 | `tag-crypto-safety` section 8b |
+| T-11 | `src/main/tag/ogg.ts:298-303` | `seqAdjust` 不分 serial | `const adjust = page.serialNumber === page0.serialNumber ? seqAdjust : 0` | 实测跨流页触发 `RangeError Received -1`（原文件未损） | `tag-crypto-safety` section 8b |
+| X-1 | `src/main/tag/flac.ts:193`, `:205` | `else if (picture && isFrontCover(blocks[i])) pictureIndex = i`；`payload: picture as Buffer` | 去掉 `picture &&` 守卫；`payload: picture ?? block.payload` | 无新封面时 `pictureIndex` 停在 -1，kept 循环把所有 type=3 块都判成「不是要保留的那块」而丢弃——`fillAudioTags` 只补 artist 就会顺手删掉封面 | `tag-roundtrip` 补齐模式（flac） |
+| X-2 | `src/main/tag/mp3.ts:30` | `if (read < 10 \|\| header[0] !== 0x49 …) return null` | 前三字节不是 `ID3` 时 `return {}`；`read < 10` 单独 `return null` | 「没有 ID3 头」不等于「读不到标签」：文件本来就没有标签，返回 null 会让裸 mp3（下载文件常见）经 `index.ts:78` 的 null 保护被永久拒绝写入 | `tag-roundtrip` 无旧标签 mp3 |
+
+> **本批连带修复（同源风险，不属上表十八处）**：
+> - `src/main/providers/kg/lyric.ts:92`：「逐行」徽标永不出现——`charOut` 对每行都 push `timeTag + chaseContent`，空正文时 `"[00:02.000]"` 仍为真值使 `r.char` 恒真；改为 `if (/<\d{2}:\d{2}\.\d{3}>/.test(r.char))`。
+> - `scripts/tag-roundtrip.test.ts`（322 行，全仓唯一引用是它自己 :6 的注释、从未被执行）的 `picturePayload` 用 `Buffer.alloc(4 * 5 + 4 + mime.length + data.length)` = 33+data，而实际写入 8 个 4 字节字段 + mime + data = 41+data，`data.copy` 静默截掉 PNG 末尾 8 字节 → 封面不是合法 PNG → 读侧丢弃 → 断言「原有封面应保留」失败。改为 `4 * 8 + mime.length + data.length`，并去掉 esbuild 依赖（esbuild 只是 electron-vite/vite 的传递依赖，靠 hoisting 才在 `node_modules/.bin`），改为文件内自注册 `node:module` resolve 钩子后动态 import，运行命令 `node --experimental-transform-types scripts/tag-roundtrip.test.ts`（`ogg.ts` 带 TS 参数属性，strip-only 模式会抛 `ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX`）。
+> - 守卫脚本：新增 `scripts/lyric-parse-tests.mjs`（14 条断言）与 `test:tag-roundtrip`（7 组），两者都挂进 `test:safety`（15 套 → 16 段，`test` 链仍 18 段）；既有断言 0 删除、0 削弱。
+
+> **本批未改并记录**：`src/main/crypto/qqDes.ts` 全文未发现行为缺陷，但其 DES 测试向量与 FIPS 不符（`DES(0123456789ABCDEF, key 133457799BBCDFF1)` 得 `1B678051A0D83115`，FIPS 期望 `85E813540F0AB405`），属「移植自非标准实现」，当前无用户可见后果；`parseTxQrc` 的逐字轨 `chaseText` 不补尾部在当前消费链下无可见后果。
+
+---
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -400,14 +433,31 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | NC-46 | N | `crates/aurora-audio/src/lib.rs:755` 把 `new_controller.queue.set_volume(volume, muted);` 注释掉 | `FAIL L-1 switch_device 在整体替换之前把旧 queue 的音量搬给新 queue` | sha256 `6166166194ad66e9…` 一致 |
 | NC-47 | N | `crates/aurora-core/src/network.rs:162` 把 `if start_byte >= total {` 改成 `if false {` | `cargo test` **exit 101，`FAILED. 73 passed; 2 failed`**，panic 原文 `left: NetworkStreamRange { start: 1000, end: 1000, length: 1, range_header: "bytes=1000-1000", is_final: true }` / `right: … length: 0, range_header: ""` | sha256 `8cdda4095e79db76…` 一致；重跑 75 passed |
 | NC-48 | N | `src/main/modules/backup/index.ts:175` 把 `applySettingsChanged(restored, root.settings)` 换成 `void restored` | `FAIL I-13b 恢复设置走统一出口 applySettingsChanged — 恢复路径必须调用统一出口，否则恢复完窗口和渲染层拿到的还是旧设置` | sha256 `3ae9f4a7759c1925…` 一致 |
+| NC-49 | O | `src/main/modules/sync/codec.ts:478` 把 `Number.isSafeInteger(v) ? v : null` 退回 `Number.isFinite(v) ? Math.trunc(v) : null` | `EXIT=1`，0/23 通过 | sha256 一致 |
+| NC-50 | O | `src/main/modules/sync/codec.ts` kg 编码去掉 `obj.hash` 回写 | `EXIT=1`，4/23 | sha256 一致 |
+| NC-51 | O | `src/main/modules/sync/codec.ts` 缺 `size` 的音质档改回整档丢弃 | `EXIT=1`，6/23 | sha256 一致 |
+| NC-52 | O | `src/main/modules/sync/codec.ts` kg 的 `hires` 改回跟随 tx/std 改名 | `EXIT=1`，9/23 | sha256 一致 |
+| NC-53 | O | `src/main/modules/sync/crypto.ts` gunzip 去掉 `maxOutputLength` | `EXIT=1`，14/23 | sha256 一致 |
+| NC-54 | P | `src/main/crypto/lyric.ts:252` `lrcOut.push(timeTag + plainText)` 退回 `+ chaseContent` | `EXIT=1`，0/14 通过 | sha256 一致 |
+| NC-55 | P | `src/main/crypto/lyric.ts:424` 音译判据退回 `if (line.isRoma && last != null)` | `EXIT=1`，6/14 | sha256 一致 |
+| NC-56 | P | `src/main/crypto/lyric.ts:446` 译文配对退回 `mainFirst ? i + 1 : i + 1` | `EXIT=1`，4/14 | sha256 一致 |
+| NC-57 | P | `src/main/crypto/lyric.ts:168` 多语种合并（`if (false) continue`） | `EXIT=1`，9/14（**第一次假绿，见下**） | sha256 一致 |
+| NC-58 | P | `src/main/tag/flac.ts:243` 24 位块长上限去掉 | `EXIT=1`，18/28（`Missing expected rejection: 超过 16MiB 的 PICTURE 必须抛错`） | sha256 一致 |
+| NC-59 | P | `src/main/tag/mp3.ts:278` `skipSize` 不校验文件大小 | `EXIT=1`，16/28（`Missing expected rejection: 声明长度超文件必须抛错`） | sha256 一致 |
+| NC-60 | P | `src/main/tag/ogg.ts:298` `adjust` 不分 `serialNumber` | `EXIT=1`，19/28（`序号平移只能作用于同一条逻辑流…`） | sha256 一致 |
+| NC-61 | P | `src/main/tag/ogg.ts:151` 评论包上限去掉 | `EXIT=1`，19/28（`拼包过程中必须逐页检查上限`） | sha256 一致 |
+| NC-62 | P | `src/main/tag/flac.ts:193` 恢复 `picture &&` 守卫 | `EXIT=1`，18/28（`没有新封面时必须原样留住旧封面`） | sha256 一致 |
+| NC-63 | P | `src/main/tag/mp3.ts:33` 裸 mp3 退回 `return null` | `EXIT=1`（`tag-roundtrip` 的「无旧标签 mp3 前置写入」失败） | sha256 一致 |
 
 
-**必须如实记录的三条「第一次没红」**（没有掩盖）：（前三条；第四条来自批次 N）
+**必须如实记录的六条「第一次没红」**（没有掩盖）：
 
 1. 窗口边界 **NC3** 第一次变异被同函数里的 `hostname` 检查意外挡住（未变红），已重做为整段删除后才红。
 2. 网络批 **D-4** 第一次负向对照是**假绿**：`String.replace` 命中了 `src/main/providers/wy/index.ts:219` 另一处 `hasNext: false`，收窄到 `:265` 后才变红。
 3. 音频批 **K-4** 做负向对照时，Node 契约脚本仍 59 项全绿 —— 因为契约层查结构、`cargo test` 查行为，是**两层防线的分工，不是漏检**；行为层由 `cargo test` 变红证明。
-4. 批次 N 的 **NC-39** 第一次也是**假绿**：新加的断言写的是 `.slice(0,400) + /indexHint:\s*i/`，而 `\s*i` 只要求「冒号后首个字符是 i」，`index.value` 的首字母正好蹭过去，注入退化后脚本仍 exit 0。收紧成 `indexHint\s*:\s*i\b` 并改用「从函数声明切到下一个声明」的 `declBlock` 定界之后才变红（脚本行号 `scripts/renderer-player-state-tests.mjs:198`/`:200-204`）。
+4. 批次 N 的 **NC-39** 第一次也是**假绿**：新加的断言写的是 `.slice(0,400) + /indexHint:\s*i/`，而 `\s*i` 只要求「冒号后首个字符是 i」，`index.value` 的首字母正好蹭过去，注入退化后脚本仍 exit 0。收紧成 `indexHint\s*:\s*i\b` 并改用「从函数声明切到下一个声明」的 `declBlock` 定界之后才变红（脚本行号 `scripts/renderer-player-state-tests.mjs:198`/`:200-204`）。5. 批次 P 的 **NC-57**（`parseKrcLanguage` 多语种译文合并）第一次也是**假绿**：断言写的是「译文轨只有 1 行」，而 `parseKrc` 的附加轨是 `if (idx < lang.transList.length)` 才 push，测试只有 1 句歌词时，多出来的第二语种译文永远走不到消费点，行数仍是 1。改成「2 句歌词 + 第一语种只有 1 行」，第二语种就会顶到索引 1 被第 2 句吃掉，`lines(r.trans).length` 由 1 变 2，注入退化后 `EXIT=1`（9/14 通过）。
+5. 批次 P 的 **NC-57**（`parseKrcLanguage` 多语种译文合并）第一次也是**假绿**：断言写的是「译文轨只有 1 行」，而 `parseKrc` 的附加轨是 `if (idx < lang.transList.length)` 才 push，测试只有 1 句歌词时多出来的第二语种译文永远走不到消费点，行数仍是 1。改成「2 句歌词 + 第一语种只有 1 行」后，第二语种会顶到索引 1 被第 2 句吃掉，`lines(r.trans).length` 由 1 变 2，注入退化后 `EXIT=1`（9/14 通过）。
+6. 批次 P 的 **NC-62**（`writeFlac` 无新封面时丢封面）第一次同样假绿：`writeAudioTags` 在 `!meta.picture` 时优先走 `nativeWriteAudioTags`（Rust/lofty），`tag-roundtrip` 的「补齐模式（flac）」根本进不到 `writeFlac`，退化后仍 `EXIT=0`。改为在 `scripts/tag-crypto-safety-tests.mjs` 的 section 8b 直接调 `writeFlac` 写一份带 type=3 封面、只补 `artist` 的文件，再断言 `readFlacMeta().pictureData` 不变，退化后 `EXIT=1`（18/28 通过）。
 
 ---
 

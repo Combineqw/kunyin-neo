@@ -90,6 +90,15 @@
 - 工作区：`src/main/modules/backup/index.ts` 的 LX 备份解压同样补上 64 MiB 输出上限，并把解压包进 try/catch，超限与「不是有效的 LX 备份」走同一条 `null` 返回，不让 `ERR_BUFFER_TOO_LARGE` 冒到渲染层。
 - 工作区：`src/main/providers/kg/item.ts` 的 `addQ` 增加 `hash` 参数并在 8 个调用点补齐，`src/common/types/music.ts` 的 `Quality` 增加 `hash?: string`，同时删掉重复声明了两遍的 `LocalMusicItem`。
 - 工作区：新增 `scripts/sync-codec-roundtrip-tests.mjs`（23 条断言、7 小节）并挂进 `test:safety`（13 套 → 14 套，`test` 链仍 18 段），`npm run verify` 退出码 0；负向对照 5 条全部变红并逐字节还原。
+## 2026-10-25 歌词解析与音频标签边界批
+
+- 工作区：修歌词解密解析的五处缺陷（`src/main/crypto/lyric.ts`）——`parseKrc` 的逐字正则只吃标签之后的散字，首个标签前的文本与整行无标签的行正文全丢（而 `providers/kg/lyric.ts:139` 拿 `lrc` 当「歌词存在与否」的唯一判据，丢字等于整行消失）；`parseKuwo` 把「有逐字标签 + 时长全 0 + 拉丁正文」一律判成音译行，`<0,0>` 占位的整首英文歌被吞；`parseKuwo` 的重复时间戳配对不认 `line.hasTags`，`[主唱词][译文]` 布局丢主行、`[译文][主唱词]` 布局整体前移一行且首行译文必丢；`parseKrcLanguage` 把所有 `type !== 0` 的项串进同一个 transList 导致多语言译文错行；`decryptKrc` 裸 catch 返回空串、异常无任何日志。
+- 工作区：`src/main/providers/kg/lyric.ts:92` 的「逐行」徽标永不出现——`charOut` 对每行都 push `timeTag + chaseContent`，空正文时 `"[00:02.000]"` 仍为真值使 `r.char` 恒真。
+- 工作区：修音频标签读写十一处缺陷（`src/main/tag/`）——FLAC 写侧只替换第一个 PICTURE 不看 pictureType 而读侧最后一个生效（换封面失败且顶掉艺人照）、MP3 先 unlink 再 rename 无备份（中途失败音乐文件彻底消失）、MP3 忽略 `header[5]` 的 unsync/扩展头标志且解析失败返回 `{}` 绕过 null 保护（静默抹掉原 TIT2/TPE1/APIC）、无 ID3v2.2 支持、`skipSize` 不与文件大小比较（210 字节文件写出 41 字节）、FLAC 24 位块长静默截断、多 VC 只换第一个、OGG `headerType` 只按 `segOffset > 0` 判续包、`flacBlock` 越界静默截断、OGG 评论包无累积上限、`seqAdjust` 不分 serial（`RangeError Received -1`）。
+- 工作区：`src/main/tag/flac.ts` 无新封面时会把旧封面删掉（`picture` 为 undefined 时 `pictureIndex` 停在 -1，所有 type=3 块被丢弃），`fillAudioTags` 只补 artist 就顺手删封面；`src/main/tag/mp3.ts:30` 把「没有 ID3 头」当成「读不到标签」返回 null，裸 mp3 经 `index.ts:78` 的 null 保护被永久拒绝写入、标签永远补不上。
+- 工作区：复活死文件 `scripts/tag-roundtrip.test.ts`（322 行、全仓唯一引用是它自己 :6 的注释、从未被执行）——修掉它自己 `picturePayload` 少分配 8 字节导致 PNG 被 `data.copy` 静默截断的问题，去掉 esbuild 依赖改为文件内自注册 resolve 钩子 + `--experimental-transform-types`，新增 `test:tag-roundtrip`；同时新增 `scripts/lyric-parse-tests.mjs`（14 条断言）。两者都挂进 `test:safety`（15 套 → 16 段，`test` 链仍 18 段），`npm run verify` 退出码 0（1027 行，0 条 error TS），既有断言 0 删除、0 削弱。
+
+- 负向对照 10 条（NC-54…NC-63）全部变红并逐字节还原；其中两条第一次是假绿并已如实记录：NC-57 因 `parseKrc` 的 `if (idx < lang.transList.length)` 让多余尾部走不到消费点，改成「2 句歌词 + 第一语种只有 1 行」才暴露；NC-62 因 `writeAudioTags` 在无封面时优先走 `nativeWriteAudioTags`，`tag-roundtrip` 进不到 `writeFlac`，改为在 section 8b 直接调 `writeFlac` 断言旧封面仍在。
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
