@@ -935,6 +935,42 @@ export function nativeMatcherSelectEnrichmentCandidate(tags, duration, candidate
   return matches.length === 1 ? matches[0] : null
 }
 
+/**
+ * 与 crates/aurora-core/src/matcher.rs:139-167 的 levenshtein_similarity 一致：
+ * 按字符（不是 UTF-16 码元）算编辑距离再归一化到 0..=1。降级路径少这一层，
+ * 拼写近似但不相等的标题就会从 0.8 掉到 0，排序随之翻转。
+ */
+function levenshteinSimilarity(a, b) {
+  const aChars = Array.from(a)
+  const bChars = Array.from(b)
+  const m = aChars.length
+  const n = bChars.length
+  if (m === 0 && n === 0) return 1
+  if (m === 0 || n === 0) return 0
+  const dp = new Array(n + 1)
+  for (let j = 0; j <= n; j++) dp[j] = j
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j]
+      const cost = aChars[i - 1] === bChars[j - 1] ? 0 : 1
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+      prev = temp
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n)
+}
+
+
+/**
+ * Rust 的 ratio 用 str::len()，即 UTF-8 字节数；JS 的 String.length 是 UTF-16 码元数。
+ * 纯 ASCII 两者相同，中文差三倍：`夜曲` 字节 6 / 码元 2，于是同一条候选在
+ * 原生可用时得 0.85、走兜底时得 0.7833，排序会翻。这里按 UTF-8 字节数取长。
+ */
+function utf8Length(value) {
+  return Buffer.byteLength(value, 'utf8')
+}
 export function nativeMatcherScoreMusicMatch(
   tagTitle,
   tagArtist,
@@ -960,19 +996,32 @@ export function nativeMatcherScoreMusicMatch(
   const cNorm = nativeMatcherNormalizeMusicText(candidateTitle)
   if (!tNorm || !cNorm) return 0
   let score = 0
-  if (tNorm === cNorm) score += 0.6
-  else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) score += 0.4
+  // 下面三段权重逐项对齐 crates/aurora-core/src/matcher.rs:189-227。
+  // 降级路径此前把「包含关系」写死成 0.4、把「拼写近似」直接记 0、
+  // 时长缺失也不给保底分，于是原生可用与不可用时同一组候选排序会翻转。
+  if (tNorm === cNorm) {
+    score += 0.6
+  } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
+    const ratio =
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) / Math.max(utf8Length(tNorm), utf8Length(cNorm))
+    score += 0.3 + 0.25 * ratio
+  } else {
+    score += 0.5 * levenshteinSimilarity(tNorm, cNorm)
+  }
   const aNorm = nativeMatcherNormalizeMusicText(tagArtist)
   const caNorm = nativeMatcherNormalizeMusicText(candidateArtist)
   if (aNorm && caNorm) {
     if (aNorm === caNorm) score += 0.3
     else if (aNorm.includes(caNorm) || caNorm.includes(aNorm)) score += 0.2
+    else score += 0.2 * levenshteinSimilarity(aNorm, caNorm)
   }
   if (tagDuration > 0 && candidateDuration > 0) {
     const diff = Math.abs(tagDuration - candidateDuration)
     if (diff <= 2000) score += 0.1
     else if (diff <= 5000) score += 0.05
     else if (diff > 15000) score -= 0.15
+  } else {
+    score += 0.05
   }
   return Math.max(0, Math.min(1, score))
 }

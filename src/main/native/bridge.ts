@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { join, sep } from 'node:path'
 
 type NativeBinding = {
   scanDirectory(dir: string): string
@@ -443,11 +444,27 @@ let binding: NativeBinding | null | undefined
 
 function nativeCandidates(): string[] {
   const file = 'aurora-native.win32-x64-msvc.node'
-  return [
-    join(process.resourcesPath, 'assets', file),
-    join(process.cwd(), 'crates', 'aurora-native', file),
-    join(__dirname, '..', '..', 'crates', 'aurora-native', file)
-  ]
+  const candidates: string[] = []
+  // process.resourcesPath 只有 Electron 主进程有；纯 Node（测试、CI）里是 undefined，
+  // join(undefined, ...) 会抛 TypeError，同样从 loadBinding 的 try 之外炸出去。
+  if (typeof process.resourcesPath === 'string') {
+    candidates.push(join(process.resourcesPath, 'assets', file))
+  }
+  candidates.push(join(process.cwd(), 'crates', 'aurora-native', file))
+  // 本文件是 ESM，__dirname 不存在。直接引用会抛 ReferenceError，而这一行在
+  // loadBinding 的 try 之外，于是每次加载都从 nativeCandidates 里炸出去，
+  // 103 个原生入口全部静默退回 TypeScript 兜底。bridge-runtime.js 早已用
+  // typeof 判断规避，这里必须保持一致。
+  const dirname = typeof __dirname === 'string' ? __dirname : dirnameOfImportMeta(import.meta.url)
+  candidates.push(join(dirname, '..', '..', 'crates', 'aurora-native', file))
+  return candidates
+}
+
+/** ESM 下取本文件所在目录，替代 CommonJS 的 __dirname。 */
+function dirnameOfImportMeta(url: string): string {
+  const path = fileURLToPath(url)
+  const cut = path.lastIndexOf(sep)
+  return cut > 0 ? path.slice(0, cut) : path
 }
 
 function loadBinding(): NativeBinding | null {
@@ -2025,6 +2042,42 @@ export function nativeMatcherSelectEnrichmentCandidate<
   return matches.length === 1 ? matches[0] : null
 }
 
+/**
+ * 与 crates/aurora-core/src/matcher.rs:139-167 的 levenshtein_similarity 一致：
+ * 按字符（不是 UTF-16 码元）算编辑距离再归一化到 0..=1。降级路径少这一层，
+ * 拼写近似但不相等的标题就会从 0.8 掉到 0，排序随之翻转。
+ */
+function levenshteinSimilarity(a: string, b: string): number {
+  const aChars = Array.from(a)
+  const bChars = Array.from(b)
+  const m = aChars.length
+  const n = bChars.length
+  if (m === 0 && n === 0) return 1
+  if (m === 0 || n === 0) return 0
+  const dp: number[] = new Array(n + 1)
+  for (let j = 0; j <= n; j++) dp[j] = j
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j]
+      const cost = aChars[i - 1] === bChars[j - 1] ? 0 : 1
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+      prev = temp
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n)
+}
+
+/**
+ * Rust 的 ratio 用 str::len()，即 UTF-8 字节数；JS 的 String.length 是 UTF-16 码元数。
+ * 纯 ASCII 两者相同，中文差三倍：`夜曲` 字节 6 / 码元 2，于是同一条候选在
+ * 原生可用时得 0.85、走兜底时得 0.7833，排序会翻。这里按 UTF-8 字节数取长。
+ */
+function utf8Length(value: string): number {
+  return Buffer.byteLength(value, 'utf8')
+}
+
 /** Compute fuzzy match score between local track tags and an online candidate. */
 export function nativeMatcherScoreMusicMatch(
   tagTitle: string,
@@ -2051,19 +2104,32 @@ export function nativeMatcherScoreMusicMatch(
   const cNorm = nativeMatcherNormalizeMusicText(candidateTitle)
   if (!tNorm || !cNorm) return 0
   let score = 0
-  if (tNorm === cNorm) score += 0.6
-  else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) score += 0.4
+  // 下面三段权重逐项对齐 crates/aurora-core/src/matcher.rs:189-227。
+  // 降级路径此前把「包含关系」写死成 0.4、把「拼写近似」直接记 0、
+  // 时长缺失也不给保底分，于是原生可用与不可用时同一组候选排序会翻转。
+  if (tNorm === cNorm) {
+    score += 0.6
+  } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
+    const ratio =
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) / Math.max(utf8Length(tNorm), utf8Length(cNorm))
+    score += 0.3 + 0.25 * ratio
+  } else {
+    score += 0.5 * levenshteinSimilarity(tNorm, cNorm)
+  }
   const aNorm = nativeMatcherNormalizeMusicText(tagArtist)
   const caNorm = nativeMatcherNormalizeMusicText(candidateArtist)
   if (aNorm && caNorm) {
     if (aNorm === caNorm) score += 0.3
     else if (aNorm.includes(caNorm) || caNorm.includes(aNorm)) score += 0.2
+    else score += 0.2 * levenshteinSimilarity(aNorm, caNorm)
   }
   if (tagDuration > 0 && candidateDuration > 0) {
     const diff = Math.abs(tagDuration - candidateDuration)
     if (diff <= 2000) score += 0.1
     else if (diff <= 5000) score += 0.05
     else if (diff > 15000) score -= 0.15
+  } else {
+    score += 0.05
   }
   return Math.max(0, Math.min(1, score))
 }
