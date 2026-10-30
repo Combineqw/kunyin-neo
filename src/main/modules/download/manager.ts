@@ -155,6 +155,20 @@ function sniffAudioExtension(filePath: string): string | null {
   }
 }
 
+/**
+ * 解密失败时把密文挪到 `<歌曲名>.enc`。
+ * 留着密文是有意的（换对 ekey 还能救），但必须换个名字：停在 `Artist - Title.flac`
+ * 上时，别的播放器会当成坏文件，开着 skipExistFile 的重试还会把它当「已下载完成」。
+ * renameSync 在 Windows 上等价于 MOVEFILE_REPLACE_EXISTING，会原子替换旧的 .enc。
+ */
+function quarantineCiphertext(filePath: string): void {
+  try {
+    renameSync(filePath, `${filePath}.enc`)
+  } catch {
+    /* 挪不动就留着：任务本身已标 failed，skipExistFile 那道容器校验还会再拦一次 */
+  }
+}
+
 function sniffImageExt(data: Buffer): string {
   return data.length > 8 && data[0] === 0x89 && data[1] === 0x50 ? '.png' : '.jpg'
 }
@@ -502,7 +516,13 @@ async function executeDownload(taskKey: string): Promise<void> {
     if (s.skipExistFile) {
       const existing = join(dir, `${baseName}${ext}`)
       try {
-        if (existsSync(existing) && statSync(existing).size > 100) {
+        if (
+          existsSync(existing) &&
+          statSync(existing).size > 100 &&
+          // 加密任务的残留密文同样 >100 字节。只按大小判定，会把上一次解密失败的密文
+          // 当成「已下载完成」直接报成功，用户拿到一个打不开的文件却显示下载成功。
+          (!ekey || sniffAudioExtension(existing) !== null)
+        ) {
           patchTask(taskKey, {
             status: 'completed',
             progress: 1,
@@ -558,8 +578,15 @@ async function executeDownload(taskKey: string): Promise<void> {
       // Prefer the Rust bounded-buffer path so large encrypted downloads do
       // not require a second full-file Buffer allocation. Older native
       // binaries and unsupported keys retain the proven TypeScript fallback.
-      if (!nativeAudioDecryptQmc2File(finalPath, ekey)) {
-        await decryptAudioFile(finalPath, ekey)
+      try {
+        if (!nativeAudioDecryptQmc2File(finalPath, ekey)) {
+          await decryptAudioFile(finalPath, ekey)
+        }
+      } catch (error) {
+        // 解密失败时密文停在最终文件名上，扩展名却写着 .flac/.mp3。密文本身要留着
+        // （换对 ekey 还能救回来），但不能顶着音频名冒充一首歌。
+        quarantineCiphertext(finalPath)
+        throw error
       }
       const actualExt = sniffAudioExtension(finalPath)
       if (actualExt && !finalPath.toLowerCase().endsWith(actualExt)) {
