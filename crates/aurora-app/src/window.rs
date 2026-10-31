@@ -63,9 +63,26 @@ pub mod win32 {
     static PENDING_DIRECTORY_SCAN: Mutex<Option<Result<aurora_core::scan::ScanResult, String>>> =
         Mutex::new(None);
     static DIRECTORY_SCAN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+    struct KgSearchCompletion {
+        generation: u64,
+        query: String,
+        result: Result<crate::provider_search::KgSearchResponse, String>,
+    }
+    static PENDING_KG_SEARCHES: Mutex<Vec<KgSearchCompletion>> = Mutex::new(Vec::new());
+
+    fn kg_search_total_rect(width: i32) -> RECT {
+        RECT {
+            left: 730,
+            top: 108,
+            right: width - 40,
+            bottom: 138,
+        }
+    }
 
     const TIMER_ID_PLAYBACK: usize = 1001;
+    const TIMER_ID_KG_SEARCH: usize = 1002;
     const WM_APP_DIRECTORY_SCAN_COMPLETE: u32 = 0x8001;
+    const WM_APP_KG_SEARCH_COMPLETE: u32 = 0x8002;
     const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
 
     struct ClipboardGuard;
@@ -136,6 +153,11 @@ pub mod win32 {
                 0
             }
             WM_TIMER => {
+                if wparam == TIMER_ID_KG_SEARCH {
+                    KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                    start_kg_search(hwnd);
+                    return 0;
+                }
                 if wparam == TIMER_ID_PLAYBACK {
                     if let Ok(mut guard) = APP_INSTANCE.lock() {
                         if let Some(app) = guard.as_mut() {
@@ -175,6 +197,10 @@ pub mod win32 {
                 finish_directory_scan(hwnd);
                 0
             }
+            WM_APP_KG_SEARCH_COMPLETE => {
+                finish_kg_search(hwnd, wparam as u64);
+                0
+            }
             WM_KEYDOWN => {
                 let mut handled_search_key = false;
                 let mut search_has_focus = false;
@@ -203,6 +229,7 @@ pub mod win32 {
                     }
                 }
                 if handled_search_key {
+                    queue_kg_search(hwnd, false);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -232,6 +259,7 @@ pub mod win32 {
                         }
                     }
                 }
+                queue_kg_search(hwnd, false);
                 0
             }
             WM_KILLFOCUS => {
@@ -270,6 +298,10 @@ pub mod win32 {
             }
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_ID_PLAYBACK);
+                KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                if let Ok(mut pending) = PENDING_KG_SEARCHES.lock() {
+                    pending.clear();
+                }
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
                         app.state.shutdown_playback();
@@ -455,6 +487,108 @@ pub mod win32 {
         let _ = InvalidateRect(hwnd, null(), 0);
     }
 
+    unsafe fn queue_kg_search(hwnd: HWND, allow_unfocused: bool) {
+        let should_queue = APP_INSTANCE.lock().ok().and_then(|guard| {
+            guard.as_ref().map(|app| {
+                matches!(&app.state.current_route, AppRoute::Search)
+                    && app.state.search_source_tab == SearchSourceTab::Kg
+                    && (allow_unfocused || app.state.search_focused)
+            })
+        }).unwrap_or(false);
+        if should_queue {
+            KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+            SetTimer(hwnd, TIMER_ID_KG_SEARCH, 300, None);
+        } else if !allow_unfocused {
+            KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+        }
+    }
+
+    unsafe fn start_kg_search(hwnd: HWND) {
+        let request = APP_INSTANCE.lock().ok().and_then(|mut guard| {
+            guard.as_mut().and_then(|app| {
+                if !matches!(&app.state.current_route, AppRoute::Search) {
+                    return None;
+                }
+                app.state.begin_kg_search()
+            })
+        });
+        let Some((generation, query)) = request else {
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        };
+        InvalidateRect(hwnd, null(), 0);
+
+        let window_handle = hwnd as isize;
+        let worker_query = query.clone();
+        let worker = thread::Builder::new()
+            .name("kg-provider-search".to_string())
+            .spawn(move || {
+                let result = crate::provider_search::search_kg(&worker_query, 0, 30);
+                let stored = PENDING_KG_SEARCHES
+                    .lock()
+                    .map(|mut pending| {
+                        pending.push(KgSearchCompletion {
+                            generation,
+                            query: worker_query,
+                            result,
+                        });
+                    })
+                    .is_ok();
+                if !stored {
+                    return;
+                }
+                if unsafe {
+                    PostMessageW(
+                        window_handle as HWND,
+                        WM_APP_KG_SEARCH_COMPLETE,
+                        generation as usize,
+                        0,
+                    )
+                } == 0
+                {
+                    if let Ok(mut pending) = PENDING_KG_SEARCHES.lock() {
+                        pending.retain(|item| item.generation != generation);
+                    }
+                }
+            });
+        if let Err(error) = worker {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_kg_search_result(
+                        generation,
+                        &query,
+                        Err(format!("无法启动酷狗搜索：{error}")),
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn finish_kg_search(hwnd: HWND, generation: u64) {
+        let response = PENDING_KG_SEARCHES
+            .lock()
+            .ok()
+            .and_then(|mut pending| {
+                pending
+                    .iter()
+                    .position(|item| item.generation == generation)
+                    .map(|index| pending.remove(index))
+            });
+        if let Some(completion) = response {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_kg_search_result(
+                        generation,
+                        &completion.query,
+                        completion.result,
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
     unsafe fn open_local_audio(hwnd: HWND) {
         let filter = to_wide(
             "音频文件 (*.mp3;*.flac;*.wav;*.ogg;*.m4a)\0*.mp3;*.flac;*.wav;*.ogg;*.m4a\0所有文件 (*.*)\0*.*\0",
@@ -563,6 +697,10 @@ pub mod win32 {
                     app.state.navigate_to(AppRoute::Search);
                     app.state.set_search_focused(true);
                     SetFocus(hwnd);
+                    if app.state.search_source_tab == SearchSourceTab::Kg {
+                        KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                        SetTimer(hwnd, TIMER_ID_KG_SEARCH, 50, None);
+                    }
                     InvalidateRect(hwnd, null(), 0);
                     return;
                 }
@@ -812,6 +950,8 @@ pub mod win32 {
                                 return;
                             } else if (555..=630).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kg);
+                                KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                                SetTimer(hwnd, TIMER_ID_KG_SEARCH, 50, None);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             } else if (635..=710).contains(&x) {
@@ -819,6 +959,9 @@ pub mod win32 {
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
+                        }
+                        if app.state.search_source_tab == SearchSourceTab::Kg {
+                            return;
                         }
                         // Results rows
                         if x >= 230 && y >= 176 && y < win_height - 90 {
@@ -1184,6 +1327,69 @@ pub mod win32 {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_kg_search_rows(
+        mem_dc: HDC,
+        width: i32,
+        height: i32,
+        font_small: HGDIOBJ,
+        font_body: HGDIOBJ,
+        font_body_bold: HGDIOBJ,
+        col_y: i32,
+        app: &KunyinApp,
+    ) {
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        let mut c1 = RECT { left: 240, top: col_y, right: 270, bottom: col_y + 20 };
+        let mut c2 = RECT { left: 270, top: col_y, right: 560, bottom: col_y + 20 };
+        let mut c3 = RECT { left: 560, top: col_y, right: 740, bottom: col_y + 20 };
+        let mut c4 = RECT { left: 740, top: col_y, right: 920, bottom: col_y + 20 };
+        let mut c5 = RECT { left: width - 100, top: col_y, right: width - 40, bottom: col_y + 20 };
+        DrawTextW(mem_dc, to_wide("#").as_ptr(), -1, &mut c1, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(mem_dc, to_wide("曲目标题").as_ptr(), -1, &mut c2, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(mem_dc, to_wide("歌手").as_ptr(), -1, &mut c3, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(mem_dc, to_wide("专辑 · 音质").as_ptr(), -1, &mut c4, DT_LEFT | DT_SINGLELINE);
+        DrawTextW(mem_dc, to_wide("时长").as_ptr(), -1, &mut c5, DT_RIGHT | DT_SINGLELINE);
+
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        let total = format!("共 {} 首", app.state.kg_search_total);
+        let mut total_rect = kg_search_total_rect(width);
+        DrawTextW(mem_dc, to_wide(&total).as_ptr(), -1, &mut total_rect, DT_RIGHT | DT_SINGLELINE);
+
+        for (idx, song) in app.state.kg_search_results.iter().enumerate() {
+            let row_top = col_y + 28 + idx as i32 * 48;
+            if row_top + 48 > height - 80 {
+                break;
+            }
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(120, 120, 130));
+            let mut index_rect = RECT { left: 240, top: row_top, right: 265, bottom: row_top + 44 };
+            DrawTextW(mem_dc, to_wide(&format!("{:02}", idx + 1)).as_ptr(), -1, &mut index_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+
+            SelectObject(mem_dc, font_body_bold);
+            SetTextColor(mem_dc, rgb(245, 245, 247));
+            let mut title_rect = RECT { left: 270, top: row_top, right: 550, bottom: row_top + 44 };
+            DrawTextW(mem_dc, to_wide(&song.title).as_ptr(), -1, &mut title_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(160, 160, 170));
+            let mut artist_rect = RECT { left: 560, top: row_top, right: 730, bottom: row_top + 44 };
+            DrawTextW(mem_dc, to_wide(&song.artist).as_ptr(), -1, &mut artist_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let mut album_rect = RECT { left: 740, top: row_top, right: 920, bottom: row_top + 44 };
+            let album_quality = if song.quality.is_empty() {
+                song.album.clone()
+            } else if song.album.is_empty() {
+                song.quality.clone()
+            } else {
+                format!("{} · {}", song.album, song.quality)
+            };
+            DrawTextW(mem_dc, to_wide(&album_quality).as_ptr(), -1, &mut album_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            let mut duration_rect = RECT { left: width - 100, top: row_top, right: width - 40, bottom: row_top + 44 };
+            DrawTextW(mem_dc, to_wide(&PlayerBarView::format_duration(song.duration_ms)).as_ptr(), -1, &mut duration_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+
     unsafe fn paint_window(hwnd: HWND, hdc: HDC) {
         let mut rect: RECT = std::mem::zeroed();
         GetClientRect(hwnd, &mut rect);
@@ -1498,7 +1704,7 @@ pub mod win32 {
         SetTextColor(mem_dc, rgb(255, 255, 255));
         let view_title = match current_route {
             AppRoute::Discover => "发现精选曲目 · 每日推荐",
-            AppRoute::Search => "本地曲库索引搜索",
+            AppRoute::Search => "音乐搜索",
             AppRoute::Library => "本地无损曲库",
             AppRoute::Trial => "试听列表",
             AppRoute::Favorites => "我的收藏",
@@ -1821,7 +2027,7 @@ pub mod win32 {
                 DrawTextW(mem_dc, to_wide("● WASAPI 独占硬件输出 · 100% 纯 Rust 音频管线 · 极低延迟 3.2ms · 零 WebView 内存常驻").as_ptr(), -1, &mut eng_t, DT_LEFT | DT_SINGLELINE);
             }
             AppRoute::Search => {
-                // Source tabs filter songs already stored in the local index.
+                // Provider tabs are independent from the local library index.
                 let cur_tab = app.map(|a| a.state.search_source_tab).unwrap_or(SearchSourceTab::All);
                 let tabs = [
                     (SearchSourceTab::All, "全部来源", 240, 310),
@@ -1845,10 +2051,22 @@ pub mod win32 {
                 }
 
                 // Render result songs
-                paint_sample_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                if cur_tab == SearchSourceTab::Kg {
+                    if let Some(app) = app {
+                        paint_kg_search_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                    }
+                } else {
+                    paint_sample_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                }
                 if let Some(message) = app.and_then(|app| app.state.search_empty_state()) {
                     SelectObject(mem_dc, font_body);
-                    let color = if app.is_some_and(|app| app.state.search_error.is_some()) {
+                    let color = if app.is_some_and(|app| {
+                        if cur_tab == SearchSourceTab::Kg {
+                            app.state.kg_search_error.is_some()
+                        } else {
+                            app.state.search_error.is_some()
+                        }
+                    }) {
                         rgb(255, 100, 92)
                     } else {
                         rgb(145, 145, 155)
@@ -2403,6 +2621,20 @@ pub mod win32 {
         }
 
         Ok(())
+    }
+
+    #[cfg(test)]
+    mod kg_search_layout_tests {
+        use super::kg_search_total_rect;
+
+        #[test]
+        fn total_count_sits_after_tabs_and_above_table_headers() {
+            let rect = kg_search_total_rect(1120);
+            assert!(rect.left >= 710);
+            assert!(rect.right > rect.left);
+            assert!(rect.bottom <= 138);
+            assert!(rect.bottom < 148);
+        }
     }
 }
 

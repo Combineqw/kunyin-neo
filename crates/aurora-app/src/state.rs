@@ -13,6 +13,7 @@ use aurora_audio::{NativePlaybackEngine, NativePlaybackSnapshot, NativePlaybackS
 use aurora_library::{Library, Playlist, SongRecord};
 use aurora_player::{PlaybackSession, PlaybackSnapshot, PlaybackStatus};
 use aurora_core::lyrics::{find_active_line, parse_lrc, LyricLine, LyricLineMatch};
+use crate::provider_search::{KgSearchResponse, KgSearchResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -47,6 +48,15 @@ pub struct LocalDirectoryImportSummary {
     pub skipped_non_audio: u32,
     pub parse_failed: u32,
     pub walk_errors: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KgSearchStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Error,
 }
 
 impl AppTrack {
@@ -158,6 +168,12 @@ pub struct AppState {
     pub search_query: String,
     pub search_results: Vec<AppTrack>,
     pub search_error: Option<String>,
+    pub kg_search_results: Vec<KgSearchResult>,
+    pub kg_search_generation: u64,
+    pub kg_search_status: KgSearchStatus,
+    pub kg_search_error: Option<String>,
+    pub kg_search_total: usize,
+    pub kg_search_has_next: bool,
     pub search_focused: bool,
     search_pending_high_surrogate: Option<u16>,
     pub library_offset: usize,
@@ -203,6 +219,12 @@ impl AppState {
             search_query: String::new(),
             search_results: Vec::new(),
             search_error: None,
+            kg_search_results: Vec::new(),
+            kg_search_generation: 0,
+            kg_search_status: KgSearchStatus::Idle,
+            kg_search_error: None,
+            kg_search_total: 0,
+            kg_search_has_next: false,
             search_focused: false,
             search_pending_high_surrogate: None,
             library_offset: 0,
@@ -609,6 +631,7 @@ impl AppState {
 
     pub fn search(&mut self, query: &str) {
         self.search_query = query.to_string();
+        self.invalidate_kg_search();
         self.search_results.clear();
         self.search_error = None;
         if query.trim().is_empty() {
@@ -635,6 +658,58 @@ impl AppState {
             }
             Err(error) => self.search_error = Some(format!("本地搜索失败：{error}")),
         }
+    }
+
+    fn invalidate_kg_search(&mut self) {
+        self.kg_search_generation = self.kg_search_generation.wrapping_add(1);
+        self.kg_search_status = KgSearchStatus::Idle;
+        self.kg_search_error = None;
+        self.kg_search_total = 0;
+        self.kg_search_has_next = false;
+        self.kg_search_results.clear();
+    }
+
+    pub fn begin_kg_search(&mut self) -> Option<(u64, String)> {
+        if self.search_source_tab != crate::components::SearchSourceTab::Kg {
+            return None;
+        }
+        let query = self.search_query.trim().to_string();
+        self.invalidate_kg_search();
+        self.kg_search_results.clear();
+        if query.is_empty() {
+            return None;
+        }
+        self.kg_search_status = KgSearchStatus::Loading;
+        Some((self.kg_search_generation, query))
+    }
+
+    pub fn apply_kg_search_result(
+        &mut self,
+        generation: u64,
+        query: &str,
+        result: Result<KgSearchResponse, String>,
+    ) -> bool {
+        if generation != self.kg_search_generation
+            || query != self.search_query.trim()
+            || self.search_source_tab != crate::components::SearchSourceTab::Kg
+        {
+            return false;
+        }
+        match result {
+            Ok(response) => {
+                self.kg_search_results = response.results;
+                self.kg_search_total = response.total;
+                self.kg_search_has_next = response.has_next;
+                self.kg_search_status = KgSearchStatus::Ready;
+                self.kg_search_error = None;
+            }
+            Err(error) => {
+                self.kg_search_results.clear();
+                self.kg_search_error = Some(error);
+                self.kg_search_status = KgSearchStatus::Error;
+            }
+        }
+        true
     }
 
     pub fn append_search_utf16_unit(&mut self, unit: u16) {
@@ -705,6 +780,20 @@ impl AppState {
     }
 
     pub fn search_empty_state(&self) -> Option<String> {
+        if self.search_source_tab == crate::components::SearchSourceTab::Kg {
+            if self.search_query.trim().is_empty() {
+                return Some("输入关键词搜索酷狗音乐".to_string());
+            }
+            return match self.kg_search_status {
+                KgSearchStatus::Idle => Some("等待酷狗搜索".to_string()),
+                KgSearchStatus::Loading => Some("正在搜索酷狗音乐…".to_string()),
+                KgSearchStatus::Ready if self.kg_search_results.is_empty() => {
+                    Some("没有找到酷狗歌曲".to_string())
+                }
+                KgSearchStatus::Ready => None,
+                KgSearchStatus::Error => self.kg_search_error.clone(),
+            };
+        }
         if let Some(error) = &self.search_error {
             return Some(error.clone());
         }
@@ -911,6 +1000,10 @@ impl AppState {
     }
 
     pub fn set_search_tab(&mut self, tab: crate::components::SearchSourceTab) {
+        if self.search_source_tab != tab {
+            self.invalidate_kg_search();
+            self.kg_search_results.clear();
+        }
         self.search_source_tab = tab;
     }
 
@@ -1158,6 +1251,58 @@ mod tests {
             state.search_empty_state().as_deref(),
             Some("输入关键词搜索已导入曲目")
         );
+    }
+
+    #[test]
+    fn kg_search_results_are_separate_and_stale_responses_are_ignored() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kg);
+        state.search("旧关键词");
+        let (old_generation, old_query) = state.begin_kg_search().expect("old query request");
+
+        state.search("新关键词");
+        let (generation, query) = state.begin_kg_search().expect("new query request");
+        let old_response = KgSearchResponse {
+            results: vec![KgSearchResult {
+                id: "old".to_string(),
+                hash: "old-hash".to_string(),
+                title: "过期结果".to_string(),
+                artist: "歌手".to_string(),
+                album: "专辑".to_string(),
+                duration_ms: 180_000,
+                quality: "标准".to_string(),
+                quality_ids: vec!["128k".to_string()],
+            }],
+            page: 0,
+            size: 30,
+            total: 1,
+            has_next: false,
+        };
+        assert!(!state.apply_kg_search_result(old_generation, &old_query, Ok(old_response)));
+        assert!(state.kg_search_results.is_empty());
+
+        let response = KgSearchResponse {
+            results: vec![KgSearchResult {
+                id: "new".to_string(),
+                hash: "new-hash".to_string(),
+                title: "新结果".to_string(),
+                artist: "歌手".to_string(),
+                album: "专辑".to_string(),
+                duration_ms: 181_000,
+                quality: "高品".to_string(),
+                quality_ids: vec!["320k".to_string(), "128k".to_string()],
+            }],
+            page: 0,
+            size: 30,
+            total: 41,
+            has_next: true,
+        };
+        assert!(state.apply_kg_search_result(generation, &query, Ok(response)));
+        assert_eq!(state.kg_search_results[0].id, "new");
+        assert_eq!(state.kg_search_total, 41);
+        assert!(state.kg_search_has_next);
+        assert!(state.filtered_search_results().is_empty());
+        assert_eq!(state.search_empty_state(), None);
     }
 
     #[test]
