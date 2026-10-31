@@ -7,7 +7,7 @@
 ## 0. 三十秒速览
 
 - **这是什么**：Electron + Vue 3 + TypeScript 的桌面音乐播放器「坤音 neo」。Rust 核心经 N-API 接入，另有一个纯 Rust 原生壳 `crates/aurora-app` 在并行验证，尚未成为发布形态。
-- **现在在哪**：HEAD `da380bf`，工作树 clean，共 63 个提交。审计基线提交是 `c856e56`。
+- **现在在哪**：最新巡检批次为 M71（代码 `a8cf8f6`）。HEAD、工作树与提交总数分别用 `git rev-parse --short HEAD`、`git status --short`、`git rev-list --count HEAD` 现场读取，避免每次记档都让表格中的 tip 过期。审计基线是 `c856e56`。
 - **能跑吗**：能。`npm run verify` 全绿（lint + 类型检查 + 18 段测试链）。
 - **最大特点**：**这个仓库的每一处改动都必须自带回归守卫和负向对照**（第 5 节）。不按这个来，改动会被打回。
 - **没有 remote**：`git remote -v` 为空，所有提交只在本机。交付靠源码包（第 9.4 节）。
@@ -83,7 +83,7 @@ npm run dev               # 起开发客户端
 
 ### 3.4 改测试 → `scripts/`
 
-78 个文件，70 个 `.mjs` 守卫脚本 + 3 个 `.ts` 域测试。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
+79 个被跟踪文件，71 个 `.mjs` 脚本 + 3 个 `.ts` 测试。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
 
 ## 4. 三个必须先懂的机制
 
@@ -178,7 +178,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 5.3 负向对照（NC）与那条假绿的教训
 
-负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-93**。
+负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-96**。
 
 **NC-93 的教训（务必记住）**：第一次做 NC 时是**假绿**。测试数据邻点是 0，而 `0 + (7.25 - 0) * 1` 在 IEEE754 下恰好精确等于 `7.25`，所以把「精确频点直取」删掉也不变红。换成邻点 7 / 目标 1.23 之后才红。
 
@@ -213,18 +213,19 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD | `ada88ba`（工作树 clean） |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新代码批 `a8cf8f6`（M71） |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
-| 提交总数 | 66 |
-| 已落库批次 | A…T 加 M70，共 **20** 个主题批次 |
+| 提交总数 | `git rev-list --count HEAD` 现场读取 |
+| 已落库批次 | A…T 加 M70、M71，共 **21** 个主题批次 |
 | 版本 | 1.1.0 |
-| 最近三个批次 | M68 音质择优降级路径与 Rust 同口径 / M69 请求头兜底与 Rust 同口径 / M70 均衡器文本导出往返 |
+| 最近三个批次 | M69 请求头兜底与 Rust 同口径 / M70 均衡器文本导出往返 / M71 均衡器文本解析边界与小数往返 |
 
 最近完成的三个批次摘要：
 
-- **M68（`1915198`）**：音质择优的 TS 兜底按等级表重写，与 Rust 一致。
 - **M69（`03d9eae`）**：请求头兜底的 TS 实现按 Rust 重写。
 - **M70（`781c505`）**：均衡器文本导出的静默数据丢失。`serializeEqualizerApoText` 只遍历 `filters` 从不输出 `bands`，而 GraphicEQ 导入产生的 profile 只有 `bands`、`filters` 为空 → 导出 .txt 只有标题和 Preamp 两行 → 再导入十个频段全 0，**全程无报错**。修法：`filters` 为空时改发一行 `GraphicEQ: ` 曲线；同时补 Preamp 解析、单位词过滤（`3.5 dB` 不再被拆成两个数）、精确频点直取。新增 19 条守卫脚本，3 条 NC（NC-91/92/93）。
+
+- **M71（`a8cf8f6`）**：GraphicEQ 不再从后续或行内注释提取数值；完整十进制/指数词法拒绝损坏点。导出以普通十进制保留 bands、滤镜与 Preamp 精度，`1e-7` 和 `-6.125` 可往返。新增 33 条守卫，NC-94…NC-96 全部变红并按哈希还原，`build` 与 `verify` 退出 0，详见报告 §4.20。
 
 ## 7. 已验证可用的命令与坑
 
@@ -235,7 +236,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 | `npm run verify` | preflight + lint:gate + typecheck + test（18 段链）。**秒级，改完就跑** |
 | `npm run test` | 只跑测试链 |
 | `npm run test:core` | `src/common/` 域测试（含 EQ 文本解析） |
-| `npm run test:safety` | 25 段安全链（24 个 node 脚本 + tag 往返） |
+| `npm run test:safety` | 26 段安全链（25 个 node 脚本 + tag 往返） |
 | `npm run verify:full` | 先构建再全量验证 |
 | `npm run build:win` | 出发布包（记录大小与 SHA-256） |
 | `npm run native:build` | 重编 Rust 原生模块 |
@@ -315,7 +316,7 @@ git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 | `DEVELOPMENT_HANDOFF.md` | 逐批事实记录、Rust 迁移地图、技术债、提交纪律 | 要知道「为什么这么改」 |
 | `MEMORY.md` | 里程碑账本（M 编号），决策与事实 | 要查某个 M 编号 |
 | `CHANGELOG.md` | 版本变更 | 对外说明 |
-| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：19 个 `### 4.x` 小节、NC-1…NC-93 | 要查某条缺陷的证据链 |
+| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：20 个 `### 4.x` 小节、NC-1…NC-96 | 要查某条缺陷的证据链 |
 
 **读文档的顺序**：本文件 → `DEVELOPMENT_HANDOFF.md` 的「当前基线」和最近三段事实记录 → 需要细节时再查报告对应小节。
 

@@ -10,9 +10,11 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70，共 20 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 26 个脚本文件里 25 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **24 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **25 段** = 24 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-93**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71，共 21 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 27 个脚本文件里 26 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **25 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **26 段** = 25 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-96**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
+
+M71（2026-11-01，代码提交 `a8cf8f6`）续修 EQ 文本边界与数值往返：注释不再改变曲线，完整数字不再被截断或在导出时舍入；新增 33 条守卫，`npm run build` / `npm run verify` 退出 0，NC-94…NC-96 逐条变红并按 SHA-256 还原。详见 §4.20；此前批次的固定提交、统计与原始日志仍按各自时点解读。
 
 ## 1. 工作方式与约束
 
@@ -167,6 +169,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/quality-fallback-parity-tests.mjs` | **25 条** | 批次 R：音质择优降级路径与 Rust 等级表逐值对齐（10 组 Rust 实测值）、两份实现同值、首选不可得时不再退化成「取第一个」 |
 | `scripts/network-headers-fallback-parity-tests.mjs` | **26 条** | 批次 T：请求头兜底与 Rust `build_network_headers` 逐值对齐（17 组音源含别名与大小写、3 组 Range、3 条结构性约束） |
 | `scripts/equalizer-text-roundtrip-tests.mjs` | **19 条** | 批次 M70：均衡器文本导出的往返（bands-only 预设导出后仍能读回十个频段、Preamp 一起往返、带滤镜的 APO 预设行为不变、十段列表的单位词、精确频点不插值） |
+| `scripts/equalizer-text-boundary-tests.mjs` | **33 条** | 批次 M71：生产接线、GraphicEQ 行与注释边界、完整数字词法、损坏点拒绝、科学记数法兼容、普通十进制导出与 Preamp 精度 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -551,6 +554,24 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 > **批号说明**：本项目此前的批次用字母（A…T），而项目自己的里程碑账本 `MEMORY.md` 用 M 编号。两套的对应关系是：批次 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**。从本节起直接用 M 编号，本节即 **M70**（若按字母顺延则是批次 U，但批次 U 早前被指派给「`nativeLyricsFindActiveLine` 的两处分叉」，那件事仍未做，故不复用该字母）。
 
+### 4.20 批次 M71（均衡器文本解析边界与小数往返）
+
+代码提交 `a8cf8f6`，起点 `3ff8533`，只动 3 个工程文件：`src/common/domain/equalizerText.ts`、新增 `scripts/equalizer-text-boundary-tests.mjs`、`package.json`。`crates/` 与 `src-tauri/` 未发现 APO / GraphicEQ 文本编解码 Rust 孪生；本批修改唯一文本真相源。
+
+**真实可达性**：`SettingPlay.vue:328` 的 `window.api.equalizer.importProfile()` → preload 的 `EQ_IMPORT_FILE` → `src/main/ipc/handlers/equalizer.ts:43` `parseExternalEqualizerText`；导出由 `SettingPlay.vue:396` 的 `exportProfile(currentEqualizerProfile())` → `EQ_EXPORT_FILE` → 同一 handler `:91` 的 `writeFile(serializeEqualizerApoText(profile))`。JSON 导入允许有限小数，故极小 gain / Fc / Q / Preamp 不是不可达的内部桩输入。第 0 节守卫读这条接线的真实源码。
+
+| 缺陷 | 改前实测 | 修法与位置 | 对应行为守卫 |
+| --- | --- | --- | --- |
+| 注释污染曲线 | `GraphicEQ: 31 0; 16000 0` 后跟 `# measurement: 1000 8`，1 kHz 得到 +8 dB，500 Hz 得到 6.403699577645949 dB | `parseGraphicEqText`（:135）按单行读，`#` 后不再入词法，分号点整段校验；重复曲线和损坏点显式报错 | 后续注释、行内注释、其他配置行、空曲线不跨行、BOM/CRLF/后置 Preamp、尾部垃圾/空点/实际行号 |
+| 数字部分匹配或拒收 | bands 的 `1e-7` 再导入读成 `1`；动态滤镜 gain `1e-7` 再导入报第 3 行语法错误 | 完整数值词法（:21）用于 APO / GraphicEQ / 十段列表，兼容科学记数法但拒绝截断、十六进制与非有限值 | 指数频率/增益、APO 的 Fc/Gain/Q/Preamp、错误指数、十六进制拒绝 |
+| 出口精度丢失 | Preamp `-6.125` 经 `.toFixed(2)` 变成 `-6.13` | `formatDecimal`（:39）保留 Number 有效数字并展开指数；`serializeEqualizerApoText`（:239）用于全部输出数值，Preamp 至少两位而不舍入 | bands 与滤镜极小值逐值往返、`Number.MIN_VALUE`、两条 Preamp 路径、`-6.50` 与 `0.00` 兼容 |
+
+**验证**：原文件镜像复现 `_review/m71/original-reproduction.json`；新守卫 33/0，旧 M70 守卫 19/0（未删改），`test:safety` 从 25 段增至 26 段。`npm run build` 与 `npm run verify` 均退出 0；`_review/m71/verify.log` 无 FAIL、无 error TS。独立只读复核还做 2,009 组 Preamp/bands 数值往返（2,000 组固定 seed 71 随机值 + 9 组边界），0 失败；这份额外探针未接入常规链。
+
+**负向对照**：NC-94 旧 GraphicEQ 解析器 17 通过 / 16 失败；NC-95 旧导出函数 28 / 5；NC-96 无指数词法 30 / 3，均退出 1。每次写回修复文件后 SHA-256 均为 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366`；还原后 33/0、退出 0。原始日志与前后文件备份在 `_review/m71/`，不入版本库。
+
+**边界**：GraphicEQ 使用一行曲线、分号分点；保留末尾分号，拒绝重复曲线、连续空点、尾部垃圾，十段列表拒绝十六进制。没有验证外部 Equalizer APO 实际载入，也没有进行全新 Windows 或耳听验收、没有生成安装包。另有 LX 导入稀疏位置顺序问题已用真实实现和内存 SQLite 复现，仅作为 M72 候选记在交接手册，未改源码。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -631,6 +652,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-91 | U/M70 | `serializeEqualizerApoText` 退回「只遍历 `filters`」 | `EXIT=1`，15 通过 / 4 失败（`导出文本不止两行（旧缺陷只有标题与 Preamp） -> 实际 2 行`） | sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5` |
 | NC-92 | U/M70 | `parseTenBandGainList` 的 token 过滤退回 `.filter(Boolean)` | `EXIT=1`，18 通过 / 1 失败（`十段增益列表必须包含 10 个数值，当前为 20 个`） | 同上 |
 | NC-93 | U/M70 | `gainAt` 撤掉精确频点直取，退回 `<=`/`>=` 边界判断 | `EXIT=1`，17 通过 / 2 失败（`62 Hz 处取到 1.2300000000000004`） | 同上 |
+| NC-94 | M71 | `parseGraphicEqText` 退回 M70 版整段捕获解析 | `EXIT=1`，17 通过 / 16 失败，首条为「后续注释中的频率增益对不污染曲线」 | sha256 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366` 一致 |
+| NC-95 | M71 | `serializeEqualizerApoText` 退回原始数值拼接与 Preamp `.toFixed(2)` | `EXIT=1`，28 通过 / 5 失败，小数导出不含指数与 Preamp 精度断言变红 | 同上 |
+| NC-96 | M71 | `NUMBER_SOURCE` 去掉指数部分 | `EXIT=1`，30 通过 / 3 失败，指数频率与增益报「第 1 行包含无效的 GraphicEQ 频率-增益点」 | 同上 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -730,7 +754,10 @@ node --experimental-strip-types scripts/network-headers-fallback-parity-tests.mj
 # 批次 M70 的守卫脚本（要加 loader：它直接 import .ts，而 .ts 内部的相对 import 没写扩展名）
 node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-roundtrip-tests.mjs
 
-# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 25 段）
+# 批次 M71 的文本边界守卫（同样需 loader）
+node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-boundary-tests.mjs
+
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 26 段）
 npm run test
 
 # 单跑本轮新增的两套
@@ -802,6 +829,8 @@ git status --porcelain
 体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
 ---
+
+**追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 
 ## 11. 结语
 

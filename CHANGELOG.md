@@ -118,6 +118,12 @@
 - 工作区：`parseTenBandGainList` 丢掉纯单位 token，`"3 dB, -2 dB, ..."` 不再被拆成 20 个 token 而报错；`3.5dB` 紧贴写法未回归。
 - 工作区：新增 `scripts/equalizer-text-roundtrip-tests.mjs`（19 条）并挂进 `test:safety`（24 → 25 段）；负向对照 NC-91…NC-93 全部变红并还原到 sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5`。
 
+## 2026-11-01 均衡器文本解析边界与小数往返（M71）
+
+- `a8cf8f6`：GraphicEQ 按独立配置行和 `#` 注释边界解析，后续或行内注释中的数字不再改变频响；分号点需完整合法，重复曲线和损坏点显式报错。
+- 完整十进制/指数词法兼容旧版小数导出；新导出采用普通十进制并保持 bands、滤镜 Fc/Gain/Q 与 Preamp 精度，`-6.125` 不再舍入为 `-6.13`，常见 `-6.50` 格式保持。
+- 新增 `scripts/equalizer-text-boundary-tests.mjs` 33 条并接入 `test:safety`（26 段），旧 M70 19 条全绿；`npm run build`、`npm run verify` 均退出 0。NC-94…NC-96 全部变红且逐次按 SHA-256 还原。未生成安装包，未验证外部 Equalizer APO 载入或干净机器。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

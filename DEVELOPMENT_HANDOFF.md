@@ -1,6 +1,6 @@
 # KUNYIN Neo 开发交接手册
 
-更新时间：2026-10-31（Asia/Singapore）
+更新时间：2026-11-01（Asia/Singapore）
 
 > 第一次接手、要从零把项目跑起来，先看 `CODEX_HANDOFF.md`（代码地图、必懂机制、守卫脚本与负向对照的做法、常见任务配方）。本文件是逐批事实记录与决策依据，遇到「为什么这么改」再回来查。
 
@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70 共 20 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71 共 21 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -221,9 +221,26 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 工具坑：这个脚本要 `--experimental-loader ./scripts/typescript-test-loader.mjs` 才能跑——它直接 import `.ts`，而 `.ts` 内部的相对 import 没写扩展名（`from './equalizer'`），Node ESM 默认解析不到。已写进报告 §9 的命令清单。
 - 未做：干净机器验收、用耳朵确认出声。
 
+## 2026-11-01 均衡器文本解析边界与小数往返批（事实记录，M71）
+
+- 起点 `3ff8533`；实际仓库为 `C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`（clean、无 remote），与 D:\kunyin-neo 的旧 M59 工作副本不同。代码提交 `a8cf8f6`，明细见报告 §4.20。
+- GraphicEQ 旧正则捕获到文档尾并随处提取数字，导致合法注释 `# measurement: 1000 8` 把全零曲线的 1 kHz 改成 +8 dB；现按单行和 `#` 注释边界读曲线，每个分号点整段校验，损坏点或重复 GraphicEQ 显式报错，BOM / CRLF / 末尾分号 / 前后独立 Preamp 保持可用。
+- 数值词法支持完整十进制和指数，兼容旧导出中的 `1e-7`，禁止部分匹配；导出展开普通十进制，bands 与动态滤镜 Fc/Gain/Q 不再被误读或拒收，Preamp `-6.125` 不再被舍入；`-6.5` 仍写为 `-6.50`。无 Rust 文本编解码孪生（`crates/` / `src-tauri/` 核过），本批不改 Rust。
+- 新增 `scripts/equalizer-text-boundary-tests.mjs` 33 条，已接 `test:safety`（26 段）；旧 M70 19 条仍全绿。`npm run build`、`npm run verify`、`git diff --check` 均退出 0；verify 日志 0 条 FAIL、0 条 error TS，日志在 `_review/m71/`。另由独立只读复核做 2,009 组 Preamp/bands 随机与边界往返，0 失败。
+- NC-94 / NC-95 / NC-96 分别撤回曲线解析、导出和指数词法，结果 17/16、28/5、30/3（通过/失败），均退出 1；每次还原 sha256 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366` 一致，新守卫恢复 33/0。
+- 边界：只支持一行 GraphicEQ 曲线、分号分点；拒绝重复曲线及损坏输入。未验证外部 Equalizer APO 实际载入，未做全新 Windows 或耳听验收，未生成安装包。源码包按最新 HEAD 另存 2026-11-01 快照并逐条核对。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 19 个批次（本文件按批号记到 T；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 21 个主题批次（A…T 加 M70、M71；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+
+### 0. 下一批候选 M72：LX 试听导入必须追加到现有最大位置之后（已复现，未改）
+
+`src/main/modules/backup/index.ts:337` 的 `let pos = existing.size` 把歌曲数量当成追加位置；日常删除只删记录、不重排 position，已有列表可以合法留下空洞。真实调用链 `SettingBackup.vue:41` → preload `backup.lxImport` → `BACKUP_LX_IMPORT` → `importLx` → `addToPlaylistDirect`。
+
+用真实 `store/library.ts` 的 add/remove 加入歌曲 1…10 后删除 2…9，留下 `(1,0)` 与 `(10,9)`；再用真实 `backup/index.ts` / `sync/codec.ts` 导入 LX default 列表里的歌曲 11，实测查询次序为 `[1,11,10]`，追加语义应为 `[1,10,11]`。探针 `_review/m71/backup-order-probe.mjs` 仅使用内存 SQLite（`PRAGMA database_list` 的 main.file 为空），备份读取来自内存 Buffer，写文件桩一旦被调用即抛错，未访问用户数据库。主代理独立复跑退出 0。
+
+没有 LX 导入 Rust 孪生；Rust 仓储的 add/batch 与 TS 正常追加都使用 `MAX(position)+1`，删除都不重排。建议下批 trial 导入复用已有 `appendSongDirect`，用稀疏位置、空列表、重复导入、批内重复和多首顺序写守卫，NC 再退回 `existing.size`。本条仅记缺陷与下一步，不代表已修复。
 
 ### 1. 批次 U：`nativeLyricsFindActiveLine` 的兜底与 Rust 不同口径（已定性，未改）
 
@@ -278,9 +295,10 @@ cargo check --manifest-path src-tauri/Cargo.toml
 | 文件 | 冻结于 | 条目数 | 说明 |
 | --- | --- | --- | --- |
 | `C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin-neo-src-2026-10-25.zip` | 提交 `f4ad21e` | 682 | 冻结不动的历史快照，41,359,099 B（39.44 MB），可用于对账 |
-| `C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin-neo-src-2026-10-31.zip` | 每次交付前按下面命令重打 | 692 | 当前交付包；体积约 39.5 MB，随被跟踪文件内容小幅浮动 |
+| `C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin-neo-src-2026-10-31.zip` | 2026-10-31 既有快照 | 692（历史记档值） | 旧包保留，本次不覆盖；该行不表示 M71 的当前源码 |
+| `C:\Users\Administrator\Documents\Codex\2026-11-01\new-chat\outputs\kunyin-neo-src-2026-11-01-M71.zip` | M71 代码与记档的最终 HEAD | 695 | 交付前执行 git archive 并逐文件核对，最终提交、大小和 SHA-256 见随包回执 |
 
-**不要把这个包当成固定哈希的产物**：只要 HEAD 前进（哪怕只改本文件），包内容就变。正确做法是交付前重打一次，让包内包含最新的本文件。
+**每个交付包只代表其归档时点**：只要 HEAD 前进（哪怕只改本文件），包内容就变。正确做法是交付前重打一次，让包内包含最新的本文件。
 
 核对流程（2026-10-31 那个包按此跑过一遍，结论写在下面）：① 条目名与 `git ls-tree -r --name-only HEAD` 求集合差，两侧都必须为 0；② 每个条目解出后与工作树同名文件逐个比 SHA-256；③ 抽查包内报告含最新一批的小节标题与负向对照行号。当时的结果是：仅在 zip 0 个、仅在 HEAD 0 个，**checked=692 bad=0**，包内报告含 `### 4.18 批次 T` 与 `| NC-90 |`（用内容探针而不是字节数做判据：文件一旦再改，字节数立刻过期）。旧包保留未删——它对应 `f4ad21e`，可用于对账。
 

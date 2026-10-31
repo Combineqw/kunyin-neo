@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.71 — 2026-10-31】
+【kunyin-neo 项目记忆 v5.72 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,18 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01）
+
+◆ M71 均衡器文本解析边界与小数往返 (Equalizer Text Boundaries and Numeric Round-Trip)（2026-11-01，事实与回执）
+- 起因：接 M70 继续巡检，先定位匹配交接记录的新仓库（起点 `3ff8533`、工作树 clean、无 remote），未改 D:\kunyin-neo 的旧 M59 副本。`crates/` 与 `src-tauri/` 无 APO/GraphicEQ 文本编解码 Rust 孪生，修复仍落在唯一真相源 `src/common/domain/equalizerText.ts`。设置页导入/导出经 preload 与 equalizer IPC 调用真实纯函数。
+- 缺陷：`GraphicEQ: 31 0; 16000 0` 后接 `# measurement: 1000 8` 时，旧解析器捕获到文档末尾，把注释读为曲线点，1 kHz 从 0 变成 +8 dB、500 Hz 变成 6.403699577645949 dB；另 `1e-7` 导出后被部分匹配成 `1`，动态滤镜的指数小数再导入直接报错，Preamp `-6.125` 被 `.toFixed(2)` 舍入为 `-6.13`。在仓库外原文件镜像独立复现并保留 `_review/m71/original-reproduction.json`。
+- 修法：
+  · ① GraphicEQ 按单行读取并剥离 `#` 注释，分号隔开的每个频率-增益点必须整段匹配；末尾分号仍合法，重复曲线、空点、尾部垃圾与非有限数值显式报错。Preamp 可在曲线前后独立一行，并保留真实报错行号。
+  · ② APO、GraphicEQ 与十段列表共用完整十进制/指数数值词法，兼容旧版含指数的导出，禁止从损坏词中截数字及把十六进制当 dB。
+  · ③ 新增内部 `formatDecimal` 展开指数并保留 Number 精度，用于 bands、Preamp、滤镜 Fc/Gain/Q；Preamp 至少两位小数，常见 `-6.50` 输出不变，超过两位时不再舍入。
+- 验证：代码提交 `a8cf8f6`；新增 `scripts/equalizer-text-boundary-tests.mjs` 33 条，第 0 节校验真实 IPC 与设置入口接线，已挂 `test:safety`（25 → 26 段）。旧 M70 19 条未删改；`npm run build` 与 `npm run verify` 均退出 0，verify 日志 0 条 FAIL、0 条 error TS。独立复核对 2,009 组数值（固定 seed 71 的 2,000 组 + 9 组边界）进行 Preamp 与 bands 往返，0 失败；此探针是额外验证，未加入持久测试链。原始日志在 `_review/m71/`。
+- 负向对照：NC-94 退回旧 GraphicEQ 解析器 → 17 通过 / 16 失败；NC-95 退回旧导出函数 → 28 / 5；NC-96 撤掉指数词法 → 30 / 3；每条退出 1。逐次还原 sha256 均为 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366`，还原后新守卫 33 / 0、退出 0。
+- 边界：GraphicEQ 采用 APO 单行、分号分点格式；重复曲线与损坏点不再静默接受。未启动外部 Equalizer APO 验证其读入，未做全新 Windows 验收或耳听；没有生成新安装包。另已用真实生产函数与内存 SQLite 复现 LX 试听导入稀疏位置导致 `[1,10]` 变 `[1,11,10]`，保留为独立 M72 候选，见交接手册，不混入本批。
 
 ◆ M70 均衡器文本导出往返 (Equalizer Text Export Round-Trip)（2026-10-31，事实与回执）
 - 起因：接 M69 继续巡检。`src/common/domain/equalizerText.ts` 是全仓唯一的 EQ 文本编解码器（`crates/` 里 `serialize_equalizer_apo_text` / `GraphicEQ` / `graphic_eq` 全 0 命中，没有 Rust 孪生，不存在双实现口径问题）。链路 `SettingPlay.vue:396` → `preload/index.ts:291` → `src/main/ipc/handlers/equalizer.ts:91` `writeFile(serializeEqualizerApoText(profile))` 全程实测走通。
