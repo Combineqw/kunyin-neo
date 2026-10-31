@@ -19,10 +19,13 @@ const names = new Set([
   'playItem',
   'playInTrial',
   'startHeartbeatMode',
-  'rebuildHeartbeatQueue'
+  'rebuildHeartbeatQueue',
+  'cyclePlayMode'
 ])
 const declarations = new Map()
 let heartbeatTokenDecl
+let playModesDecl
+let randomHistoryDecl
 
 function visit(node) {
   if (ts.isFunctionDeclaration(node) && node.name && names.has(node.name.text)) {
@@ -30,11 +33,12 @@ function visit(node) {
     declarations.set(node.name.text, node.getText(sourceFile))
   }
   if (ts.isVariableStatement(node)) {
-    const hasHeartbeatToken = node.declarationList.declarations.some(
-      (declaration) =>
-        ts.isIdentifier(declaration.name) && declaration.name.text === 'heartbeatToken'
-    )
-    if (hasHeartbeatToken) heartbeatTokenDecl = node.getText(sourceFile)
+    for (const declaration of node.declarationList.declarations) {
+      if (!ts.isIdentifier(declaration.name)) continue
+      if (declaration.name.text === 'heartbeatToken') heartbeatTokenDecl = node.getText(sourceFile)
+      if (declaration.name.text === 'PLAY_MODES') playModesDecl = node.getText(sourceFile)
+      if (declaration.name.text === 'randomHistory') randomHistoryDecl = node.getText(sourceFile)
+    }
   }
   ts.forEachChild(node, visit)
 }
@@ -42,11 +46,15 @@ visit(sourceFile)
 
 for (const name of names) assert.ok(declarations.has(name), `必须从生产源码提取 ${name}`)
 assert.ok(heartbeatTokenDecl, '必须从生产源码提取 heartbeatToken 声明')
+assert.ok(playModesDecl, '必须从生产源码提取 PLAY_MODES 声明')
+assert.ok(randomHistoryDecl, '必须从生产源码提取 randomHistory 声明')
 
 const extracted = [
+  playModesDecl,
   heartbeatTokenDecl,
+  randomHistoryDecl,
   ...names.values().map((name) => declarations.get(name)),
-  'globalThis.sut = { playItem, playInTrial, startHeartbeatMode, rebuildHeartbeatQueue }'
+  'globalThis.sut = { playItem, playInTrial, startHeartbeatMode, rebuildHeartbeatQueue, cyclePlayMode }'
 ].join('\n')
 const compiled = ts.transpileModule(extracted, {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None }
@@ -75,6 +83,7 @@ function makeRuntime(seed) {
     trialSongs: [seed]
   }
   let recommendationProvider = async () => []
+  let loadAndPlayCalls = 0
   const sandbox = {
     ...state,
     loadToken: 0,
@@ -98,7 +107,9 @@ function makeRuntime(seed) {
     beginPlaySession: () => undefined,
     applyAudioSettings: () => undefined,
     schedulePersist: () => undefined,
-    loadAndPlay: async () => undefined,
+    loadAndPlay: async () => {
+      loadAndPlayCalls += 1
+    },
     getMusicItemKey: (item) => `${item.type}:${item.id}`,
     createHeartbeatRecommendations: (seedRow, songs) =>
       songs.filter((song) => song !== seedRow).map((song) => ({ song }))
@@ -108,6 +119,9 @@ function makeRuntime(seed) {
   return {
     state,
     sut: sandbox.sut,
+    getLoadAndPlayCalls() {
+      return loadAndPlayCalls
+    },
     setRecommendations(provider) {
       recommendationProvider = provider
     }
@@ -144,6 +158,28 @@ async function testPlayItemSupersedesHeartbeatRebuild() {
   assert.equal(await rebuilding, 'stale')
   assert.equal(runtime.state.current.value, chosen, '旧重建不得覆盖新选曲')
   assert.deepEqual(runtime.state.queue.value, [chosen], '旧重建不得替换新队列')
+}
+
+async function testCyclePlayModeSupersedesHeartbeatRebuild() {
+  const seed = { id: 15, type: 'platform' }
+  const candidate = { id: 16, type: 'platform' }
+  const gate = deferred()
+  const runtime = makeRuntime(seed)
+  runtime.state.playMode.value = 'heartbeat'
+  runtime.state.queue.value = [seed, candidate]
+  runtime.state.queueSource.value = { kind: 'heartbeat', name: '心动模式' }
+  runtime.setRecommendations(() => gate.promise)
+
+  const rebuilding = runtime.sut.rebuildHeartbeatQueue(seed, true)
+  runtime.sut.cyclePlayMode()
+  gate.resolve([row(seed), row(candidate)])
+
+  assert.equal(await rebuilding, 'stale', '切换播放模式必须使在途心动重建过期')
+  assert.equal(runtime.state.playMode.value, 'listLoop', '模式切换结果不得被旧重建覆盖')
+  assert.equal(runtime.state.current.value, seed, '旧重建不得启动候选曲')
+  assert.deepEqual(runtime.state.queue.value, [seed, candidate], '旧重建不得替换当前队列')
+  assert.equal(runtime.state.queueSource.value.kind, 'heartbeat', '旧重建不得改写队列来源')
+  assert.equal(runtime.getLoadAndPlayCalls(), 0, '旧重建不得调用播放加载')
 }
 
 async function testPlayInTrialSupersedesHeartbeatStart() {
@@ -183,6 +219,7 @@ async function testHeartbeatPlaybackStillSucceeds() {
 
 await testPlayItemSupersedesHeartbeatStart()
 await testPlayItemSupersedesHeartbeatRebuild()
+await testCyclePlayModeSupersedesHeartbeatRebuild()
 await testPlayInTrialSupersedesHeartbeatStart()
 await testHeartbeatPlaybackStillSucceeds()
-console.log('Renderer heartbeat intent race tests passed (4 scenarios).')
+console.log('Renderer heartbeat intent race tests passed (5 scenarios).')

@@ -1254,8 +1254,12 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function cyclePlayMode(): void {
+    const previousMode = playMode.value
     const i = PLAY_MODES.indexOf(playMode.value)
     playMode.value = PLAY_MODES[(i + 1) % PLAY_MODES.length]
+    if (previousMode === 'heartbeat' && playMode.value !== 'heartbeat') {
+      invalidateHeartbeatRequests()
+    }
     // 随机历史只在随机模式内有意义，换模式必须清空，否则回到随机模式时
     // 「上一首」会跳到别的模式留下的旧位置。
     randomHistory.length = 0
