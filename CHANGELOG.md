@@ -173,6 +173,11 @@
 - `aurora-app` 35/35、app clippy、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 与 `git diff --check` 通过。NC-104 错误路径负向对照使守卫 8/9、退出码 1。
 - M80 只完成文件关联启动链；未验证真实 Explorer 双击、真实设备出声，也未完成在线 Provider、账号/同步、Electron 曲库迁移或完整 Rust 替代。
 
+## 2026-11-01 Rust app 本地索引搜索（M81）
+- `01f75fc`：工具栏与侧栏搜索入口接入 Rust SQLite 本地索引，支持输入、退格、来源筛选和真实空态；搜索结果绘制与队列播放共用过滤后的集合，不再在空结果时显示或播放样例曲目。
+- `aurora-app` 38/38、app clippy、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 与 `git diff --check` 通过。NC-105 断开点击侧的来源过滤后守卫 12/13、退出码 1。
+- 仅为本地索引搜索；未做在线搜索或真实 Windows IME/桌面验收。自绘输入尚不支持鼠标定位、选区和粘贴。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
