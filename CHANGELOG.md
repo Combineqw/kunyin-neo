@@ -193,6 +193,11 @@
 - M84 守卫 7/7，NC-108 移除 PCM EQ 调用后 6/7、退出码 1。`aurora-audio` 50/50、`aurora-app` 43/43、两 crate clippy、Windows MSVC check 与完整 `npm run verify` 均通过。
 - Rust NSIS 包构建、版本检查和自检通过：2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。未验收真实设备听音或安装。
 
+## 2026-11-01 Rust app 酷狗在线搜索（M85）
+- `84a1728`：Rust app 接入酷狗在线搜索，结果在独立列表显示，并保留 hash 与可用音质档 ID 供后续播放解析使用；在线结果不会进入本地模拟播放队列。
+- M85 守卫 8/8，NC-109 类型隔离负向对照通过；`aurora-app` 48 个库测试 + 3 个入口测试、Clippy、Windows MSVC 检查和完整 `npm run verify` 均通过。Rust NSIS 包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`。
+- 本批完成搜索和结果展示，不含在线播放；未做真实 GUI 点击、视觉、安装或设备验收。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
