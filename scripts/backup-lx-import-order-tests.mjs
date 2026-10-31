@@ -16,6 +16,17 @@ const allowedModules = new Set(productionPaths)
 const loadedModules = new Set()
 const handlers = new Map()
 const db = new DatabaseSync(':memory:')
+db.transaction = (fn) => (...args) => {
+  db.exec('BEGIN')
+  try {
+    const value = fn(...args)
+    db.exec('COMMIT')
+    return value
+  } catch (error) {
+    db.exec('ROLLBACK')
+    throw error
+  }
+}
 const testState = { db, handlers, input: null, reads: 0, writes: 0, dbCalls: 0 }
 globalThis.__backupLxOrderTests = testState
 

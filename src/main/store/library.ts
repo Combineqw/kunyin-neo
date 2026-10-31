@@ -583,30 +583,44 @@ export function addToPlaylistDirect(
   songJson: string,
   addedAt: number,
   position: number
-): void {
+): boolean {
+  let item: MusicItem
   try {
-    const item = JSON.parse(songJson) as MusicItem
+    const parsed = JSON.parse(songJson) as unknown
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      !Number.isFinite((parsed as MusicItem).id) ||
+      typeof (parsed as MusicItem).type !== 'string'
+    ) {
+      return false
+    }
+    item = parsed as MusicItem
+  } catch {
+    return false
+  }
+
+  const db = getDb()
+  return db.transaction(() => {
     upsertSong(item)
-    getDb()
+    const info = db
       .prepare(
         `INSERT OR IGNORE INTO ${TABLE_PLAYLIST_SONGS}
           (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
       )
       .run(playlistId, item.id, item.type, addedAt, position)
-  } catch {
-    /* skip invalid entries */
-  }
+    return Number(info.changes) > 0
+  })()
 }
 
-/** 追加到尾部（不去重），返回分配到的 position。 */
-export function appendSongDirect(playlistId: number, songJson: string, addedAt: number): number {
+/** 追加到尾部，返回是否实际新增。 */
+export function appendSongDirect(playlistId: number, songJson: string, addedAt: number): boolean {
   const row = getDb()
     .prepare(
       `SELECT COALESCE(MAX(position) + 1, 0) AS n FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`
     )
     .get(playlistId) as { n: number }
-  addToPlaylistDirect(playlistId, songJson, addedAt, row.n)
-  return row.n
+  return addToPlaylistDirect(playlistId, songJson, addedAt, row.n)
 }
 
 export function removeFromPlaylistDirect(playlistId: number, songId: number, source: string): void {

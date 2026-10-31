@@ -177,40 +177,51 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
   }
 
   if (options.restorePlaylists) {
-    const favPid = store.getFavoritesPlaylistId()
-    for (const entry of root.favorites ?? []) {
-      const item = safeParse(entry.song_json)
-      if (!item) {
-        result.songsSkipped++
-        continue
+    try {
+      const favPid = store.getFavoritesPlaylistId()
+      for (const entry of root.favorites ?? []) {
+        const item = safeParse(entry.song_json)
+        if (!item) {
+          result.songsSkipped++
+          continue
+        }
+        if (store.isFavorite(item)) {
+          result.favoritesSkipped++
+        } else if (favPid > 0) {
+          if (store.appendSongDirect(favPid, entry.song_json, entry.added_at)) {
+            result.favoritesAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
-      if (store.isFavorite(item)) {
-        result.favoritesSkipped++
-      } else if (favPid > 0) {
-        store.appendSongDirect(favPid, entry.song_json, entry.added_at)
-        result.favoritesAdded++
-      }
-    }
 
-    for (const pl of root.playlists ?? []) {
-      const newPid = store.createPlaylistDirect(pl.name, pl.created_at)
-      if (newPid <= 0) continue
-      result.playlistsCreated++
-      for (const song of pl.songs) {
-        store.addToPlaylistDirect(newPid, song.song_json, song.added_at, song.position)
-        result.songsAdded++
+      for (const pl of root.playlists ?? []) {
+        const newPid = store.createPlaylistDirect(pl.name, pl.created_at)
+        if (newPid <= 0) continue
+        result.playlistsCreated++
+        for (const song of pl.songs) {
+          if (store.addToPlaylistDirect(newPid, song.song_json, song.added_at, song.position)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
-    }
 
-    const trialId = store.getTrialPlaylistId()
-    if (trialId > 0) {
-      for (const song of root.trial ?? []) {
-        store.addToPlaylistDirect(trialId, song.song_json, song.added_at, song.position)
-        result.songsAdded++
+      const trialId = store.getTrialPlaylistId()
+      if (trialId > 0) {
+        for (const song of root.trial ?? []) {
+          if (store.addToPlaylistDirect(trialId, song.song_json, song.added_at, song.position)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
+    } finally {
+      store.refreshAfterRestore()
     }
-
-    store.refreshAfterRestore()
   }
 
   return result
@@ -326,59 +337,71 @@ export function importLx(filePath: string): LxImportResult | null {
   }
   const now = Date.now()
 
-  for (const pl of lists) {
-    if (pl.systemKind === 'trial') {
-      const pid = store.getTrialPlaylistId()
-      if (pid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
-      }
-      const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
-      pl.songs.forEach((song, idx) => {
-        const k = keyOf(song)
-        if (existing.has(k)) {
-          result.songsSkipped++
-          return
+  try {
+    for (const pl of lists) {
+      if (pl.systemKind === 'trial') {
+        const pid = store.getTrialPlaylistId()
+        if (pid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
         }
-        // 删除歌曲会留下 position 空洞，追加位置必须取当前最大值而不是歌曲数量。
-        store.appendSongDirect(pid, JSON.stringify(song), now + idx)
-        existing.add(k)
-        result.trialAdded++
-        result.songsAdded++
-      })
-    } else if (pl.systemKind === 'favorites') {
-      const pid = store.getFavoritesPlaylistId()
-      if (pid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
-      }
-      const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
-      pl.songs.forEach((song, idx) => {
-        const k = keyOf(song)
-        if (existing.has(k)) {
-          result.songsSkipped++
-          return
+        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        pl.songs.forEach((song, idx) => {
+          const k = keyOf(song)
+          if (existing.has(k)) {
+            result.songsSkipped++
+            return
+          }
+          // 删除歌曲会留下 position 空洞，追加位置必须取当前最大值而不是歌曲数量。
+          if (!store.appendSongDirect(pid, JSON.stringify(song), now + idx)) {
+            result.songsSkipped++
+            return
+          }
+          existing.add(k)
+          result.trialAdded++
+          result.songsAdded++
+        })
+      } else if (pl.systemKind === 'favorites') {
+        const pid = store.getFavoritesPlaylistId()
+        if (pid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
         }
-        store.appendSongDirect(pid, JSON.stringify(song), now + idx)
-        existing.add(k)
-        result.favoritesAdded++
-        result.songsAdded++
-      })
-    } else {
-      const newPid = store.createPlaylistDirect(pl.displayName, now)
-      if (newPid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
+        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        pl.songs.forEach((song, idx) => {
+          const k = keyOf(song)
+          if (existing.has(k)) {
+            result.songsSkipped++
+            return
+          }
+          if (!store.appendSongDirect(pid, JSON.stringify(song), now + idx)) {
+            result.songsSkipped++
+            return
+          }
+          existing.add(k)
+          result.favoritesAdded++
+          result.songsAdded++
+        })
+      } else {
+        const newPid = store.createPlaylistDirect(pl.displayName, now)
+        if (newPid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
+        }
+        result.playlistsCreated++
+        pl.songs.forEach((song, idx) => {
+          if (store.addToPlaylistDirect(newPid, JSON.stringify(song), now + idx, idx)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        })
       }
-      result.playlistsCreated++
-      pl.songs.forEach((song, idx) => {
-        store.addToPlaylistDirect(newPid, JSON.stringify(song), now + idx, idx)
-        result.songsAdded++
-      })
     }
+  } finally {
+    store.refreshAfterRestore()
   }
 
-  store.refreshAfterRestore()
   return result
 }
 
