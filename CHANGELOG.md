@@ -124,6 +124,12 @@
 - 完整十进制/指数词法兼容旧版小数导出；新导出采用普通十进制并保持 bands、滤镜 Fc/Gain/Q 与 Preamp 精度，`-6.125` 不再舍入为 `-6.13`，常见 `-6.50` 格式保持。
 - 新增 `scripts/equalizer-text-boundary-tests.mjs` 33 条并接入 `test:safety`（26 段），旧 M70 19 条全绿；`npm run build`、`npm run verify` 均退出 0。NC-94…NC-96 全部变红且逐次按 SHA-256 还原。未生成安装包，未验证外部 Equalizer APO 载入或干净机器。
 
+## 2026-11-01 LX 试听列表稀疏位置追加（M72）
+
+- `d6ff3b3`：LX 试听列表导入从现存歌曲数量取 position 改为复用 `appendSongDirect`。真实删除留下 position 0/9 的空洞时，新曲不再插入旧曲中间；去重和文件内顺序不变。
+- 新增真实生产链守卫 `scripts/backup-lx-import-order-tests.mjs`（17 条）并接入 `test:safety`（26 → 27 段）；只用内存 SQLite。NC-97 退回旧算法后 9 通过 / 8 失败，还原 hash 一致。`npm run build` 和 `npm run verify` 均退出 0。
+- 发现数据库拒写时备份恢复/LX 导入仍报告歌曲添加成功，登记为 M73 候选；本批未修改该行为。未生成安装包。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

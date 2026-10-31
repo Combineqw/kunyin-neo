@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.72 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.73 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,15 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01）
+
+◆ M72 LX 试听列表稀疏位置追加 (LX Trial Playlist Sparse-Position Append)（2026-11-01，事实与回执）
+- 起因：接续 M71 交接中的真实候选。用户经 `SettingBackup.vue:41` → preload `backup.lxImport` → `BACKUP_LX_IMPORT` → `importLx` 导入 LX default 试听列表。正常删除歌曲会保留 position 空洞，但导入以现存数量 `existing.size` 当新位置。
+- 复现：真实 `library.ts` 添加歌曲 1…10、删除 2…9，留下 `(1,0)` / `(10,9)`；真实 `backup/index.ts` + `sync/codec.ts` 导入歌曲 11 后查询顺序 `[1,11,10]`，新歌插到旧曲中间。仅用内存 SQLite/Buffer，无用户数据访问。
+- 修法：trial 分支改用 `store.appendSongDirect`，每首新歌按当前 `MAX(position)+1` 分配；去重 set 与源+歌曲 ID 身份保持不变。核对 Rust `aurora-library` 的 add/batch 也按 `MAX(position)+1` 追加，delete 不压紧；无 LX 导入 Rust 孪生。
+- 验证：代码提交 `d6ff3b3`；新增 `scripts/backup-lx-import-order-tests.mjs` 17 条并接入 `test:safety`（26 → 27 段）。真实加载 `library.ts` / `backup/index.ts` / `sync/codec.ts`，第 0 节核对 renderer/preload/IPC 与模块边界。覆盖真实删除稀疏位置、稀疏多首、连续/空、重复/跨段、跨源同 ID、`playListPart_v2`、真实 IPC、favorites、自建列表、混合结果计数。`npm run build` 与 `npm run verify` 均退出 0；守卫 17/0，M71 33/0、M70 19/0。
+- 负向对照：NC-97 撤回 `appendSongDirect` 还原 `existing.size` → 9 通过 / 8 失败，退出 1；恢复后源码 sha256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9`，守卫 17/0、退出 0。
+- 边界：只修 LX default 试听导入追加位置，没有改其他源同步。另以 SQLite 触发器证实数据库拒写会被 `addToPlaylistDirect` 吞掉，恢复/LX 导入仍报告 songsAdded；这是下一批 M73 候选而非 M72 已修项。触发器测试不等于硬件磁盘满。完整备份不保存远端 playlist metadata，是否应克隆同步身份没有现有产品承诺，本批未作为缺陷处理。
 
 ◆ M71 均衡器文本解析边界与小数往返 (Equalizer Text Boundaries and Numeric Round-Trip)（2026-11-01，事实与回执）
 - 起因：接 M70 继续巡检，先定位匹配交接记录的新仓库（起点 `3ff8533`、工作树 clean、无 remote），未改 D:\kunyin-neo 的旧 M59 副本。`crates/` 与 `src-tauri/` 无 APO/GraphicEQ 文本编解码 Rust 孪生，修复仍落在唯一真相源 `src/common/domain/equalizerText.ts`。设置页导入/导出经 preload 与 equalizer IPC 调用真实纯函数。

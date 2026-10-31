@@ -10,11 +10,13 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71，共 21 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 27 个脚本文件里 26 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **25 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **26 段** = 25 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-96**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72，共 22 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 28 个脚本文件里 27 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **26 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **27 段** = 26 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-97**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
 M71（2026-11-01，代码提交 `a8cf8f6`）续修 EQ 文本边界与数值往返：注释不再改变曲线，完整数字不再被截断或在导出时舍入；新增 33 条守卫，`npm run build` / `npm run verify` 退出 0，NC-94…NC-96 逐条变红并按 SHA-256 还原。详见 §4.20；此前批次的固定提交、统计与原始日志仍按各自时点解读。
+
+M72（2026-11-01，代码提交 `d6ff3b3`）修复 LX 试听导入在稀疏 position 后插入旧歌中间的问题：复用按 `MAX(position)+1` 追加的曲库 helper；17 条真实链守卫、NC-97、`build` 与 `verify` 全部按记录通过。M73 的数据库拒写假成功已独立复现、未修改。详见 §4.21。
 
 ## 1. 工作方式与约束
 
@@ -170,6 +172,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/network-headers-fallback-parity-tests.mjs` | **26 条** | 批次 T：请求头兜底与 Rust `build_network_headers` 逐值对齐（17 组音源含别名与大小写、3 组 Range、3 条结构性约束） |
 | `scripts/equalizer-text-roundtrip-tests.mjs` | **19 条** | 批次 M70：均衡器文本导出的往返（bands-only 预设导出后仍能读回十个频段、Preamp 一起往返、带滤镜的 APO 预设行为不变、十段列表的单位词、精确频点不插值） |
 | `scripts/equalizer-text-boundary-tests.mjs` | **33 条** | 批次 M71：生产接线、GraphicEQ 行与注释边界、完整数字词法、损坏点拒绝、科学记数法兼容、普通十进制导出与 Preamp 精度 |
+
+| `scripts/backup-lx-import-order-tests.mjs` | **17 条** | 批次 M72：真实 LX 导入接线、内存 SQLite 稀疏/连续/空位置追加、多首顺序、去重/跨源、IPC 与相邻 favorites/自建列表行为 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -572,6 +576,22 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：GraphicEQ 使用一行曲线、分号分点；保留末尾分号，拒绝重复曲线、连续空点、尾部垃圾，十段列表拒绝十六进制。没有验证外部 Equalizer APO 实际载入，也没有进行全新 Windows 或耳听验收、没有生成安装包。另有 LX 导入稀疏位置顺序问题已用真实实现和内存 SQLite 复现，仅作为 M72 候选记在交接手册，未改源码。
 
+### 4.21 批次 M72（LX 试听列表稀疏位置追加）
+
+代码提交 `d6ff3b3`，起点 M71 记档提交 `7310309`，只动 3 个工程文件：`src/main/modules/backup/index.ts`、新增 `scripts/backup-lx-import-order-tests.mjs`、`package.json`。没有 LX 导入 Rust 孪生；Rust 曲库单首/批量追加也按 `MAX(position)+1`，删除不压紧位置。
+
+**真实可达性与复现**：`src/renderer/src/views/settings/SettingBackup.vue:33-41` → preload `backup.lxImport` → `IpcChannels.BACKUP_LX_IMPORT` → `importLx`。真实曲库实现加入歌曲 1…10 并删 2…9 后，DB 合法保留 `(1, position=0)` / `(10, position=9)`。旧代码用 `existing.size=2` 写导入歌曲 11，实际查询 `[1,11,10]`，破坏追加顺序。原始复现只用内存 SQLite 与内存备份，见 `_review/m72/original-reproduction.log`。
+
+**修复**：只改 `importLx` 的 trial 分支，复用现有 `store.appendSongDirect(pid, JSON.stringify(song), now + idx)`。它每次取当前 playlist 的最大 position 加一；已有歌曲 Set、`source+id` 去重、跳过计数及每首歌曲次序不变。
+
+**守卫**：新增 `scripts/backup-lx-import-order-tests.mjs`（282 行，17 条 `check`），第 0 节断言真实 `library.ts` / `backup/index.ts` / `sync/codec.ts` 已加载，核 `SettingBackup.vue` → preload → IPC 回调接线，数据库路径为空且不加载生产 DB/settings；文件读取只返内存 Buffer，任何文件写入立即 throw。测试覆盖真实删除造成的稀疏位置、稀疏多首、连续/空列表、实际 IPC callback、重复导入、同批/同文件多段重复、同 ID 跨 source、`playListPart_v2`、favorites 与自建列表、混合导入统计。`test:safety` 从 26 增至 27 段。
+
+**验证**：修复前顺序错误复现退出 0（探针证明旧 bug）；定向守卫 `17 通过，0 失败`。`npm run build` 与 `npm run verify` 均退出 0；verify 中 M72 17/0、M71 33/0、M70 19/0，0 条 `FAIL`、0 条 `error TS`。`git diff --check` 退出 0。M72 源码 SHA-256：`d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9`。原始日志与修复前后备份在 `_review/m72/`。
+
+**负向对照**：NC-97 将修复退回 `let pos = existing.size` 且使用 `addToPlaylistDirect` → `EXIT=1`，9 通过 / 8 失败；红在稀疏单首/多首、IPC、重复、多段、`playListPart_v2` 与混合顺序。写回修复后 SHA-256 与上述一致；恢复守卫 17/0、退出 0。
+
+**边界与后续**：本批只修 LX trial 导入，不改变收藏或自建列表行为。另经内存 SQLite 触发器证实 `addToPlaylistDirect` 吞掉真实 SQLite 写入错误，备份恢复和 LX 导入仍无条件报告歌曲已添加；记录为 M73 候选、未改（详见交接手册与 `_review/m72/backup-write-failure-probe.mjs`）。该触发器只模拟数据库拒写，没有测试磁盘满。完整备份不保存远端歌单同步元数据；恢复是否应克隆远端关联缺少产品约定，未定性为缺陷。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -655,6 +675,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-94 | M71 | `parseGraphicEqText` 退回 M70 版整段捕获解析 | `EXIT=1`，17 通过 / 16 失败，首条为「后续注释中的频率增益对不污染曲线」 | sha256 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366` 一致 |
 | NC-95 | M71 | `serializeEqualizerApoText` 退回原始数值拼接与 Preamp `.toFixed(2)` | `EXIT=1`，28 通过 / 5 失败，小数导出不含指数与 Preamp 精度断言变红 | 同上 |
 | NC-96 | M71 | `NUMBER_SOURCE` 去掉指数部分 | `EXIT=1`，30 通过 / 3 失败，指数频率与增益报「第 1 行包含无效的 GraphicEQ 频率-增益点」 | 同上 |
+| NC-97 | M72 | `importLx` trial 分支退回 `let pos = existing.size` 与 `addToPlaylistDirect` | `EXIT=1`，9 通过 / 8 失败（稀疏单首/多首、IPC、重复、多段、`playListPart_v2`、混合顺序） | sha256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9` 一致 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -754,10 +775,13 @@ node --experimental-strip-types scripts/network-headers-fallback-parity-tests.mj
 # 批次 M70 的守卫脚本（要加 loader：它直接 import .ts，而 .ts 内部的相对 import 没写扩展名）
 node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-roundtrip-tests.mjs
 
+# 批次 M72 的 LX 试听追加顺序守卫
+node --experimental-strip-types scripts/backup-lx-import-order-tests.mjs
+
 # 批次 M71 的文本边界守卫（同样需 loader）
 node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-boundary-tests.mjs
 
-# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 26 段）
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 27 段）
 npm run test
 
 # 单跑本轮新增的两套
@@ -829,6 +853,8 @@ git status --porcelain
 体量最大的几处（含 clippy 批的收尾改动）：`crates/aurora-native/src/lib.rs` 510+/88-、`crates/aurora-core/src/lyrics.rs` 436+/92-、`crates/aurora-core/src/download.rs` 358+/14-、`crates/aurora-audio/src/sink.rs` 298+/1-、`crates/aurora-audio/src/lib.rs` 293+/28-、`crates/aurora-audio/src/cache.rs` 255+/17-、`src/main/modules/download/manager.ts` 329+/151-、`src/renderer/src/stores/player.ts` 211+/40-。
 
 ---
+
+**追加批 M72（LX 试听列表稀疏位置追加）**：3 个工程文件 = `src/main/modules/backup/index.ts`（2 插入 / 2 删除）+ 新增 282 行 `scripts/backup-lx-import-order-tests.mjs` + `package.json`（`test:safety` 加一段），代码提交 `d6ff3b3` 共 285 插入 / 3 删除；另在本报告、`MEMORY.md`（v5.73）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并更新 `CODEX_HANDOFF.md`。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 

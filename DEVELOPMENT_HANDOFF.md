@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71 共 21 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72 共 22 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -230,17 +230,30 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - NC-94 / NC-95 / NC-96 分别撤回曲线解析、导出和指数词法，结果 17/16、28/5、30/3（通过/失败），均退出 1；每次还原 sha256 `2de56eb05f3e61ca30e466c4b3982e999a00209cb754e11d2718b7f3fb0a8366` 一致，新守卫恢复 33/0。
 - 边界：只支持一行 GraphicEQ 曲线、分号分点；拒绝重复曲线及损坏输入。未验证外部 Equalizer APO 实际载入，未做全新 Windows 或耳听验收，未生成安装包。源码包按最新 HEAD 另存 2026-11-01 快照并逐条核对。
 
+## 2026-11-01 LX 试听列表追加位置批（事实记录，M72）
+
+- 起点 `7310309`，代码提交 `d6ff3b3`，修复 `src/main/modules/backup/index.ts` 的 `importLx` trial 分支。旧代码以 `existing.size` 作为下一位置；但 `removeFromPlaylist` 只删行、不压紧 position。真实删歌后留下 `(1,0)`、`(10,9)`，导入歌曲 11 后旧顺序成 `[1,11,10]`，新歌插进列表中间。
+- 修复：trial 分支复用 `store.appendSongDirect`，每首新歌按当时 `MAX(position)+1` 分配位置；去重 Set、跳过计数、源+歌曲 ID 去重语义保持原样。没有 LX 导入 Rust 孪生；Rust add/batch 追加与 TS helper 都取 `MAX(position)+1`，删除不重排。
+- 新增 `scripts/backup-lx-import-order-tests.mjs` 17 条并接入 `test:safety`（26 → 27 段）。守卫用真实 `backup/index.ts`、`store/library.ts`、`sync/codec.ts`，只用内存 SQLite 与内存备份；第 0 节检查 renderer → preload → IPC → `importLx` 接线，并断言不加载生产 DB/settings 模块、不执行文件写入。
+- 覆盖：真实 add/remove 生成稀疏 position、稀疏/连续/空列表、多首输入顺序、重复导入、同批与跨段重复、不同 source 同 ID、`playListPart_v2`、LX IPC 回调、favorites 与用户自建列表相邻路径及结果计数。
+- 验证：`npm run build` 与 `npm run verify` 均退出 0；verify 中 M72 守卫 17/0、M71 守卫 33/0、M70 守卫 19/0，lint/typecheck 与其余测试链通过。生产修改 SHA-256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9`。
+- 负向对照 NC-97：把实现退回 `existing.size`，守卫退出 1，9 通过 / 8 失败；具体失败为稀疏单首、多首、真实 IPC、重复导入、同批重复、多段导入、`playListPart_v2` 与混合列表顺序。还原源码哈希逐字节一致，重跑恢复 17/0。
+- 记录边界：列表顺序问题用数据库内存化真实函数复现；没有用户数据库读写，没有生成安装包。另发现数据库拒写时 `addToPlaylistDirect` 会吞 SQLite 异常、`restoreBackup`/`importLx` 仍报歌曲导入成功；真实触发器探针见 `_review/m72/backup-write-failure-probe.mjs`，作为下批 M73 候选，尚未修改。该探针模拟的是数据库拒写，不是磁盘满。
+- 远端列表元数据：完整备份不保存 `remoteSource` / `remoteId` / `autoRefresh`，恢复为普通本地列表；虽然可观察到字段变化，但目前备份“创建新本地副本”语义是否应该保留远端同步身份没有产品约定，故不按已确认缺陷处理。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 21 个主题批次（A…T 加 M70、M71；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 22 个主题批次（A…T 加 M70、M71、M72；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-### 0. 下一批候选 M72：LX 试听导入必须追加到现有最大位置之后（已复现，未改）
+### 0. 下一批候选 M73：备份写入失败时不得报告歌曲已导入（已复现，未改）
 
-`src/main/modules/backup/index.ts:337` 的 `let pos = existing.size` 把歌曲数量当成追加位置；日常删除只删记录、不重排 position，已有列表可以合法留下空洞。真实调用链 `SettingBackup.vue:41` → preload `backup.lxImport` → `BACKUP_LX_IMPORT` → `importLx` → `addToPlaylistDirect`。
+`src/main/store/library.ts:581-599` 的 `addToPlaylistDirect` 把 JSON 解析、`upsertSong` 与数据库 INSERT 全部包在 `catch` 内，任何 SQLite 写入异常都会被当作坏条目吞掉。调用方仍无条件增加成功数：完整恢复 `backup/index.ts:200` / `:208`，LX 导入 `:346` / `:364` / `:375`；界面随后显示“恢复完成”或“LX 导入完成”。
 
-用真实 `store/library.ts` 的 add/remove 加入歌曲 1…10 后删除 2…9，留下 `(1,0)` 与 `(10,9)`；再用真实 `backup/index.ts` / `sync/codec.ts` 导入 LX default 列表里的歌曲 11，实测查询次序为 `[1,11,10]`，追加语义应为 `[1,10,11]`。探针 `_review/m71/backup-order-probe.mjs` 仅使用内存 SQLite（`PRAGMA database_list` 的 main.file 为空），备份读取来自内存 Buffer，写文件桩一旦被调用即抛错，未访问用户数据库。主代理独立复跑退出 0。
+独立探针 `_review/m72/backup-write-failure-probe.mjs` 用真实 `library.ts` 与 `backup/index.ts`、`sync/codec.ts`，只使用内存 SQLite。先用真实 `exportFull` 生成含一首歌的内存备份，再由 SQLite `BEFORE INSERT` 触发器注入 `RAISE(FAIL)`：真实 `restoreBackup` 返回 `songsAdded: 1` 而新列表查询为空；真实 `importLx` 返回 `songsAdded: 1` / `trialAdded: 1` 而试听列表为空。拒写被触发两次；`PRAGMA database_list` 证明 main.file 为空，磁盘写操作为 0。此证据证明的是数据库拒写时的假成功，并没有实测磁盘满。
 
-没有 LX 导入 Rust 孪生；Rust 仓储的 add/batch 与 TS 正常追加都使用 `MAX(position)+1`，删除都不重排。建议下批 trial 导入复用已有 `appendSongDirect`，用稀疏位置、空列表、重复导入、批内重复和多首顺序写守卫，NC 再退回 `existing.size`。本条仅记缺陷与下一步，不代表已修复。
+没有备份恢复 Rust 孪生；Rust 仓储通过 `Result` 传播写入错误。下批应把 JSON 解析失败和存储写入错误分开处理，令实际写入拒绝能传到 IPC / UI，不得计入 added 成功数；守卫复用触发器故障注入，并覆盖非法 JSON 继续跳过、写入失败的恢复/X 导入、成功与去重路径。另需查看 `appendSongDirect` 对写入失败的传播，因为它会在 M73 同一条列表写入链使用。只记事实，不把“磁盘满”当成本轮实测。
+
+### 1. 批次 U：
 
 ### 1. 批次 U：`nativeLyricsFindActiveLine` 的兜底与 Rust 不同口径（已定性，未改）
 
