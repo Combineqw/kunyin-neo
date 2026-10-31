@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79 共 29 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80 共 30 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -299,11 +299,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 验证：`aurora-app` 测试 31/31、`aurora-library` 6/6、`aurora-core` 76/76；app clippy（`-D warnings`）、`--self-check`、Windows MSVC target check、`npm run verify`、M79 守卫 9/9 与 `git diff --check` 均通过。M79 负向对照 NC-103 在临时 fixture 中移除 `next_track` 后使守卫退出 1。
 - 边界：尚未验证真实 Win32 点击流程、真实设备出声、在线 Provider 或同步；完整 Rust 替代版仍未完成。自动化通过不等于设备或完整产品验收。
 
+## 2026-11-01 Rust app 文件关联启动批（事实记录，M80）
+
+- `0ba482a`：启动入口改用 `env::args_os()` 保留 Windows 原生路径编码，将第一个非 flag 参数解析为音频 `PathBuf`；持久化 `KunyinApp` 启动后调用 `open_audio_file`，失败时保存播放错误并继续打开窗口。NSIS 已有的带引号 `"%1"` 文件关联因此进入本地打开/播放链。
+- 验证：`aurora-app` 测试 35/35（库 32、入口 3）、app clippy（`-D warnings`）、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 与 `git diff --check` 均通过。NC-104 在临时 fixture 将透传改成错误路径后守卫 8/9、退出码 1，路径透传断言准确失败；fixture 已清理。`cargo fmt --check` 仍报告 crate 内多处格式差异，本批未进行无关全仓格式化。
+- 边界：只完成文件关联启动链；未验证真实 Explorer 双击、真实 Win32 点击或真实设备出声。未完成 Rust 在线 Provider、账号/同步、Electron 曲库迁移、完整功能替代或 Rust 发布链验收。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 29 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 30 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M79 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入及队列连续切歌。真实设备出声、Electron 曲库迁移与在线音源仍未完成或验收。完整证据与验证见本文件上方的 M73-M79 事实记录及报告 §4.22-§4.28。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M80 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入、队列连续切歌及文件关联启动。真实设备出声、Electron 曲库迁移、在线 Provider、账号/同步与 Rust 发布链仍未完成或验收。完整证据与验证见本文件上方的 M73-M80 事实记录及报告 §4.22-§4.29。
 
 ### 1. 批次 U：
 

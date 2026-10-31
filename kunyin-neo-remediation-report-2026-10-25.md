@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79，共 29 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79 后又新增并接入 `test:safety` 的队列守卫 `scripts/m79-rust-queue-safety-tests.mjs`，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-103**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80，共 30 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79 与 M80 新增并接入 `test:safety` 的 Rust 队列及文件关联守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-104**；M77、M78 未执行 NC。
 
 ---
 
@@ -31,6 +31,8 @@ M77（代码提交 `93da552`）接通 Rust app 本地文件选择、SQLite 曲�
 M78（代码提交 `cb0bb21`）接通 Rust app 本地音乐目录扫描导入：复用 `aurora_core::scan::scan_dir`，以 Win32 COM 文件夹选择器选目录，在后台线程扫描并通过自定义窗口消息回传结果；扫描曲目批量事务 upsert 到 SQLite，曲库显示导入统计和错误提示，曲库列表支持滚轮滚动并与行点击共用偏移。`aurora-app` 28/28、`aurora-library` 6/6、`clippy -D warnings`、自检、Windows MSVC check 与 diff check 通过。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等和重启后可见；library 批量写入回滚测试通过。未验证真实 Win32 点击流程、大目录性能或真实设备出声；未接通在线音源，不能称为完整 Rust 版。详见 §4.27。
 
 M79（队列播放切片）补齐 Rust app 的列表播放上下文与连续切歌：统一本地原生后端/模拟队列入口，接通 PlayerBar 与 MiniPlayer 上下首，并让 Discover 新歌、歌单、搜索、曲库、收藏、试听和默认列表选曲保留队列；超过 3 秒按上一首时重播当前曲目，自然结束自动推进一次。`aurora-app` 31/31、`aurora-library` 6/6、`aurora-core` 76/76，app clippy、自检、Windows MSVC target check、`npm run verify`、M79 守卫 9/9 与 `git diff --check` 均通过；NC-103 在临时 fixture 移除 `next_track` 后守卫退出 1。详见 §4.28。该记录不表示完整 Rust 版已完成。
+
+M80（代码提交 `0ba482a`）接通 Rust app Windows 文件关联启动：用 `args_os()` 无损读取音频路径并交给持久化 app 的本地打开/播放流程，失败时保留可见错误且继续显示窗口。`aurora-app` 35/35、clippy、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 均通过；NC-104 错误路径变异后守卫 8/9、退出 1。仅完成文件关联启动链，尚未验证真实 Explorer 双击/设备出声，也未完成在线 Provider、账号同步、Electron 曲库迁移或完整 Rust 替代。详见 §4.29。
 
 ## 1. 工作方式与约束
 
@@ -694,6 +696,18 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：未验证真实 Win32 点击流程、真实音频设备出声、在线 Provider 或同步；模拟曲目仅走确定性状态会话，不代表远程音频流已接通。完整 Rust 替代版仍未完成。上述自动化与交叉编译检查不等于设备或完整产品验收。
 
+### 4.29 批次 M80（Rust app Windows 文件关联启动）
+
+**起因**：M47 的 NSIS 安装器已为 `.mp3`、`.flac`、`.wav`、`.m4a`、`.ogg` 注册 Rust exe，并以带引号的 `"%1"` 传入文件路径；Rust `main` 此前没有读取音频启动参数，双击文件无法进入本地打开/播放链。
+
+**实现**：`crates/aurora-app/src/main.rs` 使用 `env::args_os()` 保留 Windows 非 Unicode 路径，解析 `--version`、`--self-check`、`--audio-info`、`--light` 并把首个非 flag 参数保留为 `PathBuf`。创建持久化 `KunyinApp` 后调用 `open_audio_file`；打开失败时写入 `playback_error`、向 stderr 输出错误并继续打开窗口，PlayerBar 负责呈现错误。安装器既有的 `"%1"` 调用契约未改变。
+
+**验证**：代码提交 `0ba482a`。`cargo test --manifest-path crates/aurora-app/Cargo.toml` 共 35/35（库 32、入口参数 3）；app clippy（`-D warnings`）、Windows MSVC target `cargo check`、`npm run verify`、`node scripts/m80-rust-file-association-tests.mjs` 9/9 与 `git diff --check` 均通过。覆盖含空格与非 Unicode 路径、诊断参数兼容、缺失文件错误可见性及安装器 `%1`。缺失文件测试不初始化音频设备；成功播放路径没有在普通单测中启动 WASAPI。NC-104 在临时 fixture 把实际透传替换成错误路径后，守卫 8/9、EXIT=1，准确失败于参数路径透传断言；fixture 已清理。
+
+**未通过的格式检查**：`cargo fmt --manifest-path crates/aurora-app/Cargo.toml -- --check` 报告 app crate 多个文件存在格式差异，包括未触及模块与既有代码；本批没有运行全 crate 格式化，以免引入无关改动。
+
+**边界**：本批只接通文件关联启动链。未验证真实 Explorer 双击、真实 Win32 点击或设备出声；未实现 Rust 在线 Provider、账号/同步、Electron 用户曲库迁移，也未完成安装/更新发布链和完整 Rust 替代。自动化测试通过不等于文件关联或完整产品已验收。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -784,6 +798,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-101 | M75 | 移除 `cyclePlayMode()` 从 heartbeat 切出时的失效条件 | 新守卫 `EXIT=1`，迟到重建返回 `rebuilt` 而不是 `stale`，可能继续写回播放状态 | 恢复后 `player.ts` SHA-256 与变异前一致，5/5 |
 | NC-102 | M76 | 将 `with_library_path` 退化为 `with_in_memory_library` | app 持久化测试失败：关闭并重开后创建的歌单不存在 | 恢复后 `lib.rs` SHA-256 `6b71a915c5cc9d10fc4935fef23376fa29e6c345` 一致 |
 | NC-103 | M79 | 在临时 fixture 中将 `pub fn next_track` 改名，使队列入口缺失 | M79 守卫 `EXIT=1`，队列切换接口断言失败 | fixture 已清理；工作树源文件未通过该变异回滚 |
+| NC-104 | M80 | 在临时 fixture 中把 `app.open_audio_file(&path)` 替换为错误路径变量 | M80 守卫 8/9，`EXIT=1`；`main passes the received file path into app startup` 失败 | fixture 与临时脚本已清理；真实工作树未受变异 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：

@@ -168,6 +168,11 @@
 - `aurora-app` 31/31、`aurora-library` 6/6、`aurora-core` 76/76，app clippy、自检、Windows MSVC target check、`npm run verify`、M79 队列守卫 9/9 与 `git diff --check` 均通过；NC-103 移除 `next_track` 后守卫按预期失败。
 - 未做真实 Win32 点击、设备出声、在线 Provider 或同步验收；完整 Rust 版仍未完成。
 
+## 2026-11-01 Rust app 文件关联启动（M80）
+- `0ba482a`：Rust 入口用 `args_os()` 保留 Windows 音频路径并将文件关联参数交给本地播放；启动错误写入播放状态后仍显示窗口。
+- `aurora-app` 35/35、app clippy、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 与 `git diff --check` 通过。NC-104 错误路径负向对照使守卫 8/9、退出码 1。
+- M80 只完成文件关联启动链；未验证真实 Explorer 双击、真实设备出声，也未完成在线 Provider、账号/同步、Electron 曲库迁移或完整 Rust 替代。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
