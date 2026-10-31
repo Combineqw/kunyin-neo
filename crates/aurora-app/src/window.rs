@@ -437,9 +437,8 @@ pub mod win32 {
                     let next_y = 65;
                     let dist_next = (x - next_x) * (x - next_x) + (y - next_y) * (y - next_y);
                     if dist_next <= 20 * 20 {
-                        let sample_songs = get_sample_tracks();
-                        if let Some(song) = sample_songs.get(1) {
-                            app.state.play_track(song.clone());
+                        if let Err(error) = app.state.next_track() {
+                            app.state.playback_error = Some(error);
                         }
                         InvalidateRect(hwnd, null(), 0);
                         return;
@@ -510,6 +509,26 @@ pub mod win32 {
                     // Play/Pause button center: x = rect.right / 2, y = win_height - 52, radius = 22
                     let center_x = rect.right / 2;
                     let center_y = win_height - 52;
+
+                    if (center_x - 88..=center_x - 30).contains(&x)
+                        && (win_height - 72..=win_height - 32).contains(&y)
+                    {
+                        if let Err(error) = app.state.previous_track() {
+                            app.state.playback_error = Some(error);
+                        }
+                        InvalidateRect(hwnd, null(), 0);
+                        return;
+                    }
+                    if (center_x + 30..=center_x + 88).contains(&x)
+                        && (win_height - 72..=win_height - 32).contains(&y)
+                    {
+                        if let Err(error) = app.state.next_track() {
+                            app.state.playback_error = Some(error);
+                        }
+                        InvalidateRect(hwnd, null(), 0);
+                        return;
+                    }
+
                     let dist_sq = (x - center_x) * (x - center_x) + (y - center_y) * (y - center_y);
                     if dist_sq <= 22 * 22 {
                         app.state.toggle_play_pause();
@@ -560,46 +579,67 @@ pub mod win32 {
                         // New Releases shelf click: y in (320..480), x >= 240
                         if y >= 320 && y < win_height - 90 && x >= 240 {
                             let rel_idx = ((y - 320) / 44) as usize;
-                            if let Some(rel) = app.state.recommend.new_releases.get(rel_idx).cloned() {
-                                let track = crate::state::AppTrack {
-                                    id: rel.id,
-                                    source: rel.source,
-                                    title: rel.title,
-                                    artist: rel.artist,
-                                    album: rel.album,
-                                    duration_ms: rel.duration_ms,
-                                    cover_url: None,
-                                    file_path: None,
-                                };
-                                app.state.play_track(track);
+                            if rel_idx < app.state.recommend.new_releases.len() {
+                                let releases = app.state.recommend.new_releases.clone();
+                                let tracks = releases
+                                    .into_iter()
+                                    .map(|release| crate::state::AppTrack {
+                                        id: release.id,
+                                        source: release.source,
+                                        title: release.title,
+                                        artist: release.artist,
+                                        album: release.album,
+                                        duration_ms: release.duration_ms,
+                                        cover_url: None,
+                                        file_path: None,
+                                    })
+                                    .collect::<Vec<_>>();
+                                if let Err(error) = app.state.play_queue_at(tracks, rel_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
                     }
                     AppRoute::Playlist(_) => {
-                        // "▶ 全部播放" pill: x in (330..430), y in (120..150)
-                        if (330..=430).contains(&x) && (120..=150).contains(&y) {
-                            let songs = get_sample_tracks();
-                            if let Some(first) = songs.first() {
-                                app.state.play_track(first.clone());
+                        // "▶ 全部播放" pill: x in (326..426), y in (155..183)
+                        if (326..=426).contains(&x) && (155..=183).contains(&y) {
+                            let songs = app
+                                .state
+                                .selected_playlist
+                                .as_ref()
+                                .map(|playlist| playlist.tracks.clone())
+                                .unwrap_or_else(get_sample_tracks);
+                            if !songs.is_empty() {
+                                if let Err(error) = app.state.play_queue_at(songs, 0) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
-                        // "♡ 收藏歌单" pill: x in (445..545), y in (120..150)
-                        if (445..=545).contains(&x) && (120..=150).contains(&y) {
+                        // "♡ 收藏歌单" pill: x in (436..536), y in (155..183)
+                        if (436..=536).contains(&x) && (155..=183).contains(&y) {
                             if let Some(pl) = app.state.selected_playlist.as_mut() {
                                 pl.toggle_favorite();
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
-                        // Song list rows in playlist: y in (200 .. win_height - 90)
-                        if x >= 230 && y >= 200 && y < win_height - 90 {
-                            let row_idx = (y - 200) / 48;
-                            let songs = get_sample_tracks();
-                            if let Some(song) = songs.get(row_idx as usize) {
-                                app.state.play_track(song.clone());
+                        // Song rows begin below the table header at y=223.
+                        if x >= 230 && y >= 223 && y < win_height - 90 {
+                            let row_y = y - 223;
+                            let row_idx = (row_y / 48) as usize;
+                            let songs = app
+                                .state
+                                .selected_playlist
+                                .as_ref()
+                                .map(|playlist| playlist.tracks.clone())
+                                .unwrap_or_else(get_sample_tracks);
+                            if row_y % 48 < 44 && row_idx < songs.len() {
+                                if let Err(error) = app.state.play_queue_at(songs, row_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
@@ -651,11 +691,18 @@ pub mod win32 {
                             }
                         }
                         // Results rows
-                        if x >= 230 && y >= 150 && y < win_height - 90 {
-                            let row_idx = (y - 150) / 48;
-                            let songs = get_sample_tracks();
-                            if let Some(song) = songs.get(row_idx as usize) {
-                                app.state.play_track(song.clone());
+                        if x >= 230 && y >= 176 && y < win_height - 90 {
+                            let row_y = y - 176;
+                            let row_idx = (row_y / 48) as usize;
+                            let songs = if app.state.search_results.is_empty() {
+                                get_sample_tracks()
+                            } else {
+                                app.state.search_results.clone()
+                            };
+                            if row_y % 48 < 44 && row_idx < songs.len() {
+                                if let Err(error) = app.state.play_queue_at(songs, row_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
@@ -694,60 +741,79 @@ pub mod win32 {
                             if row_in_page < visible_rows && row_y % 48 < 44 {
                                 let row_idx = app.state.library_offset + row_in_page;
                                 let tracks = app.state.library_model.filtered_tracks();
-                                if let Some(track) = tracks.get(row_idx) {
-                                    app.state.play_track(track.clone());
+                                if row_idx < tracks.len() {
+                                    if let Err(error) = app.state.play_queue_at(tracks, row_idx) {
+                                        app.state.playback_error = Some(error);
+                                    }
                                     InvalidateRect(hwnd, null(), 0);
                                 }
                             }
                         }
                     }
                     AppRoute::Favorites => {
-                        // "▶ 播放全部" (x: 326..426, y: 145..173)
-                        if (326..=426).contains(&x) && (145..=173).contains(&y) {
-                            if let Some(first) = app.state.favorites_model.tracks.first().cloned() {
-                                app.state.play_track(first);
+                        // "▶ 播放全部" (x: 326..426, y: 155..183)
+                        if (326..=426).contains(&x) && (155..=183).contains(&y) {
+                            let favorites = app.state.favorites_model.filtered_tracks();
+                            if !favorites.is_empty() {
+                                if let Err(error) = app.state.play_queue_at(favorites, 0) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
-                        // "🔀 随机播放" (x: 436..536, y: 145..173)
-                        if (436..=536).contains(&x) && (145..=173).contains(&y) {
-                            if let Some(last) = app.state.favorites_model.tracks.last().cloned() {
-                                app.state.play_track(last);
+                        // "🔀 随机播放" (x: 436..536, y: 155..183)
+                        if (436..=536).contains(&x) && (155..=183).contains(&y) {
+                            let favorites = app.state.favorites_model.filtered_tracks();
+                            if !favorites.is_empty() {
+                                let last = favorites.len() - 1;
+                                if let Err(error) = app.state.play_queue_at(favorites, last) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
-                        // Song rows click: y >= 190
-                        if x >= 230 && y >= 190 && y < win_height - 90 {
-                            let row_idx = (y - 190) / 48;
+                        // Song rows begin below the table header at y=223.
+                        if x >= 230 && y >= 223 && y < win_height - 90 {
+                            let row_y = y - 223;
+                            let row_idx = (row_y / 48) as usize;
                             let favs = app.state.favorites_model.filtered_tracks();
-                            if let Some(track) = favs.get(row_idx as usize) {
-                                app.state.play_track(track.clone());
+                            if row_y % 48 < 44 && row_idx < favs.len() {
+                                if let Err(error) = app.state.play_queue_at(favs, row_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
                     }
                     AppRoute::Trial => {
-                        // "▶ 顺序播放" (x: 310..400, y: 135..162)
-                        if (310..=400).contains(&x) && (135..=162).contains(&y) {
-                            if let Some(first) = app.state.trial_model.queue.first().cloned() {
-                                app.state.play_track(first);
+                        // "▶ 顺序播放" (x: 310..400, y: 155..183)
+                        if (310..=400).contains(&x) && (155..=183).contains(&y) {
+                            let queue = app.state.trial_model.queue.clone();
+                            if !queue.is_empty() {
+                                if let Err(error) = app.state.play_queue_at(queue, 0) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             }
                         }
-                        // "🗑 清空队列" (x: 410..500, y: 135..162)
-                        if (410..=500).contains(&x) && (135..=162).contains(&y) {
+                        // "🗑 清空队列" (x: 410..500, y: 155..183)
+                        if (410..=500).contains(&x) && (155..=183).contains(&y) {
                             app.state.clear_trial_queue();
                             InvalidateRect(hwnd, null(), 0);
                             return;
                         }
-                        // Song rows click: y >= 175
-                        if x >= 230 && y >= 175 && y < win_height - 90 {
-                            let row_idx = (y - 175) / 48;
-                            if let Some(track) = app.state.trial_model.queue.get(row_idx as usize).cloned() {
-                                app.state.play_track(track);
+                        // Song rows begin below the table header at y=223.
+                        if x >= 230 && y >= 223 && y < win_height - 90 {
+                            let row_y = y - 223;
+                            let row_idx = (row_y / 48) as usize;
+                            let queue = app.state.trial_model.queue.clone();
+                            if row_y % 48 < 44 && row_idx < queue.len() {
+                                if let Err(error) = app.state.play_queue_at(queue, row_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
@@ -757,8 +823,11 @@ pub mod win32 {
                         if x >= 230 && y >= 110 && y < win_height - 90 {
                             let row_idx = (y - 110) / 48;
                             let songs = get_sample_tracks();
-                            if let Some(song) = songs.get(row_idx as usize) {
-                                app.state.play_track(song.clone());
+                            let row_idx = row_idx as usize;
+                            if row_idx < songs.len() {
+                                if let Err(error) = app.state.play_queue_at(songs, row_idx) {
+                                    app.state.playback_error = Some(error);
+                                }
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
@@ -851,15 +920,34 @@ pub mod win32 {
         DrawTextW(mem_dc, to_wide("专辑").as_ptr(), -1, &mut c4, DT_LEFT | DT_SINGLELINE);
         DrawTextW(mem_dc, to_wide("时长").as_ptr(), -1, &mut c5, DT_RIGHT | DT_SINGLELINE);
 
-        let (songs, start_index) = app
-            .filter(|app| matches!(&app.state.current_route, AppRoute::Library))
-            .map(|app| {
-                (
+        let (songs, start_index) = match app {
+            Some(app) => match &app.state.current_route {
+                AppRoute::Library => (
                     app.state.library_model.filtered_tracks(),
                     app.state.library_offset,
-                )
-            })
-            .unwrap_or_else(|| (get_sample_tracks(), 0));
+                ),
+                AppRoute::Playlist(_) => (
+                    app.state
+                        .selected_playlist
+                        .as_ref()
+                        .map(|playlist| playlist.tracks.clone())
+                        .unwrap_or_else(get_sample_tracks),
+                    0,
+                ),
+                AppRoute::Search => (
+                    if app.state.search_results.is_empty() {
+                        get_sample_tracks()
+                    } else {
+                        app.state.search_results.clone()
+                    },
+                    0,
+                ),
+                AppRoute::Favorites => (app.state.favorites_model.filtered_tracks(), 0),
+                AppRoute::Trial => (app.state.trial_model.queue.clone(), 0),
+                _ => (get_sample_tracks(), 0),
+            },
+            None => (get_sample_tracks(), 0),
+        };
         let playing_title = app
             .and_then(|a| a.state.current_track.as_ref())
             .map(|t| t.title.as_str())

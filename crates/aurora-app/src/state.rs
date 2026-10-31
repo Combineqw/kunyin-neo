@@ -141,6 +141,7 @@ pub struct AppState {
     pub current_track: Option<AppTrack>,
     pub queue: Vec<AppTrack>,
     pub queue_index: usize,
+    auto_advance_failure_index: Option<usize>,
     pub player_session: PlaybackSession,
     pub local_playback: Option<Box<dyn LocalPlaybackBackend>>,
     pub playback_error: Option<String>,
@@ -182,6 +183,7 @@ impl AppState {
             current_track: None,
             queue: Vec::new(),
             queue_index: 0,
+            auto_advance_failure_index: None,
             player_session: PlaybackSession::default(),
             local_playback: None,
             playback_error: None,
@@ -383,8 +385,20 @@ impl AppState {
     pub fn start_local_playback(
         &mut self,
         track: AppTrack,
+        backend: Box<dyn LocalPlaybackBackend>,
+    ) -> Result<(), String> {
+        self.start_local_playback_in_queue(vec![track], 0, backend)
+    }
+
+    fn start_local_playback_in_queue(
+        &mut self,
+        queue: Vec<AppTrack>,
+        queue_index: usize,
         mut backend: Box<dyn LocalPlaybackBackend>,
     ) -> Result<(), String> {
+        let Some(track) = queue.get(queue_index).cloned() else {
+            return Err("播放队列为空或索引超出范围".to_string());
+        };
         drop(self.local_playback.take());
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
@@ -395,8 +409,9 @@ impl AppState {
 
         let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
         self.current_track = Some(track.clone());
-        self.queue = vec![track.clone()];
-        self.queue_index = 0;
+        self.queue = queue;
+        self.queue_index = queue_index;
+        self.auto_advance_failure_index = None;
         self.player_session
             .load(format!("{}:{}", track.source, track.id), duration_ms);
         self.player_session.play();
@@ -405,6 +420,98 @@ impl AppState {
         self.lyrics_lines.clear();
         self.active_lyric = None;
         Ok(())
+    }
+
+    pub fn play_queue_at(&mut self, queue: Vec<AppTrack>, index: usize) -> Result<(), String> {
+        let Some(track) = queue.get(index).cloned() else {
+            return Err("播放队列为空或索引超出范围".to_string());
+        };
+        if let Some(path) = track.file_path.as_deref() {
+            let engine = NativePlaybackEngine::open(path)
+                .map_err(|error| format!("无法打开本地音频：{error}"))?;
+            return self.start_local_playback_in_queue(queue, index, Box::new(engine));
+        }
+        self.start_simulated_playback_in_queue(queue, index, track);
+        Ok(())
+    }
+
+    fn start_simulated_playback_in_queue(
+        &mut self,
+        queue: Vec<AppTrack>,
+        queue_index: usize,
+        track: AppTrack,
+    ) {
+        drop(self.local_playback.take());
+        self.playback_error = None;
+        self.queue = queue;
+        self.queue_index = queue_index;
+        self.auto_advance_failure_index = None;
+        self.current_track = Some(track.clone());
+        self.player_session
+            .load(format!("{}:{}", track.source, track.id), track.duration_ms);
+        self.player_session.play();
+        self.lyrics_lines.clear();
+        self.active_lyric = None;
+    }
+
+    fn play_queue_index(&mut self, index: usize) -> Result<(), String> {
+        let Some(track) = self.queue.get(index).cloned() else {
+            return Err("播放队列为空或索引超出范围".to_string());
+        };
+        if let Some(path) = track.file_path.as_deref() {
+            let engine = NativePlaybackEngine::open(path)
+                .map_err(|error| format!("无法打开本地音频：{error}"))?;
+            self.start_local_playback_in_queue(self.queue.clone(), index, Box::new(engine))
+        } else {
+            self.start_simulated_playback_in_queue(self.queue.clone(), index, track);
+            Ok(())
+        }
+    }
+
+    pub fn next_track(&mut self) -> Result<bool, String> {
+        let Some(next_index) = self.queue_index.checked_add(1) else {
+            return Ok(false);
+        };
+        if next_index >= self.queue.len() {
+            return Ok(false);
+        }
+        match self.play_queue_index(next_index) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.playback_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    pub fn previous_track(&mut self) -> Result<bool, String> {
+        if self.queue.is_empty() {
+            return Ok(false);
+        }
+        let position_ms = self
+            .local_playback
+            .as_ref()
+            .map(|backend| backend.snapshot().position_ms)
+            .unwrap_or_else(|| self.player_session.snapshot().position_ms);
+        if position_ms > 3_000 {
+            return match self.play_queue_index(self.queue_index) {
+                Ok(()) => Ok(true),
+                Err(error) => {
+                    self.playback_error = Some(error.clone());
+                    Err(error)
+                }
+            };
+        }
+        let Some(previous_index) = self.queue_index.checked_sub(1) else {
+            return Ok(false);
+        };
+        match self.play_queue_index(previous_index) {
+            Ok(()) => Ok(true),
+            Err(error) => {
+                self.playback_error = Some(error.clone());
+                Err(error)
+            }
+        }
     }
 
     pub fn navigate_to(&mut self, route: AppRoute) {
@@ -472,27 +579,9 @@ impl AppState {
     }
 
     pub fn play_track(&mut self, track: AppTrack) {
-        if let Some(path) = track.file_path.as_deref() {
-            match NativePlaybackEngine::open(path) {
-                Ok(engine) => {
-                    if let Err(error) = self.start_local_playback(track, Box::new(engine)) {
-                        self.playback_error = Some(error);
-                    }
-                }
-                Err(error) => {
-                    self.playback_error = Some(format!("无法打开本地音频：{error}"));
-                }
-            }
-            return;
+        if let Err(error) = self.play_queue_at(vec![track], 0) {
+            self.playback_error = Some(error);
         }
-
-        drop(self.local_playback.take());
-        self.playback_error = None;
-        let duration = track.duration_ms;
-        let track_id = format!("{}:{}", track.source, track.id);
-        self.current_track = Some(track);
-        self.player_session.load(track_id, duration);
-        self.player_session.play();
     }
 
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
@@ -562,14 +651,34 @@ impl AppState {
             .as_ref()
             .map(|backend| backend.snapshot())
         {
-            self.sync_local_snapshot(snapshot);
+            self.sync_local_snapshot(snapshot.clone());
+            if snapshot.status == NativePlaybackStatus::Ended
+                && self.auto_advance_failure_index != Some(self.queue_index)
+            {
+                match self.next_track() {
+                    Ok(true) => {}
+                    Ok(false) => self.auto_advance_failure_index = Some(self.queue_index),
+                    Err(_) => {
+                        self.auto_advance_failure_index = Some(self.queue_index);
+                        drop(self.local_playback.take());
+                    }
+                }
+            }
             self.mini_player.is_playing =
                 self.player_session.snapshot().status == PlaybackStatus::Playing;
             self.mini_player.tick_rotation(elapsed_ms);
             return self.player_session.snapshot();
         }
 
-        let snap = self.player_session.tick(elapsed_ms);
+        let mut snap = self.player_session.tick(elapsed_ms);
+        if snap.status == PlaybackStatus::Ended
+            && self.auto_advance_failure_index != Some(self.queue_index)
+        {
+            match self.next_track() {
+                Ok(true) => snap = self.player_session.snapshot(),
+                Ok(false) | Err(_) => self.auto_advance_failure_index = Some(self.queue_index),
+            }
+        }
         if !self.lyrics_lines.is_empty() {
             self.active_lyric = find_active_line(&self.lyrics_lines, snap.position_ms);
             if let Some(active) = &self.active_lyric {
@@ -750,6 +859,120 @@ fn stable_local_track_id(path: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_audio::PcmFormat;
+    use std::sync::{Arc, Mutex};
+
+    struct FakeBackend {
+        snapshot: Arc<Mutex<NativePlaybackSnapshot>>,
+    }
+
+    impl FakeBackend {
+        fn new(duration_ms: u64) -> (Self, Arc<Mutex<NativePlaybackSnapshot>>) {
+            let snapshot = Arc::new(Mutex::new(NativePlaybackSnapshot {
+                status: NativePlaybackStatus::Idle,
+                last_error: None,
+                position_ms: 0,
+                duration_ms: Some(duration_ms),
+                format: PcmFormat {
+                    sample_rate: 44_100,
+                    channels: 2,
+                },
+                device_name: Some("fake".to_string()),
+                queued_frames: 0,
+                dropped_frames: 0,
+            }));
+            (Self { snapshot: snapshot.clone() }, snapshot)
+        }
+    }
+
+    impl LocalPlaybackBackend for FakeBackend {
+        fn play(&mut self) -> Result<(), String> {
+            self.snapshot.lock().unwrap().status = NativePlaybackStatus::Playing;
+            Ok(())
+        }
+
+        fn pause(&mut self) -> Result<(), String> {
+            self.snapshot.lock().unwrap().status = NativePlaybackStatus::Paused;
+            Ok(())
+        }
+
+        fn stop(&mut self) -> Result<(), String> {
+            self.snapshot.lock().unwrap().status = NativePlaybackStatus::Idle;
+            Ok(())
+        }
+
+        fn seek(&mut self, position_ms: u64) -> Result<(), String> {
+            self.snapshot.lock().unwrap().position_ms = position_ms;
+            Ok(())
+        }
+
+        fn snapshot(&self) -> NativePlaybackSnapshot {
+            self.snapshot.lock().unwrap().clone()
+        }
+
+        fn set_volume(&self, _volume: f32, _muted: bool) {}
+    }
+
+    fn test_track(id: i64, duration_ms: u64) -> AppTrack {
+        AppTrack {
+            id,
+            source: "test".to_string(),
+            title: format!("Track {id}"),
+            artist: "Test Artist".to_string(),
+            album: "Test Album".to_string(),
+            duration_ms,
+            cover_url: None,
+            file_path: None,
+        }
+    }
+
+    #[test]
+    fn queue_navigation_and_previous_replay_are_deterministic() {
+        let queue = vec![test_track(1, 10_000), test_track(2, 10_000), test_track(3, 10_000)];
+        let mut state = AppState::new();
+        state.play_queue_at(queue, 1).expect("queue item should play");
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.current_track.as_ref().unwrap().id, 2);
+
+        assert!(state.previous_track().expect("previous should play"));
+        assert_eq!(state.queue_index, 0);
+
+        state.play_queue_at(state.queue.clone(), 1).expect("queue item should play");
+        state.seek_to(4_000);
+        assert!(state.previous_track().expect("previous should replay current"));
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.snapshot().position_ms, 0);
+
+        assert!(state.next_track().expect("next should play"));
+        assert_eq!(state.queue_index, 2);
+        assert!(!state.next_track().expect("last item should be a no-op"));
+    }
+
+    #[test]
+    fn simulated_end_advances_once_to_next_queue_item() {
+        let queue = vec![test_track(11, 1_000), test_track(12, 2_000)];
+        let mut state = AppState::new();
+        state.play_queue_at(queue, 0).expect("first queue item should play");
+        state.tick(1_000);
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.current_track.as_ref().unwrap().id, 12);
+        assert_eq!(state.snapshot().status, PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn fake_local_end_advances_without_audio_device() {
+        let queue = vec![test_track(21, 1_000), test_track(22, 2_000)];
+        let (backend, snapshot) = FakeBackend::new(1_000);
+        let mut state = AppState::new();
+        state
+            .start_local_playback_in_queue(queue, 0, Box::new(backend))
+            .expect("fake backend should start");
+        snapshot.lock().unwrap().status = NativePlaybackStatus::Ended;
+        state.tick(0);
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.current_track.as_ref().unwrap().id, 22);
+        assert_eq!(state.snapshot().status, PlaybackStatus::Playing);
+    }
 
     #[test]
     fn directory_scan_import_is_idempotent_and_keeps_parse_fallbacks() {
