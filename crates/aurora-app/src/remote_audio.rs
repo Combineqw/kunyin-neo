@@ -1,0 +1,499 @@
+use std::io::Read;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aurora_audio::StreamCache;
+use serde_json::{json, Value};
+use ureq::{Agent, Response};
+use url::Url;
+
+const GET_URL_ENDPOINT: &str = "https://c.wwwweb.top/app/getUrl";
+const MAX_RESOLVE_RESPONSE_BYTES: u64 = 1024 * 1024;
+const MAX_AUDIO_BYTES: u64 = 256 * 1024 * 1024;
+const CACHE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
+const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
+
+#[derive(Debug)]
+pub struct ResolvedKugouUrl {
+    pub url: Url,
+    pub mime_hint: Option<String>,
+    pub container_hint: Option<String>,
+    pub quality_id: String,
+}
+
+pub struct DownloadedAudio {
+    pub cache: Arc<Mutex<StreamCache>>,
+    pub mime_hint: Option<String>,
+    pub container_hint: Option<String>,
+    pub bytes: u64,
+}
+
+pub fn resolve_kugou_url(hash: &str, quality_id: &str) -> Result<ResolvedKugouUrl, String> {
+    let hash = hash.trim();
+    let quality_id = quality_id.trim();
+    if hash.is_empty() || quality_id.is_empty() {
+        return Err("酷狗歌曲 hash 和音质档不能为空".to_string());
+    }
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout_write(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(10))
+        .build();
+    let body = json!({
+        "platform": "kugou",
+        "musicId": aurora_core::provider::extract_backend_music_id(
+            "kg",
+            None,
+            None,
+            Some(hash),
+        ),
+        "quality": quality_id,
+        "authst": "",
+    });
+    let response = agent
+        .post(GET_URL_ENDPOINT)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json")
+        .send_string(&body.to_string())
+        .map_err(|error| format!("酷狗播放地址解析请求失败：{error}"))?;
+
+    let response_body = read_limited(response.into_reader(), MAX_RESOLVE_RESPONSE_BYTES)?;
+    let response_text = std::str::from_utf8(&response_body)
+        .map_err(|_| "酷狗播放地址解析响应不是有效 UTF-8".to_string())?;
+    parse_resolve_response(response_text, quality_id)
+}
+
+pub fn download_audio(
+    resolved: &ResolvedKugouUrl,
+    cache_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<DownloadedAudio, String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("酷狗播放请求已取消".to_string());
+    }
+    validate_http_url(&resolved.url)?;
+
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(8))
+        .timeout_write(Duration::from_secs(10))
+        .timeout_read(Duration::from_secs(20))
+        .redirects(0)
+        .build();
+    let response = get_audio_response(&agent, &resolved.url)?;
+
+    let final_url = Url::parse(response.get_url())
+        .map_err(|error| format!("音频服务器返回了无效 URL：{error}"))?;
+    validate_http_url(&final_url)?;
+    validate_redirect(&resolved.url, &final_url)?;
+
+    let expected_length = response
+        .header("Content-Length")
+        .map(|value| {
+            value
+                .parse::<u64>()
+                .map_err(|_| "音频服务器返回了无效 Content-Length".to_string())
+        })
+        .transpose()?;
+    if let Some(length) = expected_length {
+        validate_download_size(0, length)?;
+    }
+
+    let mime_hint = response
+        .header("Content-Type")
+        .map(|value| {
+            value
+                .split(';')
+                .next()
+                .unwrap_or(value)
+                .trim()
+                .to_ascii_lowercase()
+        })
+        .filter(|value| !value.is_empty())
+        .or_else(|| resolved.mime_hint.clone());
+    let container_hint = infer_container(&final_url, mime_hint.as_deref())
+        .or_else(|| resolved.container_hint.clone());
+    let cache = Arc::new(Mutex::new(StreamCache::new(
+        cache_id,
+        CACHE_MEMORY_BYTES,
+        None,
+    )));
+
+    let mut reader = response.into_reader();
+    let mut buffer = [0u8; DOWNLOAD_CHUNK_BYTES];
+    let mut total = 0u64;
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("酷狗播放请求已取消".to_string());
+        }
+        let count = reader
+            .read(&mut buffer)
+            .map_err(|error| format!("读取酷狗音频失败：{error}"))?;
+        if count == 0 {
+            break;
+        }
+        validate_download_size(total, count as u64)?;
+        let mut stream_cache = cache.lock().map_err(|_| "音频缓存状态不可用".to_string())?;
+        stream_cache
+            .write_chunk(total, &buffer[..count])
+            .map_err(|error| format!("写入音频缓存失败：{error}"))?;
+        total += count as u64;
+    }
+    if total == 0 {
+        return Err("音频服务器返回了空文件".to_string());
+    }
+    if expected_length.is_some_and(|length| length != total) {
+        return Err(format!(
+            "音频下载长度不完整：Content-Length {}，实际收到 {} 字节",
+            expected_length.unwrap_or_default(),
+            total
+        ));
+    }
+    cache
+        .lock()
+        .map_err(|_| "音频缓存状态不可用".to_string())?
+        .set_total_length(total);
+
+    Ok(DownloadedAudio {
+        cache,
+        mime_hint,
+        container_hint,
+        bytes: total,
+    })
+}
+
+fn parse_resolve_response(
+    response_json: &str,
+    quality_id: &str,
+) -> Result<ResolvedKugouUrl, String> {
+    let parsed: Value = serde_json::from_str(response_json)
+        .map_err(|error| format!("酷狗播放地址解析响应无效：{error}"))?;
+    let normalized =
+        aurora_core::provider::parse_media_info_response("kg", quality_id, response_json, now_ms())
+            .map_err(|error| format!("酷狗播放地址解析失败：{error}"))?;
+    let normalized: Value = serde_json::from_str(&normalized)
+        .map_err(|error| format!("酷狗播放地址解析结果无效：{error}"))?;
+    if normalized.get("isSuccess").and_then(Value::as_bool) != Some(true) {
+        let reason = normalized
+            .get("rejectReason")
+            .and_then(Value::as_str)
+            .unwrap_or("获取播放地址失败");
+        return Err(reason.to_string());
+    }
+    if normalized
+        .get("encryptionInfo")
+        .and_then(|value| value.get("isEncrypt"))
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        return Err("该酷狗音源为加密流，当前 Rust 播放器暂不支持".to_string());
+    }
+    let url_value = normalized
+        .get("playUrl")
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .ok_or_else(|| "酷狗播放地址为空".to_string())?;
+    let url = Url::parse(url_value).map_err(|error| format!("酷狗播放地址无效：{error}"))?;
+    validate_http_url(&url)?;
+    if parsed
+        .get("ekey")
+        .and_then(Value::as_str)
+        .is_some_and(|key| !key.is_empty() && key != "null")
+    {
+        return Err("该酷狗音源为加密流，当前 Rust 播放器暂不支持".to_string());
+    }
+
+    Ok(ResolvedKugouUrl {
+        container_hint: infer_container(&url, None),
+        url,
+        mime_hint: None,
+        quality_id: quality_id.to_string(),
+    })
+}
+
+fn validate_http_url(url: &Url) -> Result<(), String> {
+    if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+        return Err("音频地址只允许 HTTP 或 HTTPS URL".to_string());
+    }
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err("音频地址不能包含内嵌凭据".to_string());
+    }
+    Ok(())
+}
+
+fn validate_redirect(original: &Url, final_url: &Url) -> Result<(), String> {
+    validate_http_url(final_url)?;
+    if original.scheme() == "https" && final_url.scheme() != "https" {
+        return Err("音频服务器将 HTTPS 请求重定向到了不安全的 HTTP 地址".to_string());
+    }
+    Ok(())
+}
+
+fn get_audio_response(agent: &Agent, initial_url: &Url) -> Result<Response, String> {
+    let mut current_url = initial_url.clone();
+    for redirect_count in 0..=5 {
+        validate_http_url(&current_url)?;
+        let response = agent
+            .get(current_url.as_str())
+            .set("Accept", "audio/*,application/octet-stream;q=0.9,*/*;q=0.5")
+            .call()
+            .map_err(|error| format!("酷狗音频下载请求失败：{error}"))?;
+        if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
+            return Ok(response);
+        }
+        if redirect_count == 5 {
+            return Err("音频服务器重定向次数过多".to_string());
+        }
+        let location = response
+            .header("Location")
+            .ok_or_else(|| "音频服务器重定向缺少 Location".to_string())?;
+        let next_url = current_url
+            .join(location)
+            .map_err(|error| format!("音频服务器重定向 URL 无效：{error}"))?;
+        validate_redirect(&current_url, &next_url)?;
+        current_url = next_url;
+    }
+    Err("音频服务器重定向次数过多".to_string())
+}
+
+fn validate_download_size(current: u64, incoming: u64) -> Result<(), String> {
+    if incoming > MAX_AUDIO_BYTES || current.saturating_add(incoming) > MAX_AUDIO_BYTES {
+        Err(format!(
+            "音频文件超过 {} MiB 限制",
+            MAX_AUDIO_BYTES / (1024 * 1024)
+        ))
+    } else {
+        Ok(())
+    }
+}
+
+fn read_limited(mut reader: impl Read, max_bytes: u64) -> Result<Vec<u8>, String> {
+    let mut body = Vec::new();
+    reader
+        .by_ref()
+        .take(max_bytes.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|error| format!("读取网络响应失败：{error}"))?;
+    if body.len() as u64 > max_bytes {
+        return Err(format!("网络响应超过 {} 字节限制", max_bytes));
+    }
+    Ok(body)
+}
+
+fn infer_container(url: &Url, mime: Option<&str>) -> Option<String> {
+    let extension = Path::new(url.path())
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase);
+    extension.or_else(|| match mime? {
+        "audio/mpeg" | "audio/mp3" => Some("mp3".to_string()),
+        "audio/flac" | "audio/x-flac" => Some("flac".to_string()),
+        "audio/wav" | "audio/wave" | "audio/x-wav" => Some("wav".to_string()),
+        "audio/ogg" | "application/ogg" => Some("ogg".to_string()),
+        "audio/mp4" | "audio/x-m4a" => Some("m4a".to_string()),
+        "audio/aac" => Some("aac".to_string()),
+        _ => None,
+    })
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Cursor, Read, Write};
+    use std::net::TcpListener;
+    use std::thread;
+
+    fn serve_response(content_type: &str, body: Vec<u8>) -> Url {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let content_type = content_type.to_string();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        Url::parse(&format!("http://{address}/audio.wav")).unwrap()
+    }
+
+    #[test]
+    fn parses_successful_unencrypted_http_and_https_urls() {
+        for url in [
+            "https://cdn.example/song.flac",
+            "http://cdn.example/song.mp3",
+        ] {
+            let body = json!({ "code": 200, "url": url, "_cacheTTL": 600 }).to_string();
+            let parsed = parse_resolve_response(&body, "flac").unwrap();
+            assert_eq!(parsed.url.as_str(), url);
+            assert_eq!(parsed.quality_id, "flac");
+        }
+    }
+
+    #[test]
+    fn rejects_empty_hash_and_quality_before_network_access() {
+        assert!(resolve_kugou_url("", "flac").is_err());
+        assert!(resolve_kugou_url("ABCD", " ").is_err());
+    }
+
+    #[test]
+    fn rejects_failed_or_empty_resolver_results() {
+        let failed = r#"{"code":404,"message":"copyright restricted"}"#;
+        assert!(parse_resolve_response(failed, "320k")
+            .unwrap_err()
+            .contains("copyright restricted"));
+
+        let empty = r#"{"code":200,"url":""}"#;
+        assert!(parse_resolve_response(empty, "320k").is_err());
+    }
+
+    #[test]
+    fn rejects_unsafe_url_schemes_and_encrypted_streams() {
+        let unsafe_url = r#"{"code":200,"url":"file:///C:/music.mp3"}"#;
+        assert!(parse_resolve_response(unsafe_url, "320k").is_err());
+
+        let encrypted = r#"{"code":200,"url":"https://cdn.example/song.flac","ekey":"secret"}"#;
+        assert!(parse_resolve_response(encrypted, "flac")
+            .unwrap_err()
+            .contains("加密流"));
+    }
+
+    #[test]
+    fn https_redirect_cannot_downgrade_to_http() {
+        let original = Url::parse("https://cdn.example/audio.flac").unwrap();
+        let downgraded = Url::parse("http://cdn.example/audio.flac").unwrap();
+        let same_scheme = Url::parse("https://cdn.example/redirected.flac").unwrap();
+        assert!(validate_redirect(&original, &downgraded).is_err());
+        assert!(validate_redirect(&original, &same_scheme).is_ok());
+    }
+
+    #[test]
+    fn rejects_downloads_that_exceed_the_cap_without_overflow() {
+        assert!(validate_download_size(MAX_AUDIO_BYTES - 1, 1).is_ok());
+        assert!(validate_download_size(MAX_AUDIO_BYTES, 1).is_err());
+        assert!(validate_download_size(u64::MAX, 1).is_err());
+    }
+
+    #[test]
+    fn downloads_into_a_complete_seekable_stream_cache() {
+        let body = (0..=255).cycle().take(96 * 1024).collect::<Vec<_>>();
+        let url = serve_response("audio/wav", body.clone());
+        let resolved = ResolvedKugouUrl {
+            url,
+            mime_hint: None,
+            container_hint: None,
+            quality_id: "320k".to_string(),
+        };
+
+        let downloaded = download_audio(&resolved, "test-download", &AtomicBool::new(false))
+            .expect("local audio response should be cached");
+        assert_eq!(downloaded.bytes, body.len() as u64);
+        assert_eq!(downloaded.mime_hint.as_deref(), Some("audio/wav"));
+        assert_eq!(downloaded.container_hint.as_deref(), Some("wav"));
+        let cached = downloaded
+            .cache
+            .lock()
+            .unwrap()
+            .read_at(0, body.len())
+            .unwrap()
+            .expect("cache contains the complete response");
+        assert_eq!(cached, body);
+    }
+
+    #[test]
+    fn follows_valid_redirects_manually_with_automatic_redirects_disabled() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut first, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = first.read(&mut request);
+            write!(
+                first,
+                "HTTP/1.1 302 Found\r\nLocation: /final.wav\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+
+            let (mut second, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = second.read(&mut request);
+            let body = b"data";
+            write!(
+                second,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            second.write_all(body).unwrap();
+        });
+        let agent = ureq::AgentBuilder::new().redirects(0).build();
+        let initial = Url::parse(&format!("http://{address}/initial.wav")).unwrap();
+        let response = get_audio_response(&agent, &initial).unwrap();
+        assert_eq!(response.status(), 200);
+        assert!(response.get_url().ends_with("/final.wav"));
+    }
+
+    #[test]
+    fn rejects_oversized_content_length_before_reading_audio() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/mpeg\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                MAX_AUDIO_BYTES + 1
+            )
+            .unwrap();
+        });
+        let resolved = ResolvedKugouUrl {
+            url: Url::parse(&format!("http://{address}/oversized.mp3")).unwrap(),
+            mime_hint: None,
+            container_hint: None,
+            quality_id: "128k".to_string(),
+        };
+        let error = match download_audio(&resolved, "test-oversized", &AtomicBool::new(false)) {
+            Ok(_) => panic!("oversized content length must fail before downloading"),
+            Err(error) => error,
+        };
+        assert!(error.contains("超过"));
+    }
+
+    #[test]
+    fn bounded_reader_rejects_oversized_resolver_body() {
+        let bytes = vec![b'x'; 5];
+        assert!(read_limited(Cursor::new(bytes), 4).is_err());
+        assert_eq!(read_limited(Cursor::new(b"ok"), 2).unwrap(), b"ok");
+    }
+
+    #[test]
+    fn cancellation_prevents_network_download() {
+        let url = ResolvedKugouUrl {
+            url: Url::parse("https://cdn.example/song.mp3").unwrap(),
+            mime_hint: None,
+            container_hint: Some("mp3".to_string()),
+            quality_id: "320k".to_string(),
+        };
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            download_audio(&url, "cancelled", &cancelled),
+            Err(error) if error.contains("取消")
+        ));
+    }
+}

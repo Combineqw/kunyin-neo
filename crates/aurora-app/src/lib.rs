@@ -13,6 +13,7 @@ pub mod components;
 pub mod window;
 pub mod desktop_lyric_window;
 pub mod provider_search;
+pub mod remote_audio;
 
 pub use theme::{AppleTheme, ThemeMode, AppleColors, AppleMetrics};
 pub use state::{AppState, AppRoute, AppTrack, DspSettings};

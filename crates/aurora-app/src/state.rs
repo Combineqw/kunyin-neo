@@ -5,15 +5,19 @@
 //! - `aurora-library`: SQLite WAL + FTS5 local music storage
 //! - `aurora-audio`: WASAPI output capabilities and 10-band DSP controls
 
-use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-use aurora_audio::{NativePlaybackEngine, NativePlaybackSnapshot, NativePlaybackStatus};
+use crate::provider_search::{KgSearchResponse, KgSearchResult};
+use aurora_audio::{
+    DspPipelineConfig, NativeAudioSink, NativePlaybackEngine, NativePlaybackSnapshot,
+    NativePlaybackStatus, NativeSinkStatus,
+};
+use aurora_core::lyrics::{find_active_line, parse_lrc, LyricLine, LyricLineMatch};
 use aurora_library::{Library, Playlist, SongRecord};
 use aurora_player::{PlaybackSession, PlaybackSnapshot, PlaybackStatus};
-use aurora_core::lyrics::{find_active_line, parse_lrc, LyricLine, LyricLineMatch};
-use crate::provider_search::{KgSearchResponse, KgSearchResult};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
@@ -122,6 +126,39 @@ impl LocalPlaybackBackend for NativePlaybackEngine {
     }
 }
 
+impl LocalPlaybackBackend for NativeAudioSink {
+    fn play(&mut self) -> Result<(), String> {
+        NativeAudioSink::play(self)
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        NativeAudioSink::pause(self)
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        NativeAudioSink::stop(self)
+    }
+
+    fn seek(&mut self, position_ms: u64) -> Result<(), String> {
+        NativeAudioSink::seek_ms(self, position_ms)
+    }
+
+    fn snapshot(&self) -> NativePlaybackSnapshot {
+        native_sink_snapshot_to_playback(NativeAudioSink::snapshot(self))
+    }
+
+    fn set_volume(&self, volume: f32, muted: bool) {
+        NativeAudioSink::set_volume(self, volume, muted);
+    }
+
+    fn set_equalizer(&self, enabled: bool, bands: [f32; 10]) {
+        let mut config = NativeAudioSink::snapshot(self).dsp.config;
+        config.eq_enabled = enabled;
+        config.eq_gains_db = bands.map(f64::from);
+        NativeAudioSink::configure_dsp(self, config);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DspSettings {
@@ -174,6 +211,12 @@ pub struct AppState {
     pub kg_search_error: Option<String>,
     pub kg_search_total: usize,
     pub kg_search_has_next: bool,
+    pub kg_playback_generation: u64,
+    pub kg_playback_loading: bool,
+    pub kg_playback_error: Option<String>,
+    pub current_kg_track: Option<KgSearchResult>,
+    kg_playback_pending_id: Option<String>,
+    kg_playback_cancel: Option<Arc<AtomicBool>>,
     pub search_focused: bool,
     search_pending_high_surrogate: Option<u16>,
     pub library_offset: usize,
@@ -225,6 +268,12 @@ impl AppState {
             kg_search_error: None,
             kg_search_total: 0,
             kg_search_has_next: false,
+            kg_playback_generation: 0,
+            kg_playback_loading: false,
+            kg_playback_error: None,
+            current_kg_track: None,
+            kg_playback_pending_id: None,
+            kg_playback_cancel: None,
             search_focused: false,
             search_pending_high_surrogate: None,
             library_offset: 0,
@@ -452,6 +501,8 @@ impl AppState {
         let Some(track) = queue.get(queue_index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
+        self.invalidate_kg_playback_request();
+        self.current_kg_track = None;
         drop(self.local_playback.take());
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
@@ -475,7 +526,133 @@ impl AppState {
         Ok(())
     }
 
+    fn invalidate_kg_playback_request(&mut self) {
+        if let Some(cancel) = self.kg_playback_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.kg_playback_generation = self.kg_playback_generation.wrapping_add(1);
+        self.kg_playback_loading = false;
+        self.kg_playback_pending_id = None;
+    }
+
+    pub fn begin_kg_playback(
+        &mut self,
+        index: usize,
+    ) -> Option<(u64, KgSearchResult, Arc<AtomicBool>)> {
+        self.invalidate_kg_playback_request();
+        let Some(track) = self.kg_search_results.get(index).cloned() else {
+            self.kg_playback_error = Some("酷狗搜索结果已失效".to_string());
+            return None;
+        };
+        if track.hash.trim().is_empty() {
+            self.kg_playback_error = Some("酷狗曲目缺少播放标识".to_string());
+            return None;
+        }
+        if track.quality_ids.is_empty() {
+            self.kg_playback_error = Some("该酷狗曲目没有可用的播放音质".to_string());
+            return None;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.kg_playback_pending_id = Some(track.id.clone());
+        self.kg_playback_cancel = Some(Arc::clone(&cancel));
+        self.kg_playback_loading = true;
+        self.kg_playback_error = None;
+        Some((self.kg_playback_generation, track, cancel))
+    }
+
+    pub fn apply_kg_playback(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        result: Result<crate::remote_audio::DownloadedAudio, String>,
+    ) -> bool {
+        let is_current = generation == self.kg_playback_generation
+            && self.kg_playback_pending_id.as_deref() == Some(result_id)
+            && self
+                .kg_playback_cancel
+                .as_ref()
+                .is_some_and(|cancel| !cancel.load(Ordering::Acquire));
+        if !is_current {
+            return false;
+        }
+
+        self.kg_playback_cancel = None;
+        self.kg_playback_pending_id = None;
+        self.kg_playback_loading = false;
+        let track = self
+            .kg_search_results
+            .iter()
+            .find(|track| track.id == result_id)
+            .cloned();
+        let Some(track) = track else {
+            self.kg_playback_error = Some("酷狗搜索结果已失效".to_string());
+            return false;
+        };
+        let downloaded = match result {
+            Ok(downloaded) => downloaded,
+            Err(error) => {
+                self.kg_playback_error = Some(error.clone());
+                self.playback_error = Some(error);
+                return true;
+            }
+        };
+
+        let app_track = AppTrack {
+            id: stable_kg_track_id(&track.id, &track.hash),
+            source: "kg".to_string(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_ms: track.duration_ms,
+            cover_url: None,
+            file_path: None,
+        };
+        let dsp_config = DspPipelineConfig {
+            eq_enabled: self.dsp.enabled,
+            eq_gains_db: self.dsp.bands.map(f64::from),
+            replay_gain_db: Some(f64::from(self.dsp.replay_gain_db)),
+            volume: self.volume,
+            muted: self.muted,
+            limiter_enabled: true,
+        };
+        let sink = NativeAudioSink::new(
+            format!("kg-{}", track.hash.to_ascii_lowercase()),
+            downloaded.cache,
+            downloaded.container_hint,
+            downloaded.mime_hint,
+            Some(dsp_config),
+            false,
+        );
+        drop(self.local_playback.take());
+        self.player_session.pause();
+        let mut backend: Box<dyn LocalPlaybackBackend> = Box::new(sink);
+        backend.set_volume(self.volume, self.muted);
+        backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        if let Err(error) = backend.play() {
+            self.kg_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            return true;
+        }
+
+        let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
+        self.current_track = Some(app_track);
+        self.current_kg_track = Some(track.clone());
+        self.queue.clear();
+        self.queue_index = 0;
+        self.auto_advance_failure_index = None;
+        self.player_session
+            .load(format!("kg:{}", track.id), duration_ms);
+        self.player_session.play();
+        self.local_playback = Some(backend);
+        self.playback_error = None;
+        self.set_lyric_lines(Vec::new());
+        true
+    }
+
     pub fn play_queue_at(&mut self, queue: Vec<AppTrack>, index: usize) -> Result<(), String> {
+        self.invalidate_kg_playback_request();
+        self.current_kg_track = None;
         let Some(track) = queue.get(index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
@@ -500,6 +677,8 @@ impl AppState {
         queue_index: usize,
         track: AppTrack,
     ) {
+        self.invalidate_kg_playback_request();
+        self.current_kg_track = None;
         drop(self.local_playback.take());
         self.playback_error = None;
         self.queue = queue;
@@ -513,6 +692,9 @@ impl AppState {
     }
 
     fn play_queue_index(&mut self, index: usize) -> Result<(), String> {
+        if self.current_kg_track.is_some() {
+            return Err("酷狗远程曲目不属于本地播放队列".to_string());
+        }
         let Some(track) = self.queue.get(index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
@@ -533,6 +715,9 @@ impl AppState {
     }
 
     pub fn next_track(&mut self) -> Result<bool, String> {
+        if self.current_kg_track.is_some() {
+            return Ok(false);
+        }
         let Some(next_index) = self.queue_index.checked_add(1) else {
             return Ok(false);
         };
@@ -549,6 +734,24 @@ impl AppState {
     }
 
     pub fn previous_track(&mut self) -> Result<bool, String> {
+        if self.current_kg_track.is_some() {
+            let position_ms = self
+                .local_playback
+                .as_ref()
+                .map(|backend| backend.snapshot().position_ms)
+                .unwrap_or_else(|| self.player_session.snapshot().position_ms);
+            if position_ms <= 3_000 {
+                return Ok(false);
+            }
+            let Some(backend) = self.local_playback.as_mut() else {
+                return Ok(false);
+            };
+            backend.seek(0)?;
+            backend.play()?;
+            let snapshot = backend.snapshot();
+            self.sync_local_snapshot(snapshot);
+            return Ok(true);
+        }
         if self.queue.is_empty() {
             return Ok(false);
         }
@@ -661,6 +864,7 @@ impl AppState {
     }
 
     fn invalidate_kg_search(&mut self) {
+        self.invalidate_kg_playback_request();
         self.kg_search_generation = self.kg_search_generation.wrapping_add(1);
         self.kg_search_status = KgSearchStatus::Idle;
         self.kg_search_error = None;
@@ -819,14 +1023,20 @@ impl AppState {
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
         if let Some(backend) = self.local_playback.as_mut() {
             let status = backend.snapshot().status;
-            let action = match status {
-                NativePlaybackStatus::Playing => backend.pause(),
-                NativePlaybackStatus::Ended => backend.stop().and_then(|()| backend.play()),
-                NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => backend.play(),
-                NativePlaybackStatus::Error => Err(backend
-                    .snapshot()
-                    .last_error
-                    .unwrap_or_else(|| "音频解码发生错误".to_string())),
+            let remote_ended = self.current_kg_track.is_some()
+                && status == NativePlaybackStatus::Ended;
+            let action = if remote_ended {
+                backend.seek(0).and_then(|()| backend.play())
+            } else {
+                match status {
+                    NativePlaybackStatus::Playing => backend.pause(),
+                    NativePlaybackStatus::Ended => backend.stop().and_then(|()| backend.play()),
+                    NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => backend.play(),
+                    NativePlaybackStatus::Error => Err(backend
+                        .snapshot()
+                        .last_error
+                        .unwrap_or_else(|| "音频解码发生错误".to_string())),
+                }
             };
             if let Err(error) = action {
                 self.playback_error = Some(error);
@@ -965,8 +1175,12 @@ impl AppState {
     }
 
     pub fn stop_playback(&mut self) -> Result<(), String> {
+        self.invalidate_kg_playback_request();
         if let Some(backend) = self.local_playback.as_mut() {
             backend.stop()?;
+            if self.current_kg_track.is_some() {
+                backend.seek(0)?;
+            }
         }
         self.player_session.stop();
         self.playback_error = None;
@@ -974,6 +1188,7 @@ impl AppState {
     }
 
     pub fn shutdown_playback(&mut self) {
+        self.invalidate_kg_playback_request();
         drop(self.local_playback.take());
         self.player_session.pause();
     }
@@ -1115,6 +1330,38 @@ fn stable_local_track_id(path: &Path) -> i64 {
     (hash & i64::MAX as u64).max(1) as i64
 }
 
+fn stable_kg_track_id(id: &str, hash: &str) -> i64 {
+    let mut value = 0xcbf29ce484222325u64;
+    for byte in id.bytes().chain(hash.bytes()) {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(0x100000001b3);
+    }
+    (value & i64::MAX as u64).max(1) as i64
+}
+
+fn native_sink_snapshot_to_playback(
+    snapshot: aurora_audio::NativeSinkSnapshot,
+) -> NativePlaybackSnapshot {
+    NativePlaybackSnapshot {
+        status: match snapshot.status {
+            NativeSinkStatus::Idle => NativePlaybackStatus::Idle,
+            NativeSinkStatus::Buffering | NativeSinkStatus::Playing => {
+                NativePlaybackStatus::Playing
+            }
+            NativeSinkStatus::Paused => NativePlaybackStatus::Paused,
+            NativeSinkStatus::Ended => NativePlaybackStatus::Ended,
+            NativeSinkStatus::Error => NativePlaybackStatus::Error,
+        },
+        last_error: snapshot.last_error,
+        position_ms: snapshot.position_ms,
+        duration_ms: snapshot.duration_ms,
+        format: snapshot.output_format,
+        device_name: snapshot.device_name,
+        queued_frames: snapshot.queued_frames,
+        dropped_frames: snapshot.dropped_frames,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1182,6 +1429,19 @@ mod tests {
             duration_ms,
             cover_url: None,
             file_path: None,
+        }
+    }
+
+    fn test_kg_track(id: &str) -> KgSearchResult {
+        KgSearchResult {
+            id: id.to_string(),
+            hash: format!("{id}-hash"),
+            title: format!("KG {id}"),
+            artist: "KG Artist".to_string(),
+            album: "KG Album".to_string(),
+            duration_ms: 180_000,
+            quality: "320K".to_string(),
+            quality_ids: vec!["320k".to_string(), "128k".to_string()],
         }
     }
 
@@ -1303,6 +1563,94 @@ mod tests {
         assert!(state.kg_search_has_next);
         assert!(state.filtered_search_results().is_empty());
         assert_eq!(state.search_empty_state(), None);
+    }
+
+    #[test]
+    fn kg_playback_cancels_previous_intent_and_rejects_stale_completion() {
+        let mut state = AppState::new();
+        state.kg_search_results = vec![test_kg_track("one")];
+
+        let (old_generation, _, old_cancel) = state.begin_kg_playback(0).unwrap();
+        let (generation, track, cancel) = state.begin_kg_playback(0).unwrap();
+        assert!(old_cancel.load(Ordering::Acquire));
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_ne!(old_generation, generation);
+        assert!(!state.apply_kg_playback(old_generation, "one", Err("stale".to_string())));
+        assert!(state.kg_playback_loading);
+
+        assert!(state.apply_kg_playback(generation, &track.id, Err("解析失败".to_string())));
+        assert!(!state.kg_playback_loading);
+        assert_eq!(state.kg_playback_error.as_deref(), Some("解析失败"));
+        assert_eq!(state.playback_error.as_deref(), Some("解析失败"));
+    }
+
+    #[test]
+    fn kg_playback_requires_hash_and_quality_before_starting() {
+        let mut state = AppState::new();
+        let mut track = test_kg_track("empty");
+        track.hash.clear();
+        track.quality_ids.clear();
+        state.kg_search_results.push(track);
+
+        assert!(state.begin_kg_playback(0).is_none());
+        assert!(!state.kg_playback_loading);
+        assert!(state.kg_playback_error.is_some());
+    }
+
+    #[test]
+    fn remote_backend_snapshot_mapping_and_previous_replay_are_consistent() {
+        let snapshot = native_sink_snapshot_to_playback(aurora_audio::NativeSinkSnapshot {
+            sink_id: "kg-test".to_string(),
+            status: NativeSinkStatus::Buffering,
+            position_ms: 2_500,
+            duration_ms: Some(180_000),
+            source_format: None,
+            output_format: PcmFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            },
+            queued_frames: 128,
+            dropped_frames: 3,
+            device_name: Some("virtual".to_string()),
+            dsp: aurora_audio::DspPipelineSnapshot {
+                format: PcmFormat {
+                    sample_rate: 48_000,
+                    channels: 2,
+                },
+                config: DspPipelineConfig::default(),
+                eq_active: false,
+                current_gain_linear: 1.0,
+                replay_gain_linear: 1.0,
+                peak_level: 0.0,
+            },
+            underflow_count: 0,
+            is_virtual: true,
+            is_exclusive: false,
+            last_error: None,
+        });
+        assert_eq!(snapshot.status, NativePlaybackStatus::Playing);
+        assert_eq!(snapshot.position_ms, 2_500);
+        assert_eq!(snapshot.duration_ms, Some(180_000));
+        assert_eq!(snapshot.format.sample_rate, 48_000);
+
+        let mut state = AppState::new();
+        state.current_kg_track = Some(test_kg_track("remote"));
+        state.player_session.load("kg:remote", 180_000);
+        let (backend, backend_snapshot) = FakeBackend::new(180_000);
+        backend_snapshot.lock().unwrap().position_ms = 4_500;
+        backend_snapshot.lock().unwrap().status = NativePlaybackStatus::Playing;
+        state.local_playback = Some(Box::new(backend));
+
+        assert!(state.previous_track().unwrap());
+        assert!(state.queue.is_empty());
+        assert_eq!(
+            state.local_playback.as_ref().unwrap().snapshot().position_ms,
+            0
+        );
+        assert_eq!(
+            state.local_playback.as_ref().unwrap().snapshot().status,
+            NativePlaybackStatus::Playing
+        );
     }
 
     #[test]

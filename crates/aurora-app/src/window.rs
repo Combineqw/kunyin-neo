@@ -69,6 +69,12 @@ pub mod win32 {
         result: Result<crate::provider_search::KgSearchResponse, String>,
     }
     static PENDING_KG_SEARCHES: Mutex<Vec<KgSearchCompletion>> = Mutex::new(Vec::new());
+    struct KgPlaybackCompletion {
+        generation: u64,
+        result_id: String,
+        result: Result<crate::remote_audio::DownloadedAudio, String>,
+    }
+    static PENDING_KG_PLAYBACKS: Mutex<Vec<KgPlaybackCompletion>> = Mutex::new(Vec::new());
 
     fn kg_search_total_rect(width: i32) -> RECT {
         RECT {
@@ -83,6 +89,7 @@ pub mod win32 {
     const TIMER_ID_KG_SEARCH: usize = 1002;
     const WM_APP_DIRECTORY_SCAN_COMPLETE: u32 = 0x8001;
     const WM_APP_KG_SEARCH_COMPLETE: u32 = 0x8002;
+    const WM_APP_KG_PLAYBACK_COMPLETE: u32 = 0x8003;
     const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
 
     struct ClipboardGuard;
@@ -201,6 +208,10 @@ pub mod win32 {
                 finish_kg_search(hwnd, wparam as u64);
                 0
             }
+            WM_APP_KG_PLAYBACK_COMPLETE => {
+                finish_kg_playback(hwnd, wparam as u64);
+                0
+            }
             WM_KEYDOWN => {
                 let mut handled_search_key = false;
                 let mut search_has_focus = false;
@@ -300,6 +311,9 @@ pub mod win32 {
                 KillTimer(hwnd, TIMER_ID_PLAYBACK);
                 KillTimer(hwnd, TIMER_ID_KG_SEARCH);
                 if let Ok(mut pending) = PENDING_KG_SEARCHES.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_KG_PLAYBACKS.lock() {
                     pending.clear();
                 }
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
@@ -581,6 +595,94 @@ pub mod win32 {
                     app.state.apply_kg_search_result(
                         generation,
                         &completion.query,
+                        completion.result,
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn start_kg_playback(
+        hwnd: HWND,
+        generation: u64,
+        track: crate::provider_search::KgSearchResult,
+        cancelled: std::sync::Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let window_handle = hwnd as isize;
+        thread::Builder::new()
+            .name("kg-remote-playback".to_string())
+            .spawn(move || {
+                let mut last_error = "酷狗结果没有可用音质档".to_string();
+                let mut downloaded = None;
+                for quality in &track.quality_ids {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let result = crate::remote_audio::resolve_kugou_url(&track.hash, quality)
+                        .and_then(|resolved| {
+                            crate::remote_audio::download_audio(
+                                &resolved,
+                                &format!("kg-{generation}"),
+                                &cancelled,
+                            )
+                        });
+                    match result {
+                        Ok(audio) => {
+                            downloaded = Some(audio);
+                            break;
+                        }
+                        Err(error) => last_error = error,
+                    }
+                }
+                let result = downloaded.ok_or(last_error);
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                let stored = PENDING_KG_PLAYBACKS
+                    .lock()
+                    .map(|mut pending| {
+                        pending.push(KgPlaybackCompletion {
+                            generation,
+                            result_id: track.id,
+                            result,
+                        });
+                    })
+                    .is_ok();
+                if !stored {
+                    return;
+                }
+                if unsafe {
+                    PostMessageW(
+                        window_handle as HWND,
+                        WM_APP_KG_PLAYBACK_COMPLETE,
+                        generation as usize,
+                        0,
+                    )
+                } == 0
+                {
+                    if let Ok(mut pending) = PENDING_KG_PLAYBACKS.lock() {
+                        pending.retain(|item| item.generation != generation);
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| format!("无法启动酷狗在线播放：{error}"))
+    }
+
+    unsafe fn finish_kg_playback(hwnd: HWND, generation: u64) {
+        let completion = PENDING_KG_PLAYBACKS.lock().ok().and_then(|mut pending| {
+            pending
+                .iter()
+                .position(|item| item.generation == generation)
+                .map(|index| pending.remove(index))
+        });
+        if let Some(completion) = completion {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_kg_playback(
+                        generation,
+                        &completion.result_id,
                         completion.result,
                     );
                 }
@@ -961,6 +1063,30 @@ pub mod win32 {
                             }
                         }
                         if app.state.search_source_tab == SearchSourceTab::Kg {
+                            if x >= 230 && y >= 176 && y < win_height - 90 {
+                                let row_y = y - 176;
+                                let row_idx = (row_y / 48) as usize;
+                                if row_y % 48 < 44 {
+                                    if let Some((generation, track, cancelled)) =
+                                        app.state.begin_kg_playback(row_idx)
+                                    {
+                                        let result_id = track.id.clone();
+                                        if let Err(error) = start_kg_playback(
+                                            hwnd,
+                                            generation,
+                                            track,
+                                            cancelled,
+                                        ) {
+                                            app.state.apply_kg_playback(
+                                                generation,
+                                                &result_id,
+                                                Err(error),
+                                            );
+                                        }
+                                    }
+                                    InvalidateRect(hwnd, null(), 0);
+                                }
+                            }
                             return;
                         }
                         // Results rows
@@ -2364,7 +2490,12 @@ pub mod win32 {
         DrawTextW(mem_dc, to_wide(current_title).as_ptr(), -1, &mut t_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
         SelectObject(mem_dc, font_small);
-        let playback_error = app.and_then(|app| app.state.playback_error.as_deref());
+        let playback_error = app.and_then(|app| {
+            app.state
+                .kg_playback_error
+                .as_deref()
+                .or(app.state.playback_error.as_deref())
+        });
         SetTextColor(
             mem_dc,
             if playback_error.is_some() {
@@ -2381,6 +2512,10 @@ pub mod win32 {
         };
         let artist_or_error = playback_error
             .map(|error| format!("播放错误: {}", error.chars().take(24).collect::<String>()))
+            .or_else(|| {
+                app.filter(|app| app.state.kg_playback_loading)
+                    .map(|_| "正在解析并缓存酷狗音频".to_string())
+            })
             .unwrap_or_else(|| current_artist.to_string());
         DrawTextW(mem_dc, to_wide(&artist_or_error).as_ptr(), -1, &mut a_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
