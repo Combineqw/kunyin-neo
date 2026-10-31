@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
+use aurora_audio::{NativePlaybackEngine, NativePlaybackSnapshot, NativePlaybackStatus};
 use aurora_library::{Library, Playlist, SongRecord};
 use aurora_player::{PlaybackSession, PlaybackSnapshot, PlaybackStatus};
 use aurora_core::lyrics::{find_active_line, parse_lrc, LyricLine, LyricLineMatch};
@@ -63,6 +64,41 @@ impl AppTrack {
     }
 }
 
+pub trait LocalPlaybackBackend: Send {
+    fn play(&mut self) -> Result<(), String>;
+    fn pause(&mut self) -> Result<(), String>;
+    fn stop(&mut self) -> Result<(), String>;
+    fn seek(&mut self, position_ms: u64) -> Result<(), String>;
+    fn snapshot(&self) -> NativePlaybackSnapshot;
+    fn set_volume(&self, volume: f32, muted: bool);
+}
+
+impl LocalPlaybackBackend for NativePlaybackEngine {
+    fn play(&mut self) -> Result<(), String> {
+        NativePlaybackEngine::play(self).map_err(|error| error.to_string())
+    }
+
+    fn pause(&mut self) -> Result<(), String> {
+        NativePlaybackEngine::pause(self).map_err(|error| error.to_string())
+    }
+
+    fn stop(&mut self) -> Result<(), String> {
+        NativePlaybackEngine::stop(self).map_err(|error| error.to_string())
+    }
+
+    fn seek(&mut self, position_ms: u64) -> Result<(), String> {
+        NativePlaybackEngine::seek(self, position_ms).map_err(|error| error.to_string())
+    }
+
+    fn snapshot(&self) -> NativePlaybackSnapshot {
+        NativePlaybackEngine::snapshot(self)
+    }
+
+    fn set_volume(&self, volume: f32, muted: bool) {
+        NativePlaybackEngine::set_volume(self, volume, muted);
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DspSettings {
@@ -98,6 +134,8 @@ pub struct AppState {
     pub queue: Vec<AppTrack>,
     pub queue_index: usize,
     pub player_session: PlaybackSession,
+    pub local_playback: Option<Box<dyn LocalPlaybackBackend>>,
+    pub playback_error: Option<String>,
     pub volume: f32,
     pub muted: bool,
     pub library: Option<Arc<Mutex<Library>>>,
@@ -136,6 +174,8 @@ impl AppState {
             queue: Vec::new(),
             queue_index: 0,
             player_session: PlaybackSession::default(),
+            local_playback: None,
+            playback_error: None,
             volume: 0.85,
             muted: false,
             library: None,
@@ -196,6 +236,96 @@ impl AppState {
         Self::with_library_path(local_app_data.join("KunyinNeo").join("library.sqlite3"))
     }
 
+    pub fn open_local_file(&mut self, path: &Path) -> Result<AppTrack, String> {
+        let path = path
+            .canonicalize()
+            .map_err(|error| format!("无法访问音频文件：{error}"))?;
+        let engine = NativePlaybackEngine::open(&path)
+            .map_err(|error| format!("无法打开音频或默认输出设备：{error}"))?;
+        let engine_snapshot = engine.snapshot();
+        let metadata = aurora_core::metadata::read_audio_tags(&path)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let fallback_title = path
+            .file_stem()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.trim().is_empty())
+            .unwrap_or("未知曲目");
+        let track = AppTrack {
+            id: stable_local_track_id(&path),
+            source: "local".to_string(),
+            title: metadata.title.unwrap_or_else(|| fallback_title.to_string()),
+            artist: metadata.artist.unwrap_or_else(|| "未知歌手".to_string()),
+            album: metadata.album.unwrap_or_else(|| "本地文件".to_string()),
+            duration_ms: engine_snapshot
+                .duration_ms
+                .or(metadata.duration)
+                .unwrap_or(0),
+            cover_url: None,
+            file_path: Some(path.to_string_lossy().into_owned()),
+        };
+
+        let song_json = serde_json::json!({
+            "id": track.id,
+            "type": track.source,
+            "title": track.title,
+            "artist": track.artist,
+            "album": track.album,
+            "duration": track.duration_ms,
+            "path": track.file_path,
+        });
+        let song = SongRecord::from_json(song_json.to_string())
+            .map_err(|error| format!("无法保存曲库记录：{error}"))?;
+        let library = self
+            .library
+            .as_ref()
+            .ok_or_else(|| "本地曲库尚未初始化".to_string())?;
+        library
+            .lock()
+            .map_err(|_| "本地曲库当前不可用".to_string())?
+            .upsert_song(&song)
+            .map_err(|error| format!("无法保存曲库记录：{error}"))?;
+
+        self.library_model.upsert_track(track.clone());
+        if !self
+            .current_tracks
+            .iter()
+            .any(|existing| existing.source == track.source && existing.id == track.id)
+        {
+            self.current_tracks.push(track.clone());
+        }
+        self.start_local_playback(track.clone(), Box::new(engine))?;
+        Ok(track)
+    }
+
+    pub fn start_local_playback(
+        &mut self,
+        track: AppTrack,
+        mut backend: Box<dyn LocalPlaybackBackend>,
+    ) -> Result<(), String> {
+        drop(self.local_playback.take());
+        self.player_session.pause();
+        backend.set_volume(self.volume, self.muted);
+        if let Err(error) = backend.play() {
+            self.playback_error = Some(error.clone());
+            return Err(error);
+        }
+
+        let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
+        self.current_track = Some(track.clone());
+        self.queue = vec![track.clone()];
+        self.queue_index = 0;
+        self.player_session
+            .load(format!("{}:{}", track.source, track.id), duration_ms);
+        self.player_session.play();
+        self.local_playback = Some(backend);
+        self.playback_error = None;
+        self.lyrics_lines.clear();
+        self.active_lyric = None;
+        Ok(())
+    }
+
     pub fn navigate_to(&mut self, route: AppRoute) {
         self.current_route = route;
         self.refresh_route_data();
@@ -206,6 +336,12 @@ impl AppState {
         let Ok(lib) = lib_arc.lock() else { return };
 
         match self.current_route {
+            AppRoute::Library => {
+                if let Ok(records) = lib.list_songs(5_000, 0) {
+                    self.library_model
+                        .replace_tracks(records.iter().map(AppTrack::from_song_record).collect());
+                }
+            }
             AppRoute::Trial => {
                 if let Ok(Some(trial_id)) = lib.system_playlist_id(aurora_library::SYSTEM_KIND_TRIAL) {
                     if let Ok(records) = lib.query_playlist_songs(trial_id) {
@@ -246,6 +382,22 @@ impl AppState {
     }
 
     pub fn play_track(&mut self, track: AppTrack) {
+        if let Some(path) = track.file_path.as_deref() {
+            match NativePlaybackEngine::open(path) {
+                Ok(engine) => {
+                    if let Err(error) = self.start_local_playback(track, Box::new(engine)) {
+                        self.playback_error = Some(error);
+                    }
+                }
+                Err(error) => {
+                    self.playback_error = Some(format!("无法打开本地音频：{error}"));
+                }
+            }
+            return;
+        }
+
+        drop(self.local_playback.take());
+        self.playback_error = None;
         let duration = track.duration_ms;
         let track_id = format!("{}:{}", track.source, track.id);
         self.current_track = Some(track);
@@ -254,6 +406,27 @@ impl AppState {
     }
 
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
+        if let Some(backend) = self.local_playback.as_mut() {
+            let status = backend.snapshot().status;
+            let action = match status {
+                NativePlaybackStatus::Playing => backend.pause(),
+                NativePlaybackStatus::Ended => backend.stop().and_then(|()| backend.play()),
+                NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => backend.play(),
+                NativePlaybackStatus::Error => Err(backend
+                    .snapshot()
+                    .last_error
+                    .unwrap_or_else(|| "音频解码发生错误".to_string())),
+            };
+            if let Err(error) = action {
+                self.playback_error = Some(error);
+                self.player_session.pause();
+                return PlaybackStatus::Paused;
+            }
+            let snapshot = backend.snapshot();
+            self.sync_local_snapshot(snapshot);
+            return self.player_session.snapshot().status;
+        }
+
         let status = self.player_session.snapshot().status;
         match status {
             PlaybackStatus::Playing => {
@@ -272,6 +445,20 @@ impl AppState {
     }
 
     pub fn seek_to(&mut self, position_ms: u64) -> PlaybackSnapshot {
+        if let Some(backend) = self.local_playback.as_mut() {
+            if let Err(error) = backend.seek(position_ms) {
+                self.playback_error = Some(error);
+            }
+            if let Some(snapshot) = self
+                .local_playback
+                .as_ref()
+                .map(|backend| backend.snapshot())
+            {
+                self.sync_local_snapshot(snapshot);
+            }
+            return self.player_session.snapshot();
+        }
+
         let snap = self.player_session.seek(position_ms);
         if !self.lyrics_lines.is_empty() {
             self.active_lyric = find_active_line(&self.lyrics_lines, snap.position_ms);
@@ -280,6 +467,18 @@ impl AppState {
     }
 
     pub fn tick(&mut self, elapsed_ms: u64) -> PlaybackSnapshot {
+        if let Some(snapshot) = self
+            .local_playback
+            .as_ref()
+            .map(|backend| backend.snapshot())
+        {
+            self.sync_local_snapshot(snapshot);
+            self.mini_player.is_playing =
+                self.player_session.snapshot().status == PlaybackStatus::Playing;
+            self.mini_player.tick_rotation(elapsed_ms);
+            return self.player_session.snapshot();
+        }
+
         let snap = self.player_session.tick(elapsed_ms);
         if !self.lyrics_lines.is_empty() {
             self.active_lyric = find_active_line(&self.lyrics_lines, snap.position_ms);
@@ -321,11 +520,31 @@ impl AppState {
 
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
+        if let Some(backend) = self.local_playback.as_ref() {
+            backend.set_volume(self.volume, self.muted);
+        }
     }
 
     pub fn toggle_mute(&mut self) -> bool {
         self.muted = !self.muted;
+        if let Some(backend) = self.local_playback.as_ref() {
+            backend.set_volume(self.volume, self.muted);
+        }
         self.muted
+    }
+
+    pub fn stop_playback(&mut self) -> Result<(), String> {
+        if let Some(backend) = self.local_playback.as_mut() {
+            backend.stop()?;
+        }
+        self.player_session.stop();
+        self.playback_error = None;
+        Ok(())
+    }
+
+    pub fn shutdown_playback(&mut self) {
+        drop(self.local_playback.take());
+        self.player_session.pause();
     }
 
     pub fn toggle_window_mode(&mut self) -> WindowDisplayMode {
@@ -383,6 +602,44 @@ impl AppState {
     pub fn snapshot(&self) -> PlaybackSnapshot {
         self.player_session.snapshot()
     }
+
+    fn sync_local_snapshot(&mut self, snapshot: NativePlaybackSnapshot) {
+        let duration = self.player_session.snapshot().duration_ms;
+        match snapshot.status {
+            NativePlaybackStatus::Playing => {
+                self.player_session.seek(snapshot.position_ms.min(duration));
+                self.player_session.play();
+                self.playback_error = None;
+            }
+            NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => {
+                self.player_session.seek(snapshot.position_ms.min(duration));
+                self.player_session.pause();
+            }
+            NativePlaybackStatus::Ended => {
+                self.player_session.seek(duration);
+            }
+            NativePlaybackStatus::Error => {
+                self.player_session.seek(snapshot.position_ms.min(duration));
+                self.player_session.pause();
+                self.playback_error = snapshot.last_error;
+            }
+        }
+        if !self.lyrics_lines.is_empty() {
+            self.active_lyric = find_active_line(
+                &self.lyrics_lines,
+                self.player_session.snapshot().position_ms,
+            );
+        }
+    }
+}
+
+fn stable_local_track_id(path: &Path) -> i64 {
+    let mut hash = 0xcbf29ce484222325u64;
+    for byte in path.to_string_lossy().as_bytes() {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    (hash & i64::MAX as u64).max(1) as i64
 }
 
 #[cfg(test)]
@@ -431,7 +688,7 @@ mod tests {
             album: "Native Soundscapes".to_string(),
             duration_ms: 180_000,
             cover_url: None,
-            file_path: Some("C:/music/track.flac".to_string()),
+            file_path: None,
         };
 
         state.play_track(test_track.clone());

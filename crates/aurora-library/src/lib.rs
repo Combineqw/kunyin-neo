@@ -392,6 +392,21 @@ impl Library {
             .map_err(Into::into)
     }
 
+    pub fn list_songs(&self, limit: usize, offset: usize) -> Result<Vec<SongRecord>> {
+        let mut statement = self.connection.prepare(
+            "SELECT song_id, source, song_json FROM songs ORDER BY rowid DESC LIMIT ?1 OFFSET ?2",
+        )?;
+        let rows = statement.query_map(params![limit as i64, offset as i64], |row| {
+            Ok(SongRecord {
+                id: row.get(0)?,
+                source: row.get(1)?,
+                song_json: row.get(2)?,
+            })
+        })?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
+
     pub fn query_playlist_songs_raw(&self, playlist_id: i64) -> Result<Vec<RawPlaylistSong>> {
         let mut statement = self.connection.prepare(
             "SELECT s.song_json, ps.added_at, ps.position FROM playlist_songs ps

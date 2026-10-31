@@ -128,6 +128,24 @@ impl LibraryViewModel {
         model
     }
 
+    pub fn replace_tracks(&mut self, tracks: Vec<AppTrack>) {
+        self.tracks = tracks;
+        self.recompute_summaries();
+    }
+
+    pub fn upsert_track(&mut self, track: AppTrack) {
+        if let Some(existing) = self
+            .tracks
+            .iter_mut()
+            .find(|item| item.id == track.id && item.source == track.source)
+        {
+            *existing = track;
+        } else {
+            self.tracks.push(track);
+        }
+        self.recompute_summaries();
+    }
+
     pub fn new_with_samples() -> Self {
         let samples = vec![
             AppTrack {

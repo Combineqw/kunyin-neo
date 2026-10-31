@@ -19,12 +19,14 @@ pub mod win32 {
         HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
-        KillTimer, LoadCursorW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
+        KillTimer, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
         TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG,
-        SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_PAINT,
-        WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        MB_ICONERROR, MB_OK, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
+        WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     use crate::components::{EqPreset, LibraryCategoryTab, LibraryStats, PlayerBarView, SearchSourceTab, FREQUENCIES};
@@ -113,6 +115,8 @@ pub mod win32 {
                             InvalidateRect(hwnd, null(), 0);
                         }
                     }
+                } else if wparam == 0x4f && GetAsyncKeyState(0x11) < 0 {
+                    open_local_audio(hwnd);
                 }
                 0
             }
@@ -124,10 +128,55 @@ pub mod win32 {
             }
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_ID_PLAYBACK);
+                if let Ok(mut guard) = APP_INSTANCE.lock() {
+                    if let Some(app) = guard.as_mut() {
+                        app.state.shutdown_playback();
+                    }
+                }
                 PostQuitMessage(0);
                 0
             }
             _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    unsafe fn show_playback_error(hwnd: HWND, error: &str) {
+        let title = to_wide("无法播放本地音频");
+        let message = to_wide(error);
+        MessageBoxW(hwnd, message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+    }
+
+    unsafe fn open_local_audio(hwnd: HWND) {
+        let filter = to_wide(
+            "音频文件 (*.mp3;*.flac;*.wav;*.ogg;*.m4a)\0*.mp3;*.flac;*.wav;*.ogg;*.m4a\0所有文件 (*.*)\0*.*\0",
+        );
+        let mut file_buffer = [0u16; 32_768];
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.hwndOwner = hwnd;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrFile = file_buffer.as_mut_ptr();
+        dialog.nMaxFile = file_buffer.len() as u32;
+        dialog.Flags = 0x0000_1000 | 0x0000_0800;
+        if GetOpenFileNameW(&mut dialog) == 0 {
+            return;
+        }
+        let end = file_buffer.iter().position(|unit| *unit == 0).unwrap_or(0);
+        let path = String::from_utf16_lossy(&file_buffer[..end]);
+        let result = APP_INSTANCE
+            .lock()
+            .ok()
+            .and_then(|mut guard| {
+                guard
+                    .as_mut()
+                    .map(|app| app.state.open_local_file(std::path::Path::new(&path)))
+            })
+            .unwrap_or_else(|| Err("原生播放器状态当前不可用".to_string()));
+        match result {
+            Ok(_) => {
+                let _ = InvalidateRect(hwnd, null(), 0);
+            }
+            Err(error) => show_playback_error(hwnd, &error),
         }
     }
 
@@ -136,6 +185,11 @@ pub mod win32 {
         GetClientRect(hwnd, &mut rect);
         let win_width = rect.right;
         let win_height = rect.bottom;
+
+        if (530..=620).contains(&x) && (10..=42).contains(&y) {
+            open_local_audio(hwnd);
+            return;
+        }
 
         if let Ok(mut guard) = APP_INSTANCE.lock() {
             if let Some(app) = guard.as_mut() {
@@ -215,6 +269,22 @@ pub mod win32 {
 
                 // 2. Bottom PlayerBar (y: win_height - 80 .. win_height)
                 if y >= win_height - 80 {
+                    if (win_width - 112..=win_width - 52).contains(&x)
+                        && (win_height - 70..=win_height - 42).contains(&y)
+                    {
+                        let volume = ((x - (win_width - 112)) as f32 / 60.0).clamp(0.0, 1.0);
+                        app.state.set_volume(volume);
+                        InvalidateRect(hwnd, null(), 0);
+                        return;
+                    }
+                    if (win_width - 48..=win_width - 16).contains(&x)
+                        && (win_height - 70..=win_height - 42).contains(&y)
+                    {
+                        app.state.toggle_mute();
+                        InvalidateRect(hwnd, null(), 0);
+                        return;
+                    }
+
                     // Play/Pause button center: x = rect.right / 2, y = win_height - 52, radius = 22
                     let center_x = rect.right / 2;
                     let center_y = win_height - 52;
@@ -553,7 +623,10 @@ pub mod win32 {
         DrawTextW(mem_dc, to_wide("专辑").as_ptr(), -1, &mut c4, DT_LEFT | DT_SINGLELINE);
         DrawTextW(mem_dc, to_wide("时长").as_ptr(), -1, &mut c5, DT_RIGHT | DT_SINGLELINE);
 
-        let songs = get_sample_tracks();
+        let songs = app
+            .filter(|app| matches!(&app.state.current_route, AppRoute::Library))
+            .map(|app| app.state.library_model.filtered_tracks())
+            .unwrap_or_else(get_sample_tracks);
         let playing_title = app
             .and_then(|a| a.state.current_track.as_ref())
             .map(|t| t.title.as_str())
@@ -865,6 +938,27 @@ pub mod win32 {
             -1,
             &mut search_text_rect,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+
+        let open_brush = CreateSolidBrush(rgb(32, 32, 38));
+        let open_rect = RECT {
+            left: 530,
+            top: 12,
+            right: 620,
+            bottom: 40,
+        };
+        FillRect(mem_dc, &open_rect, open_brush);
+        DeleteObject(open_brush);
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(160, 160, 170));
+        let mut open_text_rect = open_rect;
+        let open_text = to_wide("打开本地音频");
+        DrawTextW(
+            mem_dc,
+            open_text.as_ptr(),
+            -1,
+            &mut open_text_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
 
         // Mini Player Toggle Pill in Toolbar (x: width - 570 .. width - 430)
@@ -1552,14 +1646,25 @@ pub mod win32 {
         DrawTextW(mem_dc, to_wide(current_title).as_ptr(), -1, &mut t_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
         SelectObject(mem_dc, font_small);
-        SetTextColor(mem_dc, rgb(140, 140, 150));
+        let playback_error = app.and_then(|app| app.state.playback_error.as_deref());
+        SetTextColor(
+            mem_dc,
+            if playback_error.is_some() {
+                rgb(255, 69, 58)
+            } else {
+                rgb(140, 140, 150)
+            },
+        );
         let mut a_name_rect = RECT {
             left: 82,
             top: height - 38,
             right: 320,
             bottom: height - 20,
         };
-        DrawTextW(mem_dc, to_wide(current_artist).as_ptr(), -1, &mut a_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
+        let artist_or_error = playback_error
+            .map(|error| format!("播放错误: {}", error.chars().take(24).collect::<String>()))
+            .unwrap_or_else(|| current_artist.to_string());
+        DrawTextW(mem_dc, to_wide(&artist_or_error).as_ptr(), -1, &mut a_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);
 
         // Playback Controls (Center)
         let center_x = width / 2;
@@ -1669,21 +1774,52 @@ pub mod win32 {
         FillRect(mem_dc, &bar_filled_rect, bar_fill);
         DeleteObject(bar_fill);
 
-        // Right Volume & Bit-Perfect indicator
+        // Right volume slider and mute control
         SelectObject(mem_dc, font_small);
         SetTextColor(mem_dc, rgb(160, 160, 170));
-        let mut vol_text_rect = RECT {
+        let volume = app.map(|a| a.state.volume).unwrap_or(0.85);
+        let muted = app.map(|a| a.state.muted).unwrap_or(false);
+        let mut vol_label_rect = RECT {
             left: width - 160,
-            top: height - 52,
-            right: width - 20,
-            bottom: height - 28,
+            top: height - 70,
+            right: width - 116,
+            bottom: height - 42,
         };
         DrawTextW(
             mem_dc,
-            to_wide("音量 85% · 独占直通").as_ptr(),
+            to_wide(&format!("{}%", (volume * 100.0).round() as u32)).as_ptr(),
             -1,
-            &mut vol_text_rect,
+            &mut vol_label_rect,
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+        );
+        let slider_bg = CreateSolidBrush(rgb(60, 60, 68));
+        let slider_rect = RECT {
+            left: width - 110,
+            top: height - 59,
+            right: width - 52,
+            bottom: height - 53,
+        };
+        FillRect(mem_dc, &slider_rect, slider_bg);
+        DeleteObject(slider_bg);
+        let slider_fill = CreateSolidBrush(rgb(10, 132, 255));
+        let filled_rect = RECT {
+            right: slider_rect.left + ((slider_rect.right - slider_rect.left) as f32 * volume) as i32,
+            ..slider_rect
+        };
+        FillRect(mem_dc, &filled_rect, slider_fill);
+        DeleteObject(slider_fill);
+        let mut mute_rect = RECT {
+            left: width - 48,
+            top: height - 70,
+            right: width - 16,
+            bottom: height - 42,
+        };
+        DrawTextW(
+            mem_dc,
+            to_wide(if muted { "静音" } else { "声音" }).as_ptr(),
+            -1,
+            &mut mute_rect,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
         );
 
         // Transfer Double-Buffered content to screen

@@ -137,7 +137,7 @@ impl KunyinApp {
             album: "Pure Native Hi-Res".to_string(),
             duration_ms: 240_000,
             cover_url: None,
-            file_path: Some("D:/music/sample.flac".to_string()),
+            file_path: None,
         };
         self.state.play_track(test_song);
         let snapshot = self.state.snapshot();
@@ -182,7 +182,7 @@ pub struct AppDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aurora_library::PlaylistOptions;
+    use aurora_library::{PlaylistOptions, SongRecord};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn temporary_library_path() -> std::path::PathBuf {
@@ -220,24 +220,38 @@ mod tests {
     fn app_library_persists_across_reopen() {
         let path = temporary_library_path();
         let app = KunyinApp::with_library_path(&path).expect("library should open");
-        let playlist_id = app
+        let library = app
             .state
             .library
             .as_ref()
             .expect("library should be initialized")
             .lock()
-            .expect("library lock should be available")
+            .expect("library lock should be available");
+        let playlist_id = library
             .create_playlist("重启后仍存在", 1, &PlaylistOptions::default())
             .expect("playlist should be saved");
         assert!(playlist_id > 0);
+        let song = SongRecord::from_json(
+            r#"{"id":777,"type":"local","title":"本地测试曲目","artist":"测试歌手","album":"测试专辑","duration":120000,"path":"C:/music/test.wav"}"#,
+        )
+        .expect("song record should be valid");
+        library.upsert_song(&song).expect("song should be saved");
+        drop(library);
         drop(app);
 
-        let reopened = KunyinApp::with_library_path(&path).expect("library should reopen");
+        let mut reopened = KunyinApp::with_library_path(&path).expect("library should reopen");
         assert!(reopened
             .state
             .playlists
             .iter()
             .any(|playlist| playlist.name == "重启后仍存在"));
+        reopened.state.navigate_to(AppRoute::Library);
+        assert!(reopened
+            .state
+            .library_model
+            .tracks
+            .iter()
+            .any(|track| track.id == 777 && track.title == "本地测试曲目"));
         drop(reopened);
 
         std::fs::remove_dir_all(path.parent().expect("database should have a parent"))
