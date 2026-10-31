@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77，共 27 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。已执行的负向对照记录至 **NC-102**；M77 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78，共 28 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。已执行的负向对照记录至 **NC-102**；M77、M78 未执行 NC。
 
 ---
 
@@ -27,6 +27,8 @@ M75（代码提交 `a251124`）补齐退出心动模式的失效入口：`cycleP
 M76（代码提交 `28d4361`）让 Rust app 正常启动使用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3`，并新增关闭/重开后的歌单持久化测试。app 测试 26/26、`clippy -D warnings` 与 `--self-check` 通过；NC-102 将路径构造退化为内存库后持久化测试变红。该纵切不包含 Electron 用户库迁移、文件选择或音频播放。详见 §4.25。
 
 M77（代码提交 `93da552`）接通 Rust app 本地文件选择、SQLite 曲库入库/重启加载和 CPAL 播放控制，包含播放、暂停、seek、音量、静音及错误可见性。`aurora-app` 26/26、`aurora-library` 5/5、`clippy -D warnings`、自检与 Windows MSVC check 通过；未做 NC。没有验证真实设备出声，也未迁移 Electron 曲库或接通在线音源。详见 §4.26。
+
+M78（代码提交 `cb0bb21`）接通 Rust app 本地音乐目录扫描导入：复用 `aurora_core::scan::scan_dir`，以 Win32 COM 文件夹选择器选目录，在后台线程扫描并通过自定义窗口消息回传结果；扫描曲目批量事务 upsert 到 SQLite，曲库显示导入统计和错误提示，曲库列表支持滚轮滚动并与行点击共用偏移。`aurora-app` 28/28、`aurora-library` 6/6、`clippy -D warnings`、自检、Windows MSVC check 与 diff check 通过。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等和重启后可见；library 批量写入回滚测试通过。未验证真实 Win32 点击流程、大目录性能或真实设备出声；未接通在线音源，不能称为完整 Rust 版。详见 §4.27。
 
 ## 1. 工作方式与约束
 
@@ -670,6 +672,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：CPAL/原生设备输出调用已接线，但没有通过真实扬声器或耳机确认实际出声；未迁移 Electron `%APPDATA%\kunyin-desktop` 用户曲库，未实现在线音源搜索/播放。本批不等于完整 Rust 产品验收。
 
+### 4.27 批次 M78（Rust app 本地音乐目录扫描导入）
+
+代码提交 `cb0bb21`，承接 M77 的本地文件选择与持久曲库纵切，让 Rust app 可以从用户选定的目录批量扫描并导入本地音频。
+
+**实现**：复用 `aurora_core::scan::scan_dir`；Win32 文件夹选择器在 COM apartment 中初始化；扫描放在后台线程执行，完成后通过自定义窗口消息回到 UI 线程。扫描结果经 SQLite 批量事务 upsert，曲库页展示曲目、跳过非音频、标签解析回退与遍历错误统计；扫描/导入异常有可见提示。曲库 wheel scroll 与曲目行点击使用同一 `library_offset`，筛选、排序或重新进入曲库时重置偏移。
+
+**验证**：`aurora-app` 测试 28/28、`aurora-library` 测试 6/6；`cargo clippy` 使用 `-D warnings` 通过；`--self-check`、Windows MSVC target check 与 `git diff --check` 均通过。临时磁盘数据库测试覆盖坏标签回退、跳过非音频、重复扫描幂等与关闭/重开后曲目可见；library 批量 upsert 回滚测试确认一批写入中途失败时整批回滚。
+
+**边界**：没有验证实际 Win32 文件夹选择器点击流程或大目录扫描性能，也没有通过真实扬声器/耳机确认设备出声；没有实现在线音源功能。本批是本地目录扫描导入纵切，不代表完整 Rust 版验收。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -969,6 +981,8 @@ git status --porcelain
 **追加批 M76（Rust app 本地曲库持久化）**：3 个 Rust 文件（`crates/aurora-app/src/lib.rs`、`main.rs`、`state.rs`），代码提交 `28d4361`。正常桌面启动改用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3`，`--self-check` 保持内存库；新增跨关闭/重开验证歌单持久化的测试。app 测试 26/26、`clippy -D warnings` 与自检通过；NC-102 退回内存库后持久化测试失败，恢复后 `lib.rs` SHA-256 与对照前一致。未迁移 Electron 用户数据库，也未接通文件选择或音频播放。
 
 **追加批 M77（Rust app 本地文件选择与播放控制）**：6 个文件（`crates/aurora-app/Cargo.toml`、`components/library_view.rs`、`lib.rs`、`state.rs`、`window.rs` 与 `crates/aurora-library/src/lib.rs`），代码提交 `93da552`。接通 Win32 本地文件选择、SQLite 入库与重启后曲库加载，以及 CPAL 后端的播放/暂停/seek/音量/静音控制和可见错误状态。app 26/26、library 5/5、`clippy -D warnings`、自检和 Windows MSVC check 通过；本批未执行 NC，未验证真实设备出声，未迁移 Electron 曲库或接通在线音源。
+
+**追加批 M78（Rust app 本地音乐目录扫描导入）**：4 个 Rust 文件（`crates/aurora-app/Cargo.toml`、`state.rs`、`window.rs`、`crates/aurora-library/src/lib.rs`），代码提交 `cb0bb21`。复用 `aurora_core::scan::scan_dir`，Win32 COM 文件夹选择器、后台扫描线程与自定义窗口消息、SQLite 批量事务 upsert、导入统计/错误提示和曲库滚轮偏移接线。app 28/28、library 6/6、`clippy -D warnings`、自检、Windows MSVC check 和 diff check 通过；临时磁盘库测试覆盖解析回退、非音频跳过、幂等重扫与重启可见，library rollback test 通过。未执行 NC；未验证真实 Win32 点击、大目录性能或真实设备出声，未接通在线音源。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 

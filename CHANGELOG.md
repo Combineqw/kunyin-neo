@@ -158,6 +158,11 @@
 - 播放或默认输出设备初始化失败会通过错误对话框和播放栏错误态显示。`aurora-app` 26/26、`aurora-library` 5/5、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。
 - 本批未执行 NC；未验证真实设备出声，未迁移 Electron 曲库，未接通在线音源。
 
+## 2026-11-01 Rust app 本地音乐目录扫描导入（M78）
+- 复用 `aurora_core::scan::scan_dir`，通过 Win32 COM 文件夹选择器选择目录；后台扫描以自定义窗口消息回传结果，SQLite 批量事务 upsert 曲目并报告导入统计和错误。
+- 曲库 wheel scroll 与行点击共用偏移。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等和重启后可见；library 批量事务回滚测试通过。
+- `aurora-app` 28/28、`aurora-library` 6/6、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。未验证实际 Win32 点击、大目录性能或真实设备出声；没有在线音源功能，不代表完整 Rust 版。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
