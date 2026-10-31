@@ -213,9 +213,9 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD | `da380bf`（工作树 clean） |
+| HEAD | `ada88ba`（工作树 clean） |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
-| 提交总数 | 63 |
+| 提交总数 | 66 |
 | 已落库批次 | A…T 加 M70，共 **20** 个主题批次 |
 | 版本 | 1.1.0 |
 | 最近三个批次 | M68 音质择优降级路径与 Rust 同口径 / M69 请求头兜底与 Rust 同口径 / M70 均衡器文本导出往返 |
