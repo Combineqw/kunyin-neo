@@ -198,6 +198,11 @@
 - M85 守卫 8/8，NC-109 类型隔离负向对照通过；`aurora-app` 48 个库测试 + 3 个入口测试、Clippy、Windows MSVC 检查和完整 `npm run verify` 均通过。Rust NSIS 包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`。
 - 本批完成搜索和结果展示，不含在线播放；未做真实 GUI 点击、视觉、安装或设备验收。
 
+## 2026-11-01 Rust app 酷狗单曲在线播放（M86）
+- `1a005bc`：Rust app 点击酷狗结果后按 getUrl 协议解析播放地址，使用 HTTPS TLS、逐跳手动重定向校验、256 MiB 响应上限和完整 `StreamCache`，下载完成后接入 `NativeAudioSink` 播放；远程酷狗状态与本地模拟队列分离。
+- M86 守卫 7/7，NC-110 隔离 fixture 移除播放 worker 的 URL 解析调用后按预期 `EXIT=1`；`aurora-app` 62 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、自检和完整 `npm run verify` 均通过。Rust NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
+- 取消标记不能中断已阻塞的同步网络调用；未安装验收、未做真实 Rust 窗口点击/视觉验收或设备出声确认；采用整首下载后播放，不含 Range 边下边播。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

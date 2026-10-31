@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85，共 35 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M85 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ 与酷狗搜索守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-109**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86，共 36 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M86 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ、酷狗搜索和单曲在线播放守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-110**；M77、M78 未执行 NC。
 
 ---
 
@@ -43,6 +43,8 @@ M83（代码提交 `208ae0f`）为 Rust 搜索框加入 Win32 Unicode 剪贴板�
 M84（代码提交 `a34aa82`）把 Rust 设置页的 10 段 EQ 接入本地播放：解码 PCM 在重采样前经过 EQ，播放启动时下发当前配置，播放中切换预设即时更新；seek/stop 重置滤波器历史。M84 守卫 7/7，NC-108 移除 PCM EQ 调用后 6/7、退出码 1；`aurora-audio` 50/50、`aurora-app` 43/43、两 crate clippy、Windows MSVC check 与完整 verify 通过。Rust NSIS 包 2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。未进行真实设备听音或安装验收，完整 Rust 替代仍未完成。详见 §4.33。
 
 M85（代码提交 `84a1728`）接入 Rust 酷狗在线搜索与结果展示。酷狗结果保留 hash 和可用音质 ID，但使用独立 DTO，不会进入本地模拟播放队列；请求有超时，响应体限制 2 MiB。M85 守卫 8/8；NC-109 把 KG 结果类型临时改为 `Vec<AppTrack>` 后按预期失败。`aurora-app` 48 个库测试 + 3 个入口测试、Clippy、Windows MSVC target check 与完整 `npm run verify` 通过；Rust NSIS 包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`。未验收真实 Rust 窗口交互或安装，在线结果尚不能播放。详见 §4.34。
+
+M86 为 Rust app 接通酷狗单曲在线播放：解析地址与下载跳转逐跳手动校验 HTTPS，整首音频先写入有上限的可 seek `StreamCache`，完成后再交给 `NativeAudioSink`；本批不含边下边播。`npm run test:m86` 7/7，内含 NC-110：隔离 fixture 移除 URL 解析调用后，守卫子进程按预期退出 1。`aurora-app` 62 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、Windows MSVC target check、自检与完整 `npm run verify` 通过。Rust NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。未安装验收，也未验证真实设备出声；取消标记不能中断已经阻塞的同步网络调用。详见 §4.35。
 
 ## 1. 工作方式与约束
 
@@ -170,12 +172,13 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-M85 的新增守卫也已接入当前 `test:safety`，见下表。
+M85 与 M86 的新增守卫也已接入当前 `test:safety`，见下表。
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），已逐批接入各项回归守卫；M82-M85 守卫均在当前安全链内。`test` 主链仍通过 `test:safety` 与 `test:window-size` 两个阶段执行，安全链中各脚本的实时组成以当前 `package.json` 为准，避免旧阶段数字被误认为当前值。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`，不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），已逐批接入各项回归守卫；M82-M86 守卫均在当前安全链内。`test` 主链仍通过 `test:safety` 与 `test:window-size` 两个阶段执行，安全链中各脚本的实时组成以当前 `package.json` 为准，避免旧阶段数字被误认为当前值。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`，不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
+| `scripts/m86-rust-kg-playback-tests.mjs` | **7 项** | 批次 M86：HTTPS TLS 与解析协议、逐跳重定向校验、限长完整缓存、请求取消/过期结果、后台播放接线、`NativeAudioSink` 与本地队列隔离、NC-110 |
 | `scripts/m85-rust-kg-search-tests.mjs` | **8 项** | 批次 M85：酷狗客户端接入、独立 DTO/播放元数据、请求代次与过期响应、后台请求回投、结果状态与绘制、结果行不触发模拟播放、类型隔离 NC |
 | `scripts/download-manager-invariants-tests.mjs` | 56 条 `assert.*`（35 条顶层） | `src/main/modules/download/paths.ts` 的 `sanitize` / `isInsideRoot` / `resolveDownloadDir` / `reservePath` / `releasePath` / `isPathReserved`；Windows 保留设备名、上跳段、重名序号 |
 | `scripts/net-and-lyric-cache-tests.mjs` | **35 项**（原 32，批次 N +3） | abort 原语 7 条（`createAbortError` / `throwIfAborted` / `onAbortSignal`×2 / `IdleWatcher`×3）、`watchBody`×5、`requestRaw`×5、`requestRawWithHeaders`×5、歌词缓存 6 条、enrich 4 条、`PLAYER_LYRIC` 失败不写「无词」终态 3 条（批次 N） |
@@ -776,6 +779,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：未安装或启动本批 Rust 窗口做真实点击/视觉验收。搜索结果保留后续播放所需的 hash/音质档 ID，但暂不支持在线解析或播放；账号/同步、Electron 曲库迁移与其他 Provider 仍未完成，完整 Rust 替代尚未完成。M86 最小播放纵切还需启用 HTTPS TLS、接通现有 getUrl 解析协议，将限长响应写入 `StreamCache` 并创建 `NativeAudioSink`；不含边播边下的 HTTP Range 调度。
 
+### 4.35 批次 M86（Rust app 酷狗单曲在线播放）
+
+**起因**：M85 的酷狗结果已带有 hash 与可用音质档 ID，但点击结果不能播放。M86 将单曲解析与原生输出接入 Rust app。
+
+**实现**：新增 `crates/aurora-app/src/remote_audio.rs`，启用 `ureq` TLS，复用酷狗 getUrl 参数协议并拒绝不支持的加密流。解析地址和音频下载均关闭自动重定向，逐跳解析、校验跳转目标并禁止 HTTPS 降级到 HTTP。音频响应按 `Content-Length` 与实际读取量共同限制在 256 MiB 内，整首下载到可 seek 的 `StreamCache` 后才创建并启动 `NativeAudioSink`；本批没有实现 Range 边下边播。播放请求使用独立 generation 和取消标记，普通队列动作或新请求会使旧结果失效，但取消标记不能打断已经阻塞的同步网络调用，须等该调用返回或超时后才会继续检查。酷狗播放状态与本地模拟队列分开维护。
+
+**验证**：`npm run test:m86` 7/7；脚本内 NC-110 在隔离 fixture 将 `resolve_kugou_url(` 替换为 `skip_kugou_resolution(`，子进程 `EXIT=1` 且命中「KG UI click resolves and downloads off-thread」断言，fixture 自动清理。`cargo test --manifest-path crates/aurora-app/Cargo.toml --locked` 的 62 个库测试与 3 个入口测试通过；Clippy（`-D warnings`）、Windows MSVC target check、`--self-check` 和完整 `npm run verify` 通过。Rust NSIS 包成功构建，3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
+
+**边界**：未启动窗口做真实点击/视觉验收，未安装 NSIS 包，也未确认真实设备出声。酷狗单曲采用整首下载后播放，超过 256 MiB 的响应会拒绝；不支持加密流或边下边播。其他在线 Provider、账号/同步与 Electron 曲库迁移仍未完成，完整 Rust 替代版尚未完成。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -885,12 +898,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 ---
 
 | NC-109 | M85 | 在隔离 fixture 把 `AppState.kg_search_results` 从 `Vec<KgSearchResult>` 改为 `Vec<AppTrack>` | M85 守卫子进程 `EXIT=1`，独立 KG 结果类型断言失败 | fixture 自动清理；共享工作树未受变异 |
+| NC-110 | M86 | 在隔离 fixture 把播放 worker 的 `resolve_kugou_url(` 调用改为 `skip_kugou_resolution(` | M86 守卫子进程 `EXIT=1`，`KG UI click resolves and downloads off-thread` 断言失败 | fixture 自动清理；共享工作树未受变异 |
 
 ## 6. 我没做的项与理由
 
 | 项 | 状态 | 理由 |
 | --- | --- | --- |
-| Rust app 酷狗搜索页真实 Win32 输入、结果展示与点击验收 | **未做** | M85 源码守卫、`cargo test`、Windows MSVC check、`npm run verify` 和安装包自检均通过；在线 endpoint 探针可达，但没有实际启动 Rust 窗口执行桌面搜索/点击或检查屏幕布局，不能以自动化测试代替 UI 验收。 |
+| Rust app 酷狗搜索与单曲在线播放真实 Win32 验收 | **未做** | M85/M86 源码守卫、`cargo test`、Windows MSVC check、`npm run verify` 与安装包自检均通过，但没有实际启动 Rust 窗口执行搜索、播放点击或检查屏幕布局；M86 安装包也未安装，且没有确认真实设备出声，不能以自动化测试代替桌面与设备验收。 |
 | `src/main/providers/kw/index.ts` 里 11 处 `.catch(() => '')`（实测行号 `:102`、`:116`、`:133`、`:147`、`:160`、`:184`、`:245`、`:287`、`:305`、`:354`、`:368`） | **未改** | 这是各 provider 自己的降级策略（风控、超时都走这条路），改成抛错会改变整个 `kw` 音源的 UI 契约（列表页会突然大面积报错）。**打算怎么做**：应当给 `BaseProvider` 加统一的「部分失败」返回结构（`{ items, degraded: true, reason }`），让 UI 能把「部分结果 + 降级原因」一起显示，而不是二选一。这需要渲染层配合改造，不适合在本轮无人值守时动。 |
 | `filePath` 目录白名单 | **未做** | 需要产品先定义「媒体根目录」的范围（是否允许用户把下载目录设到 `D:\\` 根、是否允许网络路径）。没有这个定义就硬编码白名单，会直接让现有用户「下载到自定义目录」失效。**方向**：在 settings 里加 `mediaRoots: string[]`，`resolveDownloadDir` 与本地扫描都以它为边界。 |
 | `cargo clippy` 的既有诊断 | **已清零** | 原为 87 处（aurora-audio 11、aurora-core 14、aurora-native 4、aurora-app 56、aurora-library 1、src-tauri 1），已按「诊断行文本是否在基线 `git show c856e56:` 里已存在」逐条核过确认为历史遗留后，在第 13 个提交 `126d635` 里一次性清掉（改法见 §4.11）。其中 `crates/aurora-audio/src/dsp.rs:205` 的 `let q = 1.41421356;` 已换成 `std::f64::consts::SQRT_2` —— 两者相差 2.37e-9（相对误差 1.7e-9），对 EQ 通带宽度的影响可忽略，`crates/aurora-audio/src/dsp.rs` 的 8 条单测仍全绿，因此这里**不需要**再挂「留待听感验证」。仍有一条仍成立的观察：`.github/workflows/verify.yml` 不跑 `cargo clippy`，所以 clippy 回归目前只由人工/本报告保证，未进 CI。 |
@@ -902,7 +916,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | 原生下载会话 commit 直接落到最终名 | **未改** | 批次 Q Q-17 修掉的是 Node 直写路径的密文残留与 `skipExistFile` 误判；原生 `nativeDownloadCreate` 的 commit 仍然直接把临时文件改名到最终名，`overwriteExisting` 下仍会先替换旧文件再解密失败。根治需要让加密任务提交到 `.tmp.part`、解密校验通过后再改名，但该分支目前**无桩覆盖**（`scripts/download-decrypt-failure-tests.mjs` 里 `nativeDownloadCreate` 恒返回 null），风险大于收益。 |
 | 「最近播放」视图本身 | **未做（只把文案对齐到既有实现）** | 数据层已就绪：`src/main/store/playlog.ts:30` 的 `recordPlayEvent` 对每次播放都写，`src/main/store/recommendation.ts:45-72` 已 `LEFT JOIN play_events` 聚合出 `play_count / completion_rate / last_played_at` 并按 `COALESCE(stats.last_played_at, 0) DESC` 排序。缺的只是一个按时间倒序展示的视图——这是**新功能**，不是缺陷修复，是否要做属于产品决策，巡检不替所有者拍板。本轮做的是把 `README.md:32` 等四处的「最近播放」字样改成「试听列表」，让对外宣称与既有实现一致（见 §4.12 M-5）。**方向**：若要做，直接复用 `play_events` 按 `played_at DESC` 去重取最近 N 首，无需新表。 |
 | 干净机器验收 / 用耳朵确认出声 | **未做** | 本机装-启-卸-重装全通（§2.2），但 `%APPDATA%\kunyin-desktop` 与注册表键都是这台机上既有的；换成一台从没装过的机器，首启路径、`data/kunyin_music.db` 建库、`settings.json` 兜底都会走一遍没走过的分支，本轮没条件验。声音只证到「解码器在输出非静音样本」（CDP `captureStream()` + `AnalyserNode` 采到 RMS 0.0998…0.5477 非全零非常数），**不证扬声器里确有声音**——本会话无法监听系统输出。 |
-| Rust NSIS 安装包安装验收 / Rust app Explorer 双击 / 真实设备出声 | **未做** | M82 已构建 Rust 安装器并验证 release exe `--version` 与 `--self-check`，但没有实际安装、启动、卸载 Rust 安装器，也没有通过 Explorer 双击关联文件或确认设备真实出声；这些不能由编译和源码守卫替代。 |
+| Rust NSIS 安装包安装验收 / Rust app Explorer 双击 / 真实设备出声 | **未做** | M82-M86 均有 Rust NSIS 构建及对应版本/自检记录；M86 包为 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。但没有实际安装、启动、卸载 M86 包，也没有通过 Explorer 双击关联文件或确认设备真实出声；这些不能由编译和源码守卫替代。 |
 | Rust 搜索框真实桌面 Ctrl+V UI 测试 | **未做** | M83 的源码守卫、`cargo test`、Windows MSVC check 和 `npm run verify` 均通过，但没有实际操作 Windows 桌面搜索框粘贴文本。按适用桌面操作技能的要求，该 UI 测试仍需用户确认；确认未完成前不以自动化守卫替代 UI 验收。 |
 | 批次 N 的 `sync/listBridge.ts` 整表覆盖语义（N-6） | **改了但无脚本级断言** | 这条需要 mock 一整套远端拉取与会话（`replacePlaylist` 的输入来自 `sync/client.ts` 的真实远端列表），且 `songToJson` 对 local/joox 恒返回 `{}` 这个前提是契约而非可注入参数。本轮只用 `npm run typecheck` + `npm run verify` 兜住，**没有**写「只要源码里出现 songToJson 就通过」那种假断言——宁可写明没覆盖。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
@@ -1005,6 +1019,15 @@ cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
 cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets --locked -- -D warnings
 cargo check --manifest-path crates/aurora-app/Cargo.toml --locked --target x86_64-pc-windows-msvc
 cargo run --manifest-path crates/aurora-app/Cargo.toml --locked -- --self-check
+npm run verify
+npm run rust:package:win
+
+# 批次 M86：Rust app 酷狗单曲在线播放
+npm run test:m86
+cargo test --manifest-path crates/aurora-app/Cargo.toml
+cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets -- -D warnings
+cargo check --manifest-path crates/aurora-app/Cargo.toml --target x86_64-pc-windows-msvc
+cargo run --manifest-path crates/aurora-app/Cargo.toml -- --self-check
 npm run verify
 npm run rust:package:win
 
@@ -1117,8 +1140,10 @@ git status --porcelain
 
 **追加批 M85（Rust app 酷狗在线搜索）**：代码提交 `84a1728`，共 8 个文件（6 改、2 新增，`git show --stat 84a1728` 为 1,183 insertions / 5 deletions）：`crates/aurora-app/Cargo.toml`、`crates/aurora-app/Cargo.lock`、`crates/aurora-app/src/lib.rs`、新建 `crates/aurora-app/src/provider_search.rs`、`crates/aurora-app/src/state.rs`、`crates/aurora-app/src/window.rs`、`package.json`、新建 `scripts/m85-rust-kg-search-tests.mjs`。新增带超时和响应体限制的酷狗搜索客户端、结果列表与异步过期请求保护；在线结果保持独立 DTO，不触发模拟播放。M85 守卫 8/8，NC-109 负向对照通过，`aurora-app` 48 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 verify 通过。Rust NSIS 包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`；未做真实 UI、安装或设备验收。
 
+**追加批 M86（Rust app 酷狗单曲在线播放）**：代码提交 `1a005bc` 涉及 8 个文件（`git show --stat 1a005bc`：1,319 insertions / 17 deletions）：`crates/aurora-app/Cargo.toml`、`crates/aurora-app/Cargo.lock`、`crates/aurora-app/src/lib.rs`、新增 `crates/aurora-app/src/remote_audio.rs`、`crates/aurora-app/src/state.rs`、`crates/aurora-app/src/window.rs`、`package.json`、新增 `scripts/m86-rust-kg-playback-tests.mjs`。新增 HTTPS TLS 播放地址解析、逐跳手动重定向校验、256 MiB 整首下载与 `StreamCache` 缓存，再接入 `NativeAudioSink`；自动负向对照 NC-110 在隔离 fixture 移除 URL 解析调用后使子进程退出 1。M86 守卫 7/7，`aurora-app` 62 个库测试 + 3 个入口测试、clippy（`-D warnings`）、Windows MSVC target check、自检与 `npm run verify` 通过。Rust NSIS 包为 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。取消标记不能中断已阻塞的同步网络调用；未安装验收、未做真实 UI/视觉验收或设备出声确认；整首下载后才播放，不含 Range 边下边播。
+
 ## 11. 结语
 
-M85 新增了 Rust crate 依赖 `ureq` 与 `url`（记录在 `crates/aurora-app/Cargo.toml` 和 `Cargo.lock`）；`package.json` 没有新增 JavaScript 依赖，只把 M85 守卫接入 `test:safety`。此前批次 Q、R、N 均未新增第三方依赖，分别调整了音频 Range/上游边界与 Rust fallback 一致性、音质兜底，以及使用标准库测试网络头部逻辑。没有改 `PROJECT_STATUS.md`，没有提交密钥或素材。
+M85 新增了 Rust crate 依赖 `ureq` 与 `url`；M86 为 `ureq` 启用 TLS，并把 `scripts/m86-rust-kg-playback-tests.mjs` 接入 `test:safety`。`package.json` 没有新增 JavaScript 依赖。此前批次 Q、R、N 均未新增第三方依赖，分别调整了音频 Range/上游边界与 Rust fallback 一致性、音质兜底，以及使用标准库测试网络头部逻辑。没有改 `PROJECT_STATUS.md`，没有提交密钥或素材。
 
 所有结论都可以用 §9 的命令复现。如果你只想过一遍最关键的 3 条，建议看：`scripts/ipc-store-safety-tests.mjs`（J-2 搜索不再伪装空结果）、`scripts/audio-engine-safety-tests.mjs`（H-1 空洞语义）、`scripts/search-error-state-tests.mjs`（L 批渲染层闭环）—— 这三处是「用户真能感知到、且原实现会静默出错」的典型。

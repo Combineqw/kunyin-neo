@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85 共 35 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86 共 36 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -28,6 +28,7 @@ M50 落地 100% 纯 Rust 独立桌面应用宿主 `crates/aurora-app`，直接�
 - `crates/aurora-audio`：本地解码、PCM 队列、Windows WASAPI shared 输出边界、QMC2 解密、ReplayGain DSP 参数边界、远程播放格式协商与缓冲水位 shadow session。
 - `crates/aurora-library`：SQLite 曲库 schema、歌单和曲目 CRUD、FTS5 搜索。
 - `crates/aurora-player`：播放会话状态机。
+- `crates/aurora-app/src/remote_audio.rs`：酷狗单曲 getUrl 解析、HTTPS 逐跳重定向校验、限长整首下载、`StreamCache` 与远程 `NativeAudioSink` 接线（M86）。
 - `crates/aurora-native`：Electron N-API 适配层。
 - `src-tauri`：独立 Rust/Tauri 验证壳。
 
@@ -339,11 +340,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - M85 守卫 8/8，NC-109 在隔离 fixture 把 KG 结果向量变为 `Vec<AppTrack>` 后按预期失败。`aurora-app` 48 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、Windows MSVC target check、完整 `npm run verify` 均通过；Rust NSIS 构建、版本检查和 `--self-check` 通过。安装包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`。
 - 边界：搜索结果可查看但不能在线播放；未做真实 Win32 点击/视觉验收，也未安装验收。下一步单曲在线播放还需 HTTPS TLS、解析服务、下载/缓存与远程 sink 接线；远端 Range 边播边下另需后续迭代。
 
+## 2026-11-01 Rust app 酷狗单曲在线播放批（事实记录，M86）
+
+- 代码提交 `1a005bc` 接通酷狗单曲播放：解析服务和音频下载均关闭自动重定向，逐跳验证 HTTPS 目标，拒绝 HTTPS 降级到 HTTP；响应体限制 256 MiB，整首写入可 seek `StreamCache` 后创建 `NativeAudioSink`。播放状态与本地模拟队列分离，generation/取消标记防止过期结果写回。
+- M86 守卫 7/7，NC-110 在隔离 fixture 移除 `resolve_kugou_url` 调用后子进程按预期退出 1。`aurora-app` 62 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、Windows MSVC target check、自检、完整 `npm run verify` 均通过；Rust NSIS 安装包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
+- 边界：取消标记不能中断已经阻塞的同步网络调用；采用整首下载后播放，不含 Range 边下边播。未安装验收、未做真实 Rust 窗口点击/视觉验收或设备出声确认，其他在线 Provider、账号/同步和 Electron 曲库迁移仍未完成。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 35 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 36 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包。M85 新增酷狗在线搜索展示，但结果暂不能播放。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与安装器安装验收、Electron 曲库迁移、完整在线 Provider 播放、账号/同步仍未完成或验收。M86 可先启用 HTTPS TLS，再接通单曲酷狗解析、远程缓存与 `NativeAudioSink`；完整证据与验证见 M73-M85 事实记录及报告 §4.22-§4.34。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗在线搜索展示；M86 已接通酷狗单曲整首下载后播放。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与安装器安装验收、Electron 曲库迁移、其他在线 Provider、账号/同步仍未完成或验收。当前远程播放不支持 Range 边下边播，完整 Rust 替代版尚未完成；完整证据与验证见报告 §4.22-§4.35。
 
 ### 1. 批次 U：
 
