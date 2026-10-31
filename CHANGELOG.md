@@ -152,6 +152,12 @@
 - 新增关闭并重开后的歌单持久化测试。`aurora-app` 测试 26/26、`cargo clippy -D warnings` 和 `--self-check` 通过；NC-102 将文件库降级为内存库后，持久化测试失败。
 - 仅完成持久化启动纵切；未迁移 Electron 用户数据，未接通文件选择或生产音频播放。
 
+## 2026-11-01 Rust app 本地文件选择与播放控制（M77）
+
+- `93da552`：接通 Win32 本地音频文件选择、SQLite 曲库入库及重启后加载，并使用 `NativePlaybackEngine`/CPAL 提供播放、暂停、seek、音量和静音控制。
+- 播放或默认输出设备初始化失败会通过错误对话框和播放栏错误态显示。`aurora-app` 26/26、`aurora-library` 5/5、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。
+- 本批未执行 NC；未验证真实设备出声，未迁移 Electron 曲库，未接通在线音源。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

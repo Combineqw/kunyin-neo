@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76，共 26 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-102**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77，共 27 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。已执行的负向对照记录至 **NC-102**；M77 未执行 NC。
 
 ---
 
@@ -25,6 +25,8 @@ M74（代码提交 `48aa27b`）修复心动推荐请求迟到后覆盖新播放�
 M75（代码提交 `a251124`）补齐退出心动模式的失效入口：`cyclePlayMode()` 从 `heartbeat` 切到其他模式时推进 `heartbeatToken`，在途旧重建返回 `stale`。守卫扩展至 5 个受控 Promise 场景；NC-101 移除切换失效条件后变红，`npm run verify` 与 `npm run build` 退出 0。详见 §4.24。
 
 M76（代码提交 `28d4361`）让 Rust app 正常启动使用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3`，并新增关闭/重开后的歌单持久化测试。app 测试 26/26、`clippy -D warnings` 与 `--self-check` 通过；NC-102 将路径构造退化为内存库后持久化测试变红。该纵切不包含 Electron 用户库迁移、文件选择或音频播放。详见 §4.25。
+
+M77（代码提交 `93da552`）接通 Rust app 本地文件选择、SQLite 曲库入库/重启加载和 CPAL 播放控制，包含播放、暂停、seek、音量、静音及错误可见性。`aurora-app` 26/26、`aurora-library` 5/5、`clippy -D warnings`、自检与 Windows MSVC check 通过；未做 NC。没有验证真实设备出声，也未迁移 Electron 曲库或接通在线音源。详见 §4.26。
 
 ## 1. 工作方式与约束
 
@@ -656,6 +658,18 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：这是持久化启动纵切，不迁移 Electron `%APPDATA%\kunyin-desktop` 中已有用户库；当前没有接通音乐文件选择或生产音频播放，不能称为本地音乐可听 MVP 或完整 Rust 版。
 
+### 4.26 批次 M77（Rust app 本地文件选择与音频播放接线）
+
+代码提交 `93da552`，承接 M76 的持久曲库启动纵切。正常桌面窗口现在可以选择本地音频文件，将曲目写入 SQLite 曲库，并用原生播放后端控制播放。
+
+**修复**：Win32 文件选择器提供 mp3、flac、wav、ogg、m4a 筛选；打开文件后由 `NativePlaybackEngine` 加载，读取可用标签/时长、生成稳定本地曲目记录并写入持久曲库。进入曲库页会从数据库加载歌曲，关闭重启后重新载入。原生控制接通播放/暂停、seek、音量与静音；输出/数据库等失败会显示错误对话框并在播放栏错误态可见。
+
+**验证**：`aurora-app` 测试 26/26，`aurora-library` 测试 5/5；`cargo clippy` 使用 `-D warnings` 通过；`--self-check`、Windows MSVC target check 和 `git diff --check` 均通过。持久化测试现同时确认重开后创建的歌单与入库歌曲可见。
+
+**负向对照**：本批未执行 NC 负向对照。
+
+**边界**：CPAL/原生设备输出调用已接线，但没有通过真实扬声器或耳机确认实际出声；未迁移 Electron `%APPDATA%\kunyin-desktop` 用户曲库，未实现在线音源搜索/播放。本批不等于完整 Rust 产品验收。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -867,6 +881,13 @@ cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
 cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets --locked -- -D warnings
 cargo run --manifest-path crates/aurora-app/Cargo.toml --locked -- --self-check
 
+# 批次 M77：Rust app 本地播放纵切
+cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
+cargo test --manifest-path crates/aurora-library/Cargo.toml --locked
+cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets --locked -- -D warnings
+cargo check --manifest-path crates/aurora-app/Cargo.toml --locked --target x86_64-pc-windows-msvc
+cargo run --manifest-path crates/aurora-app/Cargo.toml --locked -- --self-check
+
 # 单跑本轮新增的两套
 node --experimental-strip-types scripts/main-process-audit-fixes-tests.mjs
 node --experimental-strip-types scripts/search-error-state-tests.mjs
@@ -946,6 +967,8 @@ git status --porcelain
 **追加批 M75（退出心动模式使在途队列重建失效）**：2 个已跟踪文件（`src/renderer/src/stores/player.ts`、`scripts/renderer-heartbeat-intent-tests.mjs`）；复用 M74 测试脚本新增第 5 个受控 Promise 场景。NC-101 移除 `cyclePlayMode()` 的失效条件后新场景变红，恢复后 SHA-256 一致；`npm run verify`、`npm run build` 与定向测试退出 0。
 
 **追加批 M76（Rust app 本地曲库持久化）**：3 个 Rust 文件（`crates/aurora-app/src/lib.rs`、`main.rs`、`state.rs`），代码提交 `28d4361`。正常桌面启动改用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3`，`--self-check` 保持内存库；新增跨关闭/重开验证歌单持久化的测试。app 测试 26/26、`clippy -D warnings` 与自检通过；NC-102 退回内存库后持久化测试失败，恢复后 `lib.rs` SHA-256 与对照前一致。未迁移 Electron 用户数据库，也未接通文件选择或音频播放。
+
+**追加批 M77（Rust app 本地文件选择与播放控制）**：6 个文件（`crates/aurora-app/Cargo.toml`、`components/library_view.rs`、`lib.rs`、`state.rs`、`window.rs` 与 `crates/aurora-library/src/lib.rs`），代码提交 `93da552`。接通 Win32 本地文件选择、SQLite 入库与重启后曲库加载，以及 CPAL 后端的播放/暂停/seek/音量/静音控制和可见错误状态。app 26/26、library 5/5、`clippy -D warnings`、自检和 Windows MSVC check 通过；本批未执行 NC，未验证真实设备出声，未迁移 Electron 曲库或接通在线音源。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 
