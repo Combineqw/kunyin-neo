@@ -655,6 +655,26 @@ impl AppState {
         }
     }
 
+    pub fn append_search_clipboard_utf16(&mut self, units: &[u16]) {
+        self.search_pending_high_surrogate = None;
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        let pasted = String::from_utf16_lossy(&units[..end]);
+        let text: String = pasted
+            .chars()
+            .filter_map(|character| match character {
+                '\r' | '\n' | '\t' => Some(' '),
+                character if character.is_control() => None,
+                character => Some(character),
+            })
+            .collect();
+
+        if !text.is_empty() {
+            self.search_query.push_str(&text);
+            let query = self.search_query.clone();
+            self.search(&query);
+        }
+    }
+
     pub fn set_search_focused(&mut self, focused: bool) {
         self.search_focused = focused;
         if !focused {
@@ -1143,6 +1163,29 @@ mod tests {
         assert_eq!(state.search_query, "晴");
         state.backspace_search();
         assert_eq!(state.search_query, "");
+    }
+
+    #[test]
+    fn search_paste_decodes_unicode_filters_controls_and_stops_at_nul() {
+        let mut state = AppState::with_in_memory_library();
+        for unit in "晴天".encode_utf16() {
+            state.append_search_utf16_unit(unit);
+        }
+
+        state.append_search_clipboard_utf16(
+            " 🌤\r\n夜曲\t\0忽略".encode_utf16().collect::<Vec<_>>().as_slice(),
+        );
+
+        assert_eq!(state.search_query, "晴天 🌤  夜曲 ");
+        assert!(state.search_query.contains('🌤'));
+
+        let mut malformed = AppState::with_in_memory_library();
+        malformed.append_search_clipboard_utf16(&[0xD800, b'x' as u16]);
+        assert_eq!(malformed.search_query, "�x");
+
+        let previous_query = malformed.search_query.clone();
+        malformed.append_search_clipboard_utf16(&[0, b'y' as u16]);
+        assert_eq!(malformed.search_query, previous_query);
     }
 
     #[test]

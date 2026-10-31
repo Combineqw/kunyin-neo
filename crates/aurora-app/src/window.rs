@@ -24,6 +24,11 @@ pub mod win32 {
         HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::DataExchange::{
+        CloseClipboard, GetClipboardData, OpenClipboard,
+    };
+    use windows_sys::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
+    use windows_sys::Win32::System::Ole::CF_UNICODETEXT;
     use windows_sys::Win32::System::Com::{
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
@@ -61,6 +66,49 @@ pub mod win32 {
 
     const TIMER_ID_PLAYBACK: usize = 1001;
     const WM_APP_DIRECTORY_SCAN_COMPLETE: u32 = 0x8001;
+    const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
+
+    struct ClipboardGuard;
+
+    impl Drop for ClipboardGuard {
+        fn drop(&mut self) {
+            unsafe { CloseClipboard() };
+        }
+    }
+
+    struct ClipboardMemoryGuard(windows_sys::Win32::Foundation::HGLOBAL);
+
+    impl Drop for ClipboardMemoryGuard {
+        fn drop(&mut self) {
+            unsafe { GlobalUnlock(self.0) };
+        }
+    }
+
+    unsafe fn read_clipboard_search_text(hwnd: HWND) -> Option<Vec<u16>> {
+        if OpenClipboard(hwnd) == 0 {
+            return None;
+        }
+        let _clipboard = ClipboardGuard;
+        let handle = GetClipboardData(CF_UNICODETEXT as u32);
+        if handle.is_null() {
+            return None;
+        }
+
+        let global_handle = handle as windows_sys::Win32::Foundation::HGLOBAL;
+        let byte_len = GlobalSize(global_handle);
+        if byte_len < std::mem::size_of::<u16>() {
+            return None;
+        }
+        let data = GlobalLock(global_handle).cast::<u16>();
+        if data.is_null() {
+            return None;
+        }
+        let _memory = ClipboardMemoryGuard(global_handle);
+        let unit_len = (byte_len / std::mem::size_of::<u16>()).min(MAX_SEARCH_PASTE_UNITS);
+        let units = std::slice::from_raw_parts(data, unit_len);
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        Some(units[..end].to_vec())
+    }
 
     // Helper: Wide string conversion
     fn to_wide(s: &str) -> Vec<u16> {
@@ -130,6 +178,7 @@ pub mod win32 {
             WM_KEYDOWN => {
                 let mut handled_search_key = false;
                 let mut search_has_focus = false;
+                let ctrl_pressed = GetAsyncKeyState(0x11) < 0;
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
                         if app.state.search_focused {
@@ -141,9 +190,15 @@ pub mod win32 {
                                     app.state.search(&query);
                                 }
                                 0x1B => app.state.set_search_focused(false),
+                                0x56 if ctrl_pressed => {
+                                    if let Some(text) = read_clipboard_search_text(hwnd) {
+                                        app.state.append_search_clipboard_utf16(&text);
+                                    }
+                                }
                                 _ => {}
                             }
-                            handled_search_key = matches!(wparam, 0x08 | 0x0D | 0x1B);
+                            handled_search_key = matches!(wparam, 0x08 | 0x0D | 0x1B)
+                                || (wparam == 0x56 && ctrl_pressed);
                         }
                     }
                 }
