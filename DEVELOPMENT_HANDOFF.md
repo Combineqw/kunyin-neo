@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81 共 31 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82 共 32 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -311,11 +311,18 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 验证：`aurora-app` 测试 38/38（库 35、入口 3）、app clippy（`-D warnings`）、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 与 `git diff --check` 均通过。NC-105 在临时 fixture 将点击播放改回未过滤结果后守卫 12/13、退出码 1；fixture 已清理。
 - 边界：只搜索 Rust 本地 SQLite 索引，不发起在线搜索；真实 Windows IME/桌面交互未验收。自绘输入目前只支持末尾追加与退格，不支持鼠标定位、选区或粘贴；完整 Rust 替代仍未完成。
 
+## 2026-11-01 Rust app 本地歌词与 Windows 安装包批（事实记录，M82）
+
+- 同名 `.lrc` 侧车文件解析非空时优先；缺失或解析为空时回退音频标签内嵌歌词。直接打开文件复用已读标签，本地队列播放和自动切歌按当前曲目路径/标签解析歌词；切到无歌词曲目会清空活动歌词与 MiniPlayer 两行文字。Lyrics 页不再显示演示歌词，无词时显示“未找到本地歌词”；桌面歌词无活动行时刷新空帧。
+- 新增 M82 源码守卫并接入 `test:safety`。`aurora-app` 测试 42/42（库 39、入口 3），app clippy（`-D warnings`）、Windows MSVC target check、完整 `npm run verify` 均通过；M82 守卫 11/11。NC-106 对歌词状态清理路径的九种临时变异均使守卫失败；两个负向测试 fixture 仍留在系统 Temp，待清理。
+- 新增 Windows Rust NSIS 打包入口：核对 `package.json` / Cargo 版本，执行 `cargo build --release --locked`、二进制 `--version` 与 `--self-check`，再调用 NSIS。实测生成 `dist/kunyin-rust-1.1.0-setup.exe`，2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`。该产物仅完成构建检查，没有安装验收。
+- 边界：未验证真实 Explorer 双击文件关联、真实设备出声或安装器安装/卸载；未接通在线 Provider、账号/同步，也未迁移 Electron 用户曲库。完整 Rust 替代仍未完成。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 31 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 32 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M81 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入、队列连续切歌、文件关联启动及本地索引搜索。真实设备出声、Electron 曲库迁移、在线 Provider、账号/同步与 Rust 发布链仍未完成或验收。完整证据与验证见本文件上方的 M73-M81 事实记录及报告 §4.22-§4.30。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M82 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入、队列连续切歌、文件关联启动、本地索引搜索和本地歌词，并生成 Rust NSIS 安装包。真实 Explorer 文件关联、设备出声与安装器安装验收、Electron 曲库迁移、在线 Provider、账号/同步仍未完成或验收。完整证据与验证见本文件上方的 M73-M82 事实记录及报告 §4.22-§4.31。
 
 ### 1. 批次 U：
 

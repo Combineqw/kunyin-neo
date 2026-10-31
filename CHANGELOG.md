@@ -178,6 +178,11 @@
 - `aurora-app` 38/38、app clippy、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 与 `git diff --check` 通过。NC-105 断开点击侧的来源过滤后守卫 12/13、退出码 1。
 - 仅为本地索引搜索；未做在线搜索或真实 Windows IME/桌面验收。自绘输入尚不支持鼠标定位、选区和粘贴。
 
+## 2026-11-01 Rust app 本地歌词与 Windows 安装包（M82）
+- `9ac7c56`：本地播放优先读取同名 `.lrc`，无有效侧车歌词时回退音频标签；歌词页移除演示歌词，切换到无歌词曲目时清空 MiniPlayer 与桌面歌词旧状态。
+- 新增 M82 歌词回归守卫并接入安全测试链。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC 检查和 `npm run verify` 均通过；M82 守卫 11/11。NC-106 对歌词清理路径的九种临时变异均使守卫失败；两个 fixture 临时目录仍存在于系统 Temp，未清理。
+- 增加 Windows Rust NSIS 打包命令并实际生成 `dist/kunyin-rust-1.1.0-setup.exe`（2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`）。安装器尚未安装验证；真实 Explorer 双击和设备出声也未验收。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

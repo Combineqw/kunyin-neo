@@ -1,6 +1,6 @@
 # kunyin-neo 巡检与修复交付报告
 
-- 交付时间：2026-10-25（本机系统时钟）
+- 交付时间：2026-11-01（Asia/Singapore）
 - 仓库：`C:\Users\Administrator\Documents\Codex\2026-09-06\xie\kunyin\kunyin-neo`
 - 基线提交：`c856e56`；本轮改动拆成**13 个批次提交 + 其后若干纯文档提交**（`c856e56..HEAD`；13 个批次 = A/B、D、E、F、G、H、J、S（同步客户端与凭证）、I、L 十个代码批 + 「回归基础设施」+「文档」+「clippy 既有诊断清零」，其后追加 M…T 各批；纯文档部分是记档口径订正、格式化债留档、提交数收敛、端到端打包实测留档、以及订正已被真机实测证伪的表述——因为写文档本身就在增提交，**总数一律以 `git rev-list --count c856e56..HEAD` 现算为准，不在此写死具体数字**；仓库未配置 remote，未推送）
 - 规模：共 **101 个文件**（81 改 + 20 新增）。其中**非 Markdown 的代码与工程改动是 97 个文件（78 改 + 19 新增），`git diff --shortstat c856e56 HEAD -- . ':(exclude)*.md'` = 9655 insertions(+), 856 deletions(-)**——这个口径**不含任何文档，写文档不会让它变**，故以此为权威口径。另 4 个 `.md` 是本报告、`MEMORY.md`、`DEVELOPMENT_HANDOFF.md` 与 `CHANGELOG.md`；前三者的插入行数随本报告与记档内容变动、`CHANGELOG.md` 的插入行数也随每条记档的措辞变动（本批 13 行），所以**文档行数一律不并入代码口径，也不在文档里写死**，需要时现算：`git diff --shortstat c856e56 HEAD -- '*.md'`。（§10 用的是另一口径：把 `CHANGELOG.md` 当工程文件一起算，即 98 个文件 = 79 改 + 19 新增、`-- . ':(exclude)<本报告>/MEMORY/HANDOFF'` = 9668 insertions(+)、856 deletions(-)；两者差的就是 `CHANGELOG.md` 这一个文件、13 行。）**批次 N 之后的现算口径**（2026-10-25 追加）：`d7102e5..HEAD` 又改了 19 个文件（全部是已跟踪文件，无新增无删除，+532/−150），因此当前 tip 的非 Markdown 口径是 **141 个文件（110 改 + 30 新增 + 1 删除）**、`git diff --shortstat c856e56 HEAD -- . :!*.md` = **13912 insertions(+), 1452 deletions(-)**；含文档则是 **146 个文件（114 改 + 31 新增 + 1 删除）**、`14958 insertions(+), 1455 deletions(-)`。**提交数一律现算、不写死**：`git rev-list --count c856e56..HEAD` 的值会随后续每一次记档提交各加 1（本报告自身所在的提交也在其中），任何写下的数字都会在下一份文档提交时立刻过期；本批 4 个源码/测试提交的哈希固定为 `d87aa5a`/`9a423fd`/`7b39011`/`25cf924`，记档提交是紧随其后的那一个。**顺带更正一处**：同一条命令在 `d7102e5`（本批之前）上给的是 **117 个文件（96 改 + 20 新增 + 1 删除）**，与本行上面那句「97 个文件（78 改 + 19 新增）」对不上——那组数字是更早一版稿子留下的，本次一并订正为现算值。提交后 `git status --porcelain` 为 **0 项**
@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81，共 31 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M81 新增并接入 `test:safety` 的 Rust 队列、文件关联和本地搜索守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-105**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82，共 32 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M82 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索与歌词守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-106**；M77、M78 未执行 NC。
 
 ---
 
@@ -35,6 +35,8 @@ M79（队列播放切片）补齐 Rust app 的列表播放上下文与连续切�
 M80（代码提交 `0ba482a`）接通 Rust app Windows 文件关联启动：用 `args_os()` 无损读取音频路径并交给持久化 app 的本地打开/播放流程，失败时保留可见错误且继续显示窗口。`aurora-app` 35/35、clippy、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 均通过；NC-104 错误路径变异后守卫 8/9、退出 1。仅完成文件关联启动链，尚未验证真实 Explorer 双击/设备出声，也未完成在线 Provider、账号同步、Electron 曲库迁移或完整 Rust 替代。详见 §4.29。
 
 M81（代码提交 `01f75fc`）接通 Rust app 本地索引搜索输入和结果流程：工具栏/侧栏入口聚焦，UTF-16 输入与退格查询 SQLite，按全部、本地曲库及已索引 Provider 来源筛选；列表显示与点击播放共享过滤结果，搜索空态不再显示样例曲目。`aurora-app` 38/38、app clippy、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 均通过；NC-105 把点击侧改回未过滤结果后守卫 12/13、退出 1。仅搜索本地索引，真实 Windows IME/交互未验收，完整 Rust 替代未完成。详见 §4.30。
+
+M82（代码提交 `9ac7c56`）接通 Rust app 本地歌词链并增加 Windows NSIS 安装包构建入口：同名 `.lrc` 优先、缺失/空时回退嵌入歌词；队列播放和切歌加载歌词，无词时清空 MiniPlayer/桌面歌词状态，Lyrics 页显示真实空态而不再展示 demo。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 与 M82 守卫 11/11 通过。NC-106 对歌词清理路径的九种临时变异均令守卫失败。实际生成 Rust NSIS 安装器 2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`；未做安装验收、Explorer 双击或真实设备出声验证。详见 §4.31。
 
 ## 1. 工作方式与约束
 
@@ -104,6 +106,8 @@ Running search error state regression tests (L-1…L-6)...
 > ```
 >
 > 链尾还多了一段 `test:window-size`（`Running Window Size Slider Verification Tests...` / `Window size slider tests passed.`）。完整日志留在 `/tmp/verify-committed.log`（提交后的树上现跑，`VERIFY_EXIT=0`）。
+
+M82 追加复验：完整 `npm run verify` 再次退出 0；M82 歌词守卫 `node scripts/m82-rust-local-lyrics-tests.mjs` 11/11；Rust app 单测为 39 个库测试 + 3 个入口测试通过；app clippy `-D warnings` 与 Windows MSVC target `cargo check` 通过。`npm run rust:package:win` 使用 locked release 构建并通过二进制 `--version` / `--self-check`，NSIS 产物为 `dist/kunyin-rust-1.1.0-setup.exe`，2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`。这只是生成包的验证，没有安装或卸载 Rust app。
 
 ### 2.2 分项验收
 
@@ -194,6 +198,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/backup-lx-import-order-tests.mjs` | **17 条** | 批次 M72：真实 LX 导入接线、内存 SQLite 稀疏/连续/空位置追加、多首顺序、去重/跨源、IPC 与相邻 favorites/自建列表行为 |
 | `scripts/backup-write-failure-tests.mjs` | **12 项** | 批次 M73：真实备份/曲库/preload IPC、内存 SQLite 拒写、按实际插入计数、部分成功后缓存/通知刷新、UI 失败态 |
 | `scripts/renderer-heartbeat-intent-tests.mjs` | **5 场景** | 批次 M74/M75：受控 Promise 覆盖普通选歌、试听和退出心动模式使旧启动/重建请求失效，以及有效心动请求仍成功 |
+| `scripts/m82-rust-local-lyrics-tests.mjs` | **11 项** | 批次 M82：本地 `.lrc` 与内嵌歌词优先级、文件打开/队列/自动切歌调用链、无歌词时状态清理、Lyrics 空态与桌面歌词空帧 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -720,6 +725,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：只查 Rust 本地 SQLite 索引，不执行在线 Provider 搜索。没有做真实 Windows IME 或桌面输入验收；自绘输入只追加到末尾并支持退格，不支持鼠标定位、选区或粘贴。完整 Rust 替代版仍未完成。
 
+### 4.31 批次 M82（Rust app 本地歌词与 Windows 安装包）
+
+**起因**：M80/M81 已接通文件打开和本地索引搜索，但本地播放没有把 LRC 侧车或音频标签内嵌歌词接到 Lyrics 页；切歌到无歌词曲目后，MiniPlayer/桌面歌词也需要清掉旧行，Lyrics 页仍残留演示内容。Rust app 另缺一个能固定版本、自检并生成 NSIS 安装器的可重复命令。
+
+**实现**：`crates/aurora-app/src/state.rs` 增加本地歌词选择：音频同目录同 stem 的 `.lrc` 解析非空时优先，文件不存在、解析失败或解析为空时回退内嵌标签歌词；文件启动复用已有 `AudioMetadata.lyrics`，队列播放和自动推进按曲目路径读取标签。设置歌词行时同步活动行和 MiniPlayer 文本，因此空歌词会清空旧值。`crates/aurora-app/src/components/lyric_view.rs` 与 `window.rs` 移除歌词演示内容、显示“未找到本地歌词”，并让桌面歌词无活动行时提交空帧。新增 `scripts/m82-rust-local-lyrics-tests.mjs`，作为 `test:m82` 接入 `test:safety`。Windows 打包脚本 `scripts/build-rust-installer.mjs` 校验 npm/Cargo 版本、执行 `cargo build --release --locked`、二进制版本和 `--self-check`，然后以 NSIS 版本宏生成 `dist/kunyin-rust-1.1.0-setup.exe`；NSIS 输出名跟随 Cargo 版本。
+
+**验证**：代码提交 `9ac7c56`。`cargo test --manifest-path crates/aurora-app/Cargo.toml` 为 39 个库测试 + 3 个入口测试通过；`cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets -- -D warnings` 和 `cargo check --manifest-path crates/aurora-app/Cargo.toml --target x86_64-pc-windows-msvc` 通过；完整 `npm run verify` 通过，M82 守卫 11/11。实际执行 `npm run rust:package:win` 成功生成安装器，2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`；release exe `--version` 与 `--self-check` 均成功。NC-106 对歌词清理路径做九种隔离临时变异，九种均使 M82 守卫失败。当前系统 Temp 中仍有两个负向测试 fixture 临时目录未清理，真实工作树源码未受变异。
+
+**边界**：此处只证实构建与自检/NSIS 生成，不代表安装器已安装或卸载验收。没有验证真实 Explorer 双击文件关联、真实设备出声、Windows IME，也未接通在线 Provider、账号/同步或 Electron 用户曲库迁移；完整 Rust 替代版仍未完成。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -812,6 +827,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-103 | M79 | 在临时 fixture 中将 `pub fn next_track` 改名，使队列入口缺失 | M79 守卫 `EXIT=1`，队列切换接口断言失败 | fixture 已清理；工作树源文件未通过该变异回滚 |
 | NC-104 | M80 | 在临时 fixture 中把 `app.open_audio_file(&path)` 替换为错误路径变量 | M80 守卫 8/9，`EXIT=1`；`main passes the received file path into app startup` 失败 | fixture 与临时脚本已清理；真实工作树未受变异 |
 | NC-105 | M81 | 在临时 fixture 把 Search 行点击从 `filtered_search_results()` 改为原始 `search_results` | M81 守卫 12/13，`EXIT=1`；绘制和点击共用过滤结果断言失败 | fixture 已清理；真实工作树未受变异 |
+| NC-106 | M82 | 对歌词状态清理相关代码执行九种独立的临时变异 | 九种变异均使 M82 守卫失败；守卫正向基线为 11/11 | 两个 fixture 临时目录仍存在于系统 Temp，未清理；真实工作树未受变异 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -840,6 +856,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | 原生下载会话 commit 直接落到最终名 | **未改** | 批次 Q Q-17 修掉的是 Node 直写路径的密文残留与 `skipExistFile` 误判；原生 `nativeDownloadCreate` 的 commit 仍然直接把临时文件改名到最终名，`overwriteExisting` 下仍会先替换旧文件再解密失败。根治需要让加密任务提交到 `.tmp.part`、解密校验通过后再改名，但该分支目前**无桩覆盖**（`scripts/download-decrypt-failure-tests.mjs` 里 `nativeDownloadCreate` 恒返回 null），风险大于收益。 |
 | 「最近播放」视图本身 | **未做（只把文案对齐到既有实现）** | 数据层已就绪：`src/main/store/playlog.ts:30` 的 `recordPlayEvent` 对每次播放都写，`src/main/store/recommendation.ts:45-72` 已 `LEFT JOIN play_events` 聚合出 `play_count / completion_rate / last_played_at` 并按 `COALESCE(stats.last_played_at, 0) DESC` 排序。缺的只是一个按时间倒序展示的视图——这是**新功能**，不是缺陷修复，是否要做属于产品决策，巡检不替所有者拍板。本轮做的是把 `README.md:32` 等四处的「最近播放」字样改成「试听列表」，让对外宣称与既有实现一致（见 §4.12 M-5）。**方向**：若要做，直接复用 `play_events` 按 `played_at DESC` 去重取最近 N 首，无需新表。 |
 | 干净机器验收 / 用耳朵确认出声 | **未做** | 本机装-启-卸-重装全通（§2.2），但 `%APPDATA%\kunyin-desktop` 与注册表键都是这台机上既有的；换成一台从没装过的机器，首启路径、`data/kunyin_music.db` 建库、`settings.json` 兜底都会走一遍没走过的分支，本轮没条件验。声音只证到「解码器在输出非静音样本」（CDP `captureStream()` + `AnalyserNode` 采到 RMS 0.0998…0.5477 非全零非常数），**不证扬声器里确有声音**——本会话无法监听系统输出。 |
+| Rust NSIS 安装包安装验收 / Rust app Explorer 双击 / 真实设备出声 | **未做** | M82 已构建 Rust 安装器并验证 release exe `--version` 与 `--self-check`，但没有实际安装、启动、卸载 Rust 安装器，也没有通过 Explorer 双击关联文件或确认设备真实出声；这些不能由编译和源码守卫替代。 |
 | 批次 N 的 `sync/listBridge.ts` 整表覆盖语义（N-6） | **改了但无脚本级断言** | 这条需要 mock 一整套远端拉取与会话（`replacePlaylist` 的输入来自 `sync/client.ts` 的真实远端列表），且 `songToJson` 对 local/joox 恒返回 `{}` 这个前提是契约而非可注入参数。本轮只用 `npm run typecheck` + `npm run verify` 兜住，**没有**写「只要源码里出现 songToJson 就通过」那种假断言——宁可写明没覆盖。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
 
@@ -934,6 +951,11 @@ cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
 cargo clippy --manifest-path crates/aurora-app/Cargo.toml --all-targets --locked -- -D warnings
 cargo run --manifest-path crates/aurora-app/Cargo.toml --locked -- --self-check
 
+# 批次 M82：Rust app 本地歌词守卫与 Windows 安装包构建
+npm run test:m82
+npm run rust:package:win
+node scripts/m82-rust-local-lyrics-tests.mjs
+
 # 批次 M77：Rust app 本地播放纵切
 cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
 cargo test --manifest-path crates/aurora-library/Cargo.toml --locked
@@ -1024,6 +1046,8 @@ git status --porcelain
 **追加批 M77（Rust app 本地文件选择与播放控制）**：6 个文件（`crates/aurora-app/Cargo.toml`、`components/library_view.rs`、`lib.rs`、`state.rs`、`window.rs` 与 `crates/aurora-library/src/lib.rs`），代码提交 `93da552`。接通 Win32 本地文件选择、SQLite 入库与重启后曲库加载，以及 CPAL 后端的播放/暂停/seek/音量/静音控制和可见错误状态。app 26/26、library 5/5、`clippy -D warnings`、自检和 Windows MSVC check 通过；本批未执行 NC，未验证真实设备出声，未迁移 Electron 曲库或接通在线音源。
 
 **追加批 M78（Rust app 本地音乐目录扫描导入）**：4 个 Rust 文件（`crates/aurora-app/Cargo.toml`、`state.rs`、`window.rs`、`crates/aurora-library/src/lib.rs`），代码提交 `cb0bb21`。复用 `aurora_core::scan::scan_dir`，Win32 COM 文件夹选择器、后台扫描线程与自定义窗口消息、SQLite 批量事务 upsert、导入统计/错误提示和曲库滚轮偏移接线。app 28/28、library 6/6、`clippy -D warnings`、自检、Windows MSVC check 和 diff check 通过；临时磁盘库测试覆盖解析回退、非音频跳过、幂等重扫与重启可见，library rollback test 通过。未执行 NC；未验证真实 Win32 点击、大目录性能或真实设备出声，未接通在线音源。
+
+**追加批 M82（Rust app 本地歌词与 Windows 安装包）**：代码提交 `9ac7c56`；歌词源码为 `crates/aurora-app/src/{components/lyric_view.rs,state.rs,window.rs}`，新增守卫 `scripts/m82-rust-local-lyrics-tests.mjs` 并更新 `package.json`；新增构建脚本 `scripts/build-rust-installer.mjs`，调整 `crates/aurora-app/installer/kunyin-rust-setup.nsi`。守卫 11/11、NC-106 九种隔离变异均失败、`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 verify 均通过；Rust NSIS 安装包 2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`。系统 Temp 中仍有两个负向测试 fixture 目录未清理；本批未做 Rust 安装、Explorer 或设备出声验收。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 
