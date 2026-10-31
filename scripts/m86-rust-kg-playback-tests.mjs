@@ -18,8 +18,8 @@ function between(source, startMarker, endMarker) {
   return start >= 0 && end > start ? source.slice(start, end) : ''
 }
 
-const beginPlayback = between(state, 'pub fn begin_kg_playback(', 'pub fn apply_kg_playback(')
-const applyPlayback = between(state, 'pub fn apply_kg_playback(', 'pub fn play_queue_at(')
+const beginPlayback = between(state, 'pub fn begin_kg_playback(', 'fn is_current_kg_playback(')
+const applyPlayback = between(state, 'pub fn apply_kg_playback_started(', 'pub fn finish_kg_playback(')
 const playbackWorker = between(window, 'unsafe fn start_kg_playback(', 'unsafe fn finish_kg_playback(')
 const finishPlayback = between(window, 'unsafe fn finish_kg_playback(', 'unsafe fn open_local_audio(')
 const searchClick = between(window, 'AppRoute::Search => {', 'AppRoute::')
@@ -54,23 +54,26 @@ const checks = [
     beginPlayback.includes('track.hash.trim().is_empty()') &&
       beginPlayback.includes('track.quality_ids.is_empty()') &&
       beginPlayback.includes('AtomicBool::new(false)') &&
-      applyPlayback.includes('generation == self.kg_playback_generation') &&
-      applyPlayback.includes('kg_playback_pending_id.as_deref() == Some(result_id)') &&
-      applyPlayback.includes('cancel.load(Ordering::Acquire)'),
+      state.includes('fn is_current_kg_playback(') &&
+      state.includes('is_current_kg_playback(generation, result_id)'),
   ],
   [
     'KG UI click resolves and downloads off-thread before applying the result',
     /unsafe fn start_kg_playback\(/.test(window) &&
       playbackWorker.includes('thread::Builder') &&
       playbackWorker.includes('resolve_kugou_url(') &&
-      playbackWorker.includes('download_audio(') &&
+      playbackWorker.includes('stream_audio(') &&
+      playbackWorker.includes('KgPlaybackEvent::Started') &&
+      playbackWorker.includes('KgPlaybackEvent::Finished') &&
       playbackWorker.includes('WM_APP_KG_PLAYBACK_COMPLETE') &&
-      finishPlayback.includes('apply_kg_playback(') &&
+      finishPlayback.includes('apply_kg_playback_started(') &&
+      finishPlayback.includes('finish_kg_playback(') &&
       searchClick.includes('begin_kg_playback(row_idx)'),
   ],
   [
     'successful remote playback uses NativeAudioSink and cannot enter simulated queue navigation',
     applyPlayback.includes('NativeAudioSink::new(') &&
+      applyPlayback.includes('backend.play()') &&
       applyPlayback.includes('self.current_kg_track = Some(track.clone())') &&
       applyPlayback.includes('self.queue.clear()') &&
       !/kg_search_results[\s\S]{0,260}play_queue_at/.test(window) &&

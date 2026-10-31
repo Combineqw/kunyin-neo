@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aurora_audio::StreamCache;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use ureq::{Agent, Response};
 use url::Url;
 
@@ -14,6 +14,7 @@ const MAX_RESOLVE_RESPONSE_BYTES: u64 = 1024 * 1024;
 const MAX_AUDIO_BYTES: u64 = 256 * 1024 * 1024;
 const CACHE_MEMORY_BYTES: usize = 8 * 1024 * 1024;
 const DOWNLOAD_CHUNK_BYTES: usize = 32 * 1024;
+const INITIAL_BUFFER_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug)]
 pub struct ResolvedKugouUrl {
@@ -28,6 +29,12 @@ pub struct DownloadedAudio {
     pub mime_hint: Option<String>,
     pub container_hint: Option<String>,
     pub bytes: u64,
+}
+
+pub struct StreamingAudio {
+    pub cache: Arc<Mutex<StreamCache>>,
+    pub mime_hint: Option<String>,
+    pub container_hint: Option<String>,
 }
 
 pub fn resolve_kugou_url(hash: &str, quality_id: &str) -> Result<ResolvedKugouUrl, String> {
@@ -71,6 +78,33 @@ pub fn download_audio(
     cache_id: &str,
     cancelled: &AtomicBool,
 ) -> Result<DownloadedAudio, String> {
+    let mut stream = None;
+    stream_audio(resolved, cache_id, cancelled, |audio| {
+        stream = Some(audio);
+        Ok(())
+    })?;
+    let stream = stream.ok_or_else(|| "音频响应未提供可播放数据".to_string())?;
+    let bytes = stream
+        .cache
+        .lock()
+        .map_err(|_| "音频缓存状态不可用".to_string())?
+        .total_length()
+        .unwrap_or_default();
+
+    Ok(DownloadedAudio {
+        cache: stream.cache,
+        mime_hint: stream.mime_hint,
+        container_hint: stream.container_hint,
+        bytes,
+    })
+}
+
+pub fn stream_audio(
+    resolved: &ResolvedKugouUrl,
+    cache_id: &str,
+    cancelled: &AtomicBool,
+    on_ready: impl FnOnce(StreamingAudio) -> Result<(), String>,
+) -> Result<(), String> {
     if cancelled.load(Ordering::Acquire) {
         return Err("酷狗播放请求已取消".to_string());
     }
@@ -82,7 +116,7 @@ pub fn download_audio(
         .timeout_read(Duration::from_secs(20))
         .redirects(0)
         .build();
-    let response = get_audio_response(&agent, &resolved.url)?;
+    let response = get_audio_response(&agent, &resolved.url, cancelled)?;
 
     let final_url = Url::parse(response.get_url())
         .map_err(|error| format!("音频服务器返回了无效 URL：{error}"))?;
@@ -120,10 +154,17 @@ pub fn download_audio(
         CACHE_MEMORY_BYTES,
         None,
     )));
+    if let Some(length) = expected_length {
+        cache
+            .lock()
+            .map_err(|_| "音频缓存状态不可用".to_string())?
+            .set_total_length(length);
+    }
 
     let mut reader = response.into_reader();
     let mut buffer = [0u8; DOWNLOAD_CHUNK_BYTES];
     let mut total = 0u64;
+    let mut on_ready = Some(on_ready);
     loop {
         if cancelled.load(Ordering::Acquire) {
             return Err("酷狗播放请求已取消".to_string());
@@ -134,12 +175,28 @@ pub fn download_audio(
         if count == 0 {
             break;
         }
+        if cancelled.load(Ordering::Acquire) {
+            return Err("酷狗播放请求已取消".to_string());
+        }
         validate_download_size(total, count as u64)?;
-        let mut stream_cache = cache.lock().map_err(|_| "音频缓存状态不可用".to_string())?;
-        stream_cache
-            .write_chunk(total, &buffer[..count])
-            .map_err(|error| format!("写入音频缓存失败：{error}"))?;
+        {
+            let mut stream_cache = cache.lock().map_err(|_| "音频缓存状态不可用".to_string())?;
+            stream_cache
+                .write_chunk(total, &buffer[..count])
+                .map_err(|error| format!("写入音频缓存失败：{error}"))?;
+        }
         total += count as u64;
+
+        if on_ready.is_some() && (total >= INITIAL_BUFFER_BYTES || expected_length == Some(total)) {
+            let notify_ready = on_ready
+                .take()
+                .ok_or_else(|| "酷狗播放缓冲状态不可用".to_string())?;
+            notify_ready(StreamingAudio {
+                cache: Arc::clone(&cache),
+                mime_hint: mime_hint.clone(),
+                container_hint: container_hint.clone(),
+            })?;
+        }
     }
     if total == 0 {
         return Err("音频服务器返回了空文件".to_string());
@@ -156,12 +213,15 @@ pub fn download_audio(
         .map_err(|_| "音频缓存状态不可用".to_string())?
         .set_total_length(total);
 
-    Ok(DownloadedAudio {
-        cache,
-        mime_hint,
-        container_hint,
-        bytes: total,
-    })
+    if let Some(notify_ready) = on_ready {
+        notify_ready(StreamingAudio {
+            cache,
+            mime_hint,
+            container_hint,
+        })?;
+    }
+
+    Ok(())
 }
 
 fn parse_resolve_response(
@@ -231,15 +291,25 @@ fn validate_redirect(original: &Url, final_url: &Url) -> Result<(), String> {
     Ok(())
 }
 
-fn get_audio_response(agent: &Agent, initial_url: &Url) -> Result<Response, String> {
+fn get_audio_response(
+    agent: &Agent,
+    initial_url: &Url,
+    cancelled: &AtomicBool,
+) -> Result<Response, String> {
     let mut current_url = initial_url.clone();
     for redirect_count in 0..=5 {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("酷狗播放请求已取消".to_string());
+        }
         validate_http_url(&current_url)?;
         let response = agent
             .get(current_url.as_str())
             .set("Accept", "audio/*,application/octet-stream;q=0.9,*/*;q=0.5")
             .call()
             .map_err(|error| format!("酷狗音频下载请求失败：{error}"))?;
+        if cancelled.load(Ordering::Acquire) {
+            return Err("酷狗播放请求已取消".to_string());
+        }
         if !matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
             return Ok(response);
         }
@@ -308,9 +378,36 @@ fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_audio::{DspPipelineConfig, NativeAudioSink};
     use std::io::{Cursor, Read, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::thread;
+    use std::time::Instant;
+
+    fn wav_bytes(frames: usize) -> Vec<u8> {
+        let sample_rate = 48_000u32;
+        let channels = 2u16;
+        let bits_per_sample = 16u16;
+        let data_len = frames * usize::from(channels) * usize::from(bits_per_sample / 8);
+        let mut wav = Vec::with_capacity(44 + data_len);
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+        wav.extend_from_slice(b"WAVEfmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&channels.to_le_bytes());
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(
+            &(sample_rate * u32::from(channels) * u32::from(bits_per_sample / 8)).to_le_bytes(),
+        );
+        wav.extend_from_slice(&(channels * (bits_per_sample / 8)).to_le_bytes());
+        wav.extend_from_slice(&bits_per_sample.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&(data_len as u32).to_le_bytes());
+        wav.resize(44 + data_len, 0x11);
+        wav
+    }
 
     fn serve_response(content_type: &str, body: Vec<u8>) -> Url {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -353,9 +450,11 @@ mod tests {
     #[test]
     fn rejects_failed_or_empty_resolver_results() {
         let failed = r#"{"code":404,"message":"copyright restricted"}"#;
-        assert!(parse_resolve_response(failed, "320k")
-            .unwrap_err()
-            .contains("copyright restricted"));
+        assert!(
+            parse_resolve_response(failed, "320k")
+                .unwrap_err()
+                .contains("copyright restricted")
+        );
 
         let empty = r#"{"code":200,"url":""}"#;
         assert!(parse_resolve_response(empty, "320k").is_err());
@@ -367,9 +466,11 @@ mod tests {
         assert!(parse_resolve_response(unsafe_url, "320k").is_err());
 
         let encrypted = r#"{"code":200,"url":"https://cdn.example/song.flac","ekey":"secret"}"#;
-        assert!(parse_resolve_response(encrypted, "flac")
-            .unwrap_err()
-            .contains("加密流"));
+        assert!(
+            parse_resolve_response(encrypted, "flac")
+                .unwrap_err()
+                .contains("加密流")
+        );
     }
 
     #[test]
@@ -415,6 +516,158 @@ mod tests {
     }
 
     #[test]
+    fn unknown_content_length_is_committed_only_after_clean_eof() {
+        let body = (0..=255).cycle().take(96 * 1024).collect::<Vec<_>>();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_body = body.clone();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            stream.write_all(&server_body).unwrap();
+        });
+        let resolved = ResolvedKugouUrl {
+            url: Url::parse(&format!("http://{address}/unknown-length.wav")).unwrap(),
+            mime_hint: None,
+            container_hint: None,
+            quality_id: "320k".to_string(),
+        };
+
+        let downloaded = download_audio(&resolved, "test-unknown-length", &AtomicBool::new(false))
+            .expect("close-delimited body should complete cleanly");
+        assert_eq!(downloaded.bytes, body.len() as u64);
+        let cache = downloaded.cache.lock().unwrap();
+        assert_eq!(cache.total_length(), Some(body.len() as u64));
+        assert_eq!(cache.stats().total_cached_bytes, body.len() as u64);
+    }
+
+    #[test]
+    fn truncated_known_length_fails_instead_of_leaving_a_live_underflow() {
+        let body = wav_bytes(48_000);
+        let expected_len = body.len() as u64;
+        let initial_len = INITIAL_BUFFER_BYTES as usize;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server_body = body[..initial_len].to_vec();
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = stream.read(&mut request);
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                expected_len
+            )
+            .unwrap();
+            stream.write_all(&server_body).unwrap();
+        });
+        let resolved = ResolvedKugouUrl {
+            url: Url::parse(&format!("http://{address}/truncated.wav")).unwrap(),
+            mime_hint: None,
+            container_hint: None,
+            quality_id: "320k".to_string(),
+        };
+        let mut ready = None;
+        let error = stream_audio(
+            &resolved,
+            "test-truncated-stream",
+            &AtomicBool::new(false),
+            |audio| {
+                ready = Some(audio);
+                Ok(())
+            },
+        )
+        .expect_err("truncated body must report a terminal failure");
+        assert!(error.contains("音频") || error.contains("读取"));
+        let cache = ready.expect("initial buffer should be available before the truncation");
+        let cache = cache.cache.lock().unwrap();
+        assert_eq!(cache.total_length(), Some(expected_len));
+        assert!(cache.stats().total_cached_bytes < expected_len);
+    }
+
+    #[test]
+    fn sink_decodes_audio_before_the_http_response_finishes() {
+        let body = wav_bytes(48_000);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let initial_len = INITIAL_BUFFER_BYTES as usize;
+        assert!(body.len() > initial_len);
+        let (release_tail_tx, release_tail_rx) = mpsc::channel();
+        let (tail_waiting_tx, tail_waiting_rx) = mpsc::channel();
+        let server = thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut request = [0u8; 2048];
+            let _ = socket.read(&mut request);
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Type: audio/wav\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            )
+            .unwrap();
+            socket.write_all(&body[..initial_len]).unwrap();
+            socket.flush().unwrap();
+            tail_waiting_tx.send(()).unwrap();
+            release_tail_rx
+                .recv_timeout(Duration::from_secs(5))
+                .unwrap();
+            socket.write_all(&body[initial_len..]).unwrap();
+        });
+
+        let resolved = ResolvedKugouUrl {
+            url: Url::parse(&format!("http://{address}/progressive.wav")).unwrap(),
+            mime_hint: None,
+            container_hint: None,
+            quality_id: "320k".to_string(),
+        };
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let worker_cancelled = Arc::clone(&cancelled);
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let producer = thread::spawn(move || {
+            stream_audio(&resolved, "test-progressive", &worker_cancelled, |audio| {
+                ready_tx.send(audio).map_err(|error| error.to_string())
+            })
+        });
+
+        let audio = ready_rx
+            .recv_timeout(Duration::from_secs(3))
+            .expect("initial buffer should be published before the tail is released");
+        tail_waiting_rx
+            .recv_timeout(Duration::from_secs(1))
+            .expect("fixture server must be holding the response tail");
+        let sink = NativeAudioSink::new(
+            "test-progressive-sink",
+            audio.cache,
+            audio.container_hint,
+            audio.mime_hint,
+            Some(DspPipelineConfig::default()),
+            true,
+        );
+        sink.play().unwrap();
+
+        let start = Instant::now();
+        while sink.snapshot().queued_frames == 0 && start.elapsed() < Duration::from_secs(3) {
+            thread::sleep(Duration::from_millis(10));
+        }
+        assert!(
+            sink.snapshot().queued_frames > 0,
+            "virtual sink should receive PCM while the server still holds the tail"
+        );
+
+        release_tail_tx.send(()).unwrap();
+        producer
+            .join()
+            .unwrap()
+            .expect("remaining body should finish");
+        server.join().unwrap();
+    }
+
+    #[test]
     fn follows_valid_redirects_manually_with_automatic_redirects_disabled() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
@@ -442,7 +695,7 @@ mod tests {
         });
         let agent = ureq::AgentBuilder::new().redirects(0).build();
         let initial = Url::parse(&format!("http://{address}/initial.wav")).unwrap();
-        let response = get_audio_response(&agent, &initial).unwrap();
+        let response = get_audio_response(&agent, &initial, &AtomicBool::new(false)).unwrap();
         assert_eq!(response.status(), 200);
         assert!(response.get_url().ends_with("/final.wav"));
     }

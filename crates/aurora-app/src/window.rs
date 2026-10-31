@@ -69,12 +69,28 @@ pub mod win32 {
         result: Result<crate::provider_search::KgSearchResponse, String>,
     }
     static PENDING_KG_SEARCHES: Mutex<Vec<KgSearchCompletion>> = Mutex::new(Vec::new());
-    struct KgPlaybackCompletion {
-        generation: u64,
-        result_id: String,
-        result: Result<crate::remote_audio::DownloadedAudio, String>,
+    enum KgPlaybackEvent {
+        Started {
+            generation: u64,
+            result_id: String,
+            audio: crate::remote_audio::StreamingAudio,
+        },
+        Finished {
+            generation: u64,
+            result_id: String,
+            result: Result<(), String>,
+        },
     }
-    static PENDING_KG_PLAYBACKS: Mutex<Vec<KgPlaybackCompletion>> = Mutex::new(Vec::new());
+
+    impl KgPlaybackEvent {
+        fn generation(&self) -> u64 {
+            match self {
+                Self::Started { generation, .. } | Self::Finished { generation, .. } => *generation,
+            }
+        }
+    }
+
+    static PENDING_KG_PLAYBACKS: Mutex<Vec<KgPlaybackEvent>> = Mutex::new(Vec::new());
 
     fn kg_search_total_rect(width: i32) -> RECT {
         RECT {
@@ -614,77 +630,129 @@ pub mod win32 {
             .name("kg-remote-playback".to_string())
             .spawn(move || {
                 let mut last_error = "酷狗结果没有可用音质档".to_string();
-                let mut downloaded = None;
+                let mut started = false;
+                let mut result = Err(last_error.clone());
                 for quality in &track.quality_ids {
                     if cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    let result = crate::remote_audio::resolve_kugou_url(&track.hash, quality)
-                        .and_then(|resolved| {
-                            crate::remote_audio::download_audio(
+                    let resolved = crate::remote_audio::resolve_kugou_url(&track.hash, quality);
+                    match resolved {
+                        Ok(resolved) => {
+                            let stream_result = crate::remote_audio::stream_audio(
                                 &resolved,
                                 &format!("kg-{generation}"),
                                 &cancelled,
-                            )
-                        });
-                    match result {
-                        Ok(audio) => {
-                            downloaded = Some(audio);
-                            break;
+                                |audio| {
+                                    if cancelled.load(Ordering::Acquire) {
+                                        return Err("酷狗播放请求已取消".to_string());
+                                    }
+                                    enqueue_kg_playback_event(
+                                        window_handle as HWND,
+                                        KgPlaybackEvent::Started {
+                                            generation,
+                                            result_id: track.id.clone(),
+                                            audio,
+                                        },
+                                    )?;
+                                    started = true;
+                                    Ok(())
+                                },
+                            );
+                            match stream_result {
+                                Ok(()) => {
+                                    result = Ok(());
+                                    break;
+                                }
+                                Err(error) => {
+                                    last_error = error.clone();
+                                    result = Err(error);
+                                    if started {
+                                        break;
+                                    }
+                                }
+                            }
                         }
-                        Err(error) => last_error = error,
+                        Err(error) => {
+                            last_error = error.clone();
+                            result = Err(error);
+                        }
                     }
                 }
-                let result = downloaded.ok_or(last_error);
                 if cancelled.load(Ordering::Acquire) {
                     return;
                 }
-                let stored = PENDING_KG_PLAYBACKS
-                    .lock()
-                    .map(|mut pending| {
-                        pending.push(KgPlaybackCompletion {
-                            generation,
-                            result_id: track.id,
-                            result,
-                        });
-                    })
-                    .is_ok();
-                if !stored {
-                    return;
+                if result.is_err() && !started {
+                    result = Err(last_error);
                 }
-                if unsafe {
-                    PostMessageW(
-                        window_handle as HWND,
-                        WM_APP_KG_PLAYBACK_COMPLETE,
-                        generation as usize,
-                        0,
-                    )
-                } == 0
-                {
-                    if let Ok(mut pending) = PENDING_KG_PLAYBACKS.lock() {
-                        pending.retain(|item| item.generation != generation);
-                    }
-                }
+                let _ = enqueue_kg_playback_event(
+                    window_handle as HWND,
+                    KgPlaybackEvent::Finished {
+                        generation,
+                        result_id: track.id,
+                        result,
+                    },
+                );
             })
             .map(|_| ())
             .map_err(|error| format!("无法启动酷狗在线播放：{error}"))
     }
 
+    unsafe fn enqueue_kg_playback_event(
+        hwnd: HWND,
+        event: KgPlaybackEvent,
+    ) -> Result<(), String> {
+        let generation = event.generation();
+        PENDING_KG_PLAYBACKS
+            .lock()
+            .map_err(|_| "酷狗播放事件队列不可用".to_string())?
+            .push(event);
+        if PostMessageW(
+            hwnd,
+            WM_APP_KG_PLAYBACK_COMPLETE,
+            generation as usize,
+            0,
+        ) == 0
+        {
+            if let Ok(mut pending) = PENDING_KG_PLAYBACKS.lock() {
+                if let Some(index) = pending
+                    .iter()
+                    .rposition(|item| item.generation() == generation)
+                {
+                    pending.remove(index);
+                }
+            }
+            return Err("酷狗播放事件无法发送到窗口".to_string());
+        }
+        Ok(())
+    }
+
     unsafe fn finish_kg_playback(hwnd: HWND, generation: u64) {
-        let completion = PENDING_KG_PLAYBACKS.lock().ok().and_then(|mut pending| {
+        let event = PENDING_KG_PLAYBACKS.lock().ok().and_then(|mut pending| {
             pending
                 .iter()
-                .position(|item| item.generation == generation)
+                .position(|item| item.generation() == generation)
                 .map(|index| pending.remove(index))
         });
-        if let Some(completion) = completion {
+        if let Some(event) = event {
             if let Ok(mut guard) = APP_INSTANCE.lock() {
                 if let Some(app) = guard.as_mut() {
-                    app.state.apply_kg_playback(
-                        generation,
-                        &completion.result_id,
-                        completion.result,
-                    );
+                    match event {
+                        KgPlaybackEvent::Started {
+                            generation,
+                            result_id,
+                            audio,
+                        } => {
+                            app.state.apply_kg_playback_started(generation, &result_id, audio);
+                        }
+                        KgPlaybackEvent::Finished {
+                            generation,
+                            result_id,
+                            result,
+                        } => {
+                            app.state.finish_kg_playback(generation, &result_id, result);
+                        }
+                    }
                 }
             }
             InvalidateRect(hwnd, null(), 0);
@@ -1077,7 +1145,7 @@ pub mod win32 {
                                             track,
                                             cancelled,
                                         ) {
-                                            app.state.apply_kg_playback(
+                                            app.state.finish_kg_playback(
                                                 generation,
                                                 &result_id,
                                                 Err(error),

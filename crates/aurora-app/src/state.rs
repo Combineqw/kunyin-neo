@@ -540,6 +540,13 @@ impl AppState {
         index: usize,
     ) -> Option<(u64, KgSearchResult, Arc<AtomicBool>)> {
         self.invalidate_kg_playback_request();
+        if self.current_kg_track.take().is_some() {
+            drop(self.local_playback.take());
+            self.current_track = None;
+            self.queue.clear();
+            self.queue_index = 0;
+            self.player_session.stop();
+        }
         let Some(track) = self.kg_search_results.get(index).cloned() else {
             self.kg_playback_error = Some("酷狗搜索结果已失效".to_string());
             return None;
@@ -561,24 +568,25 @@ impl AppState {
         Some((self.kg_playback_generation, track, cancel))
     }
 
-    pub fn apply_kg_playback(
-        &mut self,
-        generation: u64,
-        result_id: &str,
-        result: Result<crate::remote_audio::DownloadedAudio, String>,
-    ) -> bool {
-        let is_current = generation == self.kg_playback_generation
+    fn is_current_kg_playback(&self, generation: u64, result_id: &str) -> bool {
+        generation == self.kg_playback_generation
             && self.kg_playback_pending_id.as_deref() == Some(result_id)
             && self
                 .kg_playback_cancel
                 .as_ref()
-                .is_some_and(|cancel| !cancel.load(Ordering::Acquire));
-        if !is_current {
+                .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
+    }
+
+    pub fn apply_kg_playback_started(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        audio: crate::remote_audio::StreamingAudio,
+    ) -> bool {
+        if !self.is_current_kg_playback(generation, result_id) {
             return false;
         }
 
-        self.kg_playback_cancel = None;
-        self.kg_playback_pending_id = None;
         self.kg_playback_loading = false;
         let track = self
             .kg_search_results
@@ -588,14 +596,6 @@ impl AppState {
         let Some(track) = track else {
             self.kg_playback_error = Some("酷狗搜索结果已失效".to_string());
             return false;
-        };
-        let downloaded = match result {
-            Ok(downloaded) => downloaded,
-            Err(error) => {
-                self.kg_playback_error = Some(error.clone());
-                self.playback_error = Some(error);
-                return true;
-            }
         };
 
         let app_track = AppTrack {
@@ -618,9 +618,9 @@ impl AppState {
         };
         let sink = NativeAudioSink::new(
             format!("kg-{}", track.hash.to_ascii_lowercase()),
-            downloaded.cache,
-            downloaded.container_hint,
-            downloaded.mime_hint,
+            audio.cache,
+            audio.container_hint,
+            audio.mime_hint,
             Some(dsp_config),
             false,
         );
@@ -632,6 +632,7 @@ impl AppState {
         if let Err(error) = backend.play() {
             self.kg_playback_error = Some(error.clone());
             self.playback_error = Some(error);
+            self.invalidate_kg_playback_request();
             return true;
         }
 
@@ -647,6 +648,40 @@ impl AppState {
         self.local_playback = Some(backend);
         self.playback_error = None;
         self.set_lyric_lines(Vec::new());
+        true
+    }
+
+    pub fn finish_kg_playback(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        result: Result<(), String>,
+    ) -> bool {
+        if !self.is_current_kg_playback(generation, result_id) {
+            return false;
+        }
+
+        self.kg_playback_loading = false;
+        if let Err(error) = result {
+            if self
+                .current_kg_track
+                .as_ref()
+                .is_some_and(|track| track.id == result_id)
+            {
+                if let Some(backend) = self.local_playback.as_mut() {
+                    let _ = backend.stop();
+                }
+                self.player_session.pause();
+            }
+            self.kg_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            if let Some(cancel) = self.kg_playback_cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+        } else {
+            self.kg_playback_cancel = None;
+        }
+        self.kg_playback_pending_id = None;
         true
     }
 
@@ -1575,11 +1610,13 @@ mod tests {
         assert!(old_cancel.load(Ordering::Acquire));
         assert!(!cancel.load(Ordering::Acquire));
         assert_ne!(old_generation, generation);
-        assert!(!state.apply_kg_playback(old_generation, "one", Err("stale".to_string())));
+        assert!(!state.finish_kg_playback(old_generation, "one", Err("stale".to_string())));
         assert!(state.kg_playback_loading);
 
-        assert!(state.apply_kg_playback(generation, &track.id, Err("解析失败".to_string())));
+        assert!(state.finish_kg_playback(generation, &track.id, Err("解析失败".to_string())));
         assert!(!state.kg_playback_loading);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(state.kg_playback_cancel.is_none());
         assert_eq!(state.kg_playback_error.as_deref(), Some("解析失败"));
         assert_eq!(state.playback_error.as_deref(), Some("解析失败"));
     }
