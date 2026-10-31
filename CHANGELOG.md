@@ -203,6 +203,11 @@
 - M86 守卫 7/7，NC-110 隔离 fixture 移除播放 worker 的 URL 解析调用后按预期 `EXIT=1`；`aurora-app` 62 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、自检和完整 `npm run verify` 均通过。Rust NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
 - 取消标记不能中断已阻塞的同步网络调用；未安装验收、未做真实 Rust 窗口点击/视觉验收或设备出声确认；采用整首下载后播放，不含 Range 边下边播。
 
+## 2026-11-01 Rust app 酷狗首段缓冲渐进播放（M87）
+- M87 在收到 64 KiB 初始缓冲后即启动 `NativeAudioSink`，后台 feeder 继续填充 `StreamCache`，并通过 Started / Finished 事件处理完成与失败清理。
+- M87 守卫 9/9；NC-111 移除 `stream_audio` 接线、NC-112 将失败清理从 `rposition` 退回 `position`，均按预期失败并恢复。`aurora-app` 65 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、`x86_64-pc-windows-msvc` target check、完整 `npm run verify`、Rust NSIS 构建与 `--self-check` 均通过。包 3,719,656 B，SHA-256 `c8604213fad2cebcf68d905c70b6e54b44289efc8932dc7e6d4f8b15bb0b8a86`。
+- 未安装验收、未真实窗口点击或设备听音。取消不能打断同步 ureq 阻塞读，`timeout_read` 为 20 秒但持续滴流可能延长等待；仅酷狗在线，未知密钥加密流拒绝，不支持 Range 快速 seek，账号/同步与 Electron 曲库迁移未完成。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
