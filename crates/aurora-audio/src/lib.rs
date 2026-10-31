@@ -1194,6 +1194,7 @@ pub struct NativePlaybackEngine {
     path: std::path::PathBuf,
     output: NativeOutputController,
     source_format: PcmFormat,
+    equalizer: Arc<Mutex<EqualizerDsp>>,
     duration_frames: Option<u64>,
     state: Arc<(Mutex<NativeWorkerState>, Condvar)>,
     stop: Arc<AtomicBool>,
@@ -1242,6 +1243,10 @@ impl NativePlaybackEngine {
             path,
             output,
             source_format,
+            equalizer: Arc::new(Mutex::new(EqualizerDsp::new(
+                source_format.sample_rate,
+                source_format.channels,
+            ))),
             duration_frames,
             state: Arc::new((
                 Mutex::new(NativeWorkerState {
@@ -1331,6 +1336,8 @@ impl NativePlaybackEngine {
         state.skip_frames = 0;
         state.last_error = None;
         self.decoder = Some(NativeAudioDecoder::open(&self.path)?);
+        drop(state);
+        self.reset_equalizer();
         Ok(())
     }
 
@@ -1359,6 +1366,7 @@ impl NativePlaybackEngine {
         state.last_error = None;
         drop(state);
         self.decoder = Some(decoder);
+        self.reset_equalizer();
         if was_playing {
             self.play()?;
         }
@@ -1369,12 +1377,29 @@ impl NativePlaybackEngine {
         self.output.set_volume(volume, muted);
     }
 
+    pub fn set_equalizer(&self, enabled: bool, gains_db: [f32; EQ_BAND_COUNT]) {
+        let mut equalizer = self
+            .equalizer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        equalizer.set_enabled(enabled);
+        equalizer.set_gains(&gains_db.map(f64::from));
+    }
+
+    fn reset_equalizer(&self) {
+        self.equalizer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .reset_state();
+    }
+
     fn spawn_worker(&mut self, mut decoder: NativeAudioDecoder) {
         let state = Arc::clone(&self.state);
         let stop = Arc::clone(&self.stop);
         let queue = self.output.queue();
         let format = self.source_format;
         let output_format = self.output.format();
+        let equalizer = Arc::clone(&self.equalizer);
         self.worker = Some(thread::spawn(move || loop {
             if stop.load(Ordering::Acquire) {
                 break;
@@ -1429,8 +1454,15 @@ impl NativePlaybackEngine {
                     let skip = state.skip_frames.min(chunk.frames as u64) as usize;
                     state.skip_frames -= skip as u64;
                     let start = skip.saturating_mul(usize::from(format.channels));
+                    let mut samples = chunk.samples;
+                    {
+                        let mut equalizer = equalizer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        equalizer.process_interleaved(&mut samples[start..]);
+                    }
                     let converted = resample_interleaved(
-                        &chunk.samples[start..],
+                        &samples[start..],
                         chunk.frames.saturating_sub(skip),
                         format,
                         output_format,

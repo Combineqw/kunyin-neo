@@ -79,6 +79,7 @@ pub trait LocalPlaybackBackend: Send {
     fn seek(&mut self, position_ms: u64) -> Result<(), String>;
     fn snapshot(&self) -> NativePlaybackSnapshot;
     fn set_volume(&self, volume: f32, muted: bool);
+    fn set_equalizer(&self, _enabled: bool, _bands: [f32; 10]) {}
 }
 
 impl LocalPlaybackBackend for NativePlaybackEngine {
@@ -104,6 +105,10 @@ impl LocalPlaybackBackend for NativePlaybackEngine {
 
     fn set_volume(&self, volume: f32, muted: bool) {
         NativePlaybackEngine::set_volume(self, volume, muted);
+    }
+
+    fn set_equalizer(&self, enabled: bool, bands: [f32; 10]) {
+        NativePlaybackEngine::set_equalizer(self, enabled, bands);
     }
 }
 
@@ -428,6 +433,7 @@ impl AppState {
         drop(self.local_playback.take());
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
+        backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
         if let Err(error) = backend.play() {
             self.playback_error = Some(error.clone());
             return Err(error);
@@ -899,6 +905,9 @@ impl AppState {
     pub fn apply_eq_preset(&mut self, preset: crate::components::EqPreset) {
         self.eq_visualizer.apply_preset(preset);
         self.dsp.bands = preset.gains();
+        if let Some(backend) = self.local_playback.as_ref() {
+            backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        }
     }
 
     pub fn set_search_tab(&mut self, tab: crate::components::SearchSourceTab) {
