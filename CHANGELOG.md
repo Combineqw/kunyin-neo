@@ -99,6 +99,25 @@
 - 工作区：复活死文件 `scripts/tag-roundtrip.test.ts`（322 行、全仓唯一引用是它自己 :6 的注释、从未被执行）——修掉它自己 `picturePayload` 少分配 8 字节导致 PNG 被 `data.copy` 静默截断的问题，去掉 esbuild 依赖改为文件内自注册 resolve 钩子 + `--experimental-transform-types`，新增 `test:tag-roundtrip`；同时新增 `scripts/lyric-parse-tests.mjs`（14 条断言）。两者都挂进 `test:safety`（15 套 → 16 段，`test` 链仍 18 段），`npm run verify` 退出码 0（1027 行，0 条 error TS），既有断言 0 删除、0 削弱。
 
 - 负向对照 10 条（NC-54…NC-63）全部变红并逐字节还原；其中两条第一次是假绿并已如实记录：NC-57 因 `parseKrc` 的 `if (idx < lang.transList.length)` 让多余尾部走不到消费点，改成「2 句歌词 + 第一语种只有 1 行」才暴露；NC-62 因 `writeAudioTags` 在无封面时优先走 `nativeWriteAudioTags`，`tag-roundtrip` 进不到 `writeFlac`，改为在 section 8b 直接调 `writeFlac` 断言旧封面仍在。
+## 2026-10-31 音频上游边界、同步可靠性与原生降级路径（M67）
+
+- 工作区：本地 Range 请求倒置区间与空文件不再返回整段（`469beef`）；上游返回 200 却忽略 Range 时按 `effectiveStart` 切片而不是 `upstreamStart`，否则播放器按错误偏移解码（`3bd8873`，`src/main/audio/protocol.ts`）。
+- 工作区：同步客户端在远端动作失败时不再推进基线、推送失败自动重试、重连按 3/5/10/20/30s 退避且服务端帧到达才清零；握手补上响应体空闲超时与结束看门狗；CDK 激活提示带 HTTP 状态码（`1f302ed`/`ccd84bf`/`c5e151d`/`21c13b2`/`4cc1b35`/`f1e5226`）。
+- 工作区：原生桥的两份降级实现与 Rust 对齐——匹配打分权重与 `bridge.ts` / `bridge-runtime.js` 同口径（`7f69e86`），归一化不再走 `normalize('NFKC')` 而改用 ASCII 折叠（`b2c5e86`，cargo 实测 12 组分叉）；解密失败的密文移入隔离名而不是留在最终名上（`197ac93`）。
+- 工作区：新增 6 个守卫脚本（`download-decrypt-failure`、`sync-list-action-failure`、`sync-reconnect-backoff`、`audio-range`、`audio-upstream`、`matcher-fallback-parity`）并挂进 `test:safety`；负向对照 12 条（NC-76…NC-87）全部变红并逐字节还原。
+
+## 2026-10-31 音质择优与请求头兜底对齐 Rust（M68 / M69）
+
+- 工作区：`nativeSelectOptimalQuality` 的 TypeScript 兜底原本退化成「取第一个可用音质」，首选不可得时会静默给出低得多的音质；按 Rust 的等级表重写（`1915198`），新增 `scripts/quality-fallback-parity-tests.mjs`（25 条）。负向对照 NC-88/NC-89 分别退回两份实现。
+- 工作区：`nativeNetworkBuildHeaders` 的兜底按 Rust `build_network_headers` 重写（`03d9eae`）——补齐 `Accept-Language`、六源 `Origin`/`Referer`、kw 的 `csrf` 与六套专属 UA，音源名解析改用 `from_str_loose` 口径（trim + ASCII 小写 + 别名），Range 只在 `rangeStart` 存在时才加。期望值取自 `cargo test --lib probe_header_cases` 实测（17 组音源 + 3 组 Range）。新增 `scripts/network-headers-fallback-parity-tests.mjs`（26 条）；负向对照 NC-90。
+
+## 2026-10-31 均衡器文本导出往返（M70）
+
+- 工作区：修 `src/common/domain/equalizerText.ts` 的导出丢数据——`serializeEqualizerApoText` 只遍历 `filters`，而 GraphicEQ 与十段列表导入的 profile 只有 `bands`，于是「导入曲线 → 应用 → 导出 .txt → 再导入」的结果是文件只有标题与 `Preamp: 0.00 dB` 两行，再导入读到十个频段全 0 dB，全程无报错。现在 `filters` 为空时改发一条 `GraphicEQ:` 曲线。
+- 工作区：`parseGraphicEqText` 补读 `Preamp:` 行（修前该行被完全忽略，往返丢预增益），并让 `gainAt` 先做精确频点直取——`a + (b - a) * 1` 在 IEEE754 下并不总等于 `b`，没有这一步「导出再导入」就不是逐位相同。
+- 工作区：`parseTenBandGainList` 丢掉纯单位 token，`"3 dB, -2 dB, ..."` 不再被拆成 20 个 token 而报错；`3.5dB` 紧贴写法未回归。
+- 工作区：新增 `scripts/equalizer-text-roundtrip-tests.mjs`（19 条）并挂进 `test:safety`（24 → 25 段）；负向对照 NC-91…NC-93 全部变红并还原到 sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5`。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

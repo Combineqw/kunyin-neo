@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T，共 19 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）（含 25 个新增脚本文件与 1 个删除文件，非 Markdown 口径见 §10）。本轮新增的 25 个脚本文件里 24 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **23 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **24 段** = 23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-90**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70，共 20 节，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 26 个脚本文件里 25 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **24 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **25 段** = 24 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-93**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
@@ -138,7 +138,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **24 段**（23 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 22 个脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有第 23 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **25 段**（24 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 24 个 node 脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有第 25 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
@@ -166,6 +166,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/window-size-slider-tests.mjs` | 49 条 `assert.*`（7 个小节） | 无级窗口尺寸：`minWindowWidth/Height` 与 `maxWindowWidth/Height` 常量、设置页滑杆上限被工作区收窄与草稿值夹紧、拖动只 `setSize` 松手才落盘、主进程建窗与 IPC 同样夹在区间内、设置存储的旧档位迁移与读取夹紧、以及「本测试已接入 npm test 链」的自检。**原稿 §3 漏了这一行**（脚本在 `test:window-size` 里单独跑，不在 `test:safety` 的 13 段内），现补齐。 |
 | `scripts/quality-fallback-parity-tests.mjs` | **25 条** | 批次 R：音质择优降级路径与 Rust 等级表逐值对齐（10 组 Rust 实测值）、两份实现同值、首选不可得时不再退化成「取第一个」 |
 | `scripts/network-headers-fallback-parity-tests.mjs` | **26 条** | 批次 T：请求头兜底与 Rust `build_network_headers` 逐值对齐（17 组音源含别名与大小写、3 组 Range、3 条结构性约束） |
+| `scripts/equalizer-text-roundtrip-tests.mjs` | **19 条** | 批次 M70：均衡器文本导出的往返（bands-only 预设导出后仍能读回十个频段、Preamp 一起往返、带滤镜的 APO 预设行为不变、十段列表的单位词、精确频点不插值） |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -520,6 +521,36 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 > - **同批还订正了一个统计错误**：此前记的「10 个零调用点兜底」是用 `read` 工具取全文后统计的，而 `read` 单次返回会被截断（`limit: 2000` 实际只回了 1734 行），导致中间段落缺失、`export function native*` 数成 95 个。改用 node 直读文件后真实数字是 **103 个 `export function native*`，其中 10 个零外部调用点**：`nativeScanLyrics`、`nativeAudioReplayGainLinear`、`nativeAudioReplayGainDb`、`nativeLyricsParse`、`nativeLyricsFindActiveLine`、`nativeDesktopLyricComputeAppearance`、`nativeMiniPlayerComputeAppearance`、`nativeNetworkBuildHeaders`、`nativeNetworkPlanStreamRange`、`nativeNetworkValidateProxy`。**结论：凡是要数行数或数函数个数的统计，必须用 node 直读文件，不能用 read 工具的返回行数。**
 > - **批号说明**：本节在报告里的编号是 **T** 而不是 S。§4.8 早已用掉 S（同步客户端与凭证），若也叫 S，读的人按「批次 S」去对提交会对到两处，故顺延一位。提交信息里不带批号，不受影响。
 
+### 4.19 批次 M70（均衡器文本导出的往返，1 个源码文件 + 1 个守卫脚本）
+
+代码提交 `781c505`；本报告、`MEMORY.md`、`CHANGELOG.md` 与 `DEVELOPMENT_HANDOFF.md` 的记档在同一次后续提交里落库。对象是 `src/common/domain/equalizerText.ts`——**没有 Rust 孪生**（`crates/` 里 `serialize_equalizer_apo_text` / `GraphicEQ` / `graphic_eq` 全为 0 命中），所以这里只有一份真相源，不存在批次 R / T 那种「两份实现要同口径」的问题。
+
+**缺陷：只带 `bands` 的十段图形预设，导出 .txt 后整条曲线消失，且不报任何错。**
+
+链路（全部实测走通）：`src/renderer/src/views/settings/SettingPlay.vue:396` → `window.api.equalizer.exportProfile(currentEqualizerProfile())` → `src/preload/index.ts:291` → `src/main/ipc/handlers/equalizer.ts:91` `writeFile(result.filePath, serializeEqualizerApoText(profile), 'utf8')`。
+
+修前的 `serializeEqualizerApoText`（`src/common/domain/equalizerText.ts:183-193`）只遍历 `normalized.filters ?? []` 生成 `Filter N:` 行，**从不输出 `bands`**；而 `parseGraphicEqText`（`:101-144`）与 `parseTenBandGainList`（`:146-163`）产出的 profile **只有 bands、没有 filters**。于是：
+
+| 步骤 | 实际发生 |
+| --- | --- |
+| 导入一份 GraphicEQ 曲线 | profile 有 10 个 bands、`filters` 为 `undefined` |
+| 应用该预设 | `profilePatch`（`SettingPlay.vue:300-324`）写 `equalizerFilters: profile.filters ?? []` = **`[]`** |
+| 导出 .txt | 文件只有 `# <name>` 与 `Preamp: 0.00 dB` **两行** |
+| 再导入这个文件 | 文本含 `Preamp:` → 走 `parseEqualizerApoText`，`sawConfig` 置真、`filters` 为空 → **10 个频段全 0 dB** |
+
+导出分支本身没写错方向：`.kyeq` / `.json` 走 `JSON.stringify(profile, null, 2)`（`handlers/equalizer.ts:82-89`）是无损的，只有 `.txt` 走 `serializeEqualizerApoText`。
+
+**修法（4 处，同一个文件）**
+
+1. `serializeEqualizerApoText`：`filters` 为空时不再只写 Preamp，改为输出一条 `GraphicEQ: <freq> <gain>; ...` 曲线（用 `bands` 原样拼）。这样文件回到导入侧会走 `parseGraphicEqText`，曲线原样回来。
+2. `parseGraphicEqText`：读 `Preamp:` 行进 `preampDb`。修前这条行被完全忽略，往返会丢掉预增益。
+3. `parseGraphicEqText` 的 `gainAt`：先做**精确频点直取**，再退回对数插值。这一步不是洁癖——`a + (b - a) * 1` 在 IEEE754 下**并不总等于 `b`**（实测 20 万组 ±12 dB 随机值里有 65,282 组不等，例如 `7 + (1.23 - 7) * 1 = 1.2300000000000004`）。没有它，「导出再导入」在数值上就不是逐位相同。
+4. `parseTenBandGainList`：`"3 dB, -2 dB, ..."` 这种带单位的写法会被 `split(/[\s,;]+/)` 拆成 20 个 token 而报「必须包含 10 个数值，当前为 20 个」。改为先丢掉纯单位 token 再计数；`3.5dB` 紧贴的写法本来就靠 `replace(/dB$/i, '')` 处理，仍然可用。
+
+新增 `scripts/equalizer-text-roundtrip-tests.mjs`（**19 条**）：第 0 节两条判据（序列化源码里确实有 GraphicEQ 分支、文本路由确实把含 GraphicEQ 的文本交给图形解析器），第 1 节 6 条往返（含「导出文本不止两行」，旧实现恰好是 2 行），第 2 节 3 条 Preamp，第 3 节 3 条「带滤镜的 APO 预设行为不变」（不写 GraphicEQ、三条 Filter 行原样、滤镜链 deepEqual），第 4 节 4 条单位词（含「真的多给一个数值仍然报错」，防止守卫被放宽到什么都收），第 5 节 2 条精确频点。
+
+> **批号说明**：本项目此前的批次用字母（A…T），而项目自己的里程碑账本 `MEMORY.md` 用 M 编号。两套的对应关系是：批次 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**。从本节起直接用 M 编号，本节即 **M70**（若按字母顺延则是批次 U，但批次 U 早前被指派给「`nativeLyricsFindActiveLine` 的两处分叉」，那件事仍未做，故不复用该字母）。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
@@ -597,6 +628,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-88 | R | 只把 `bridge-runtime.js` 那份退回 `return availableQualities[0]` | `EXIT=1`，18 通过 / 7 失败（失败信息含 `'flac' !== '128k'`） | sha256 `0c329b51752a0ea9e101e4ace9e2951d38267ae14d19f559b7620afd62512bdd` |
 | NC-89 | R | 只把 `bridge.ts` 那份退回（runtime 保持修好） | `EXIT=1`，23 通过 / 2 失败（精确命中「两份实现同值」） | sha256 `1bb7c31794422ccf4910427f8fc012ac36f118ee1300e900e184d3dfb6bc27c0` |
 | NC-90 | T | 把请求头兜底退回「三头 + 只认 qq/wy 两个 Referer」的旧实现 | `EXIT=1`，5 通过 / 21 失败（命中缺失的 Accept-Language、Origin、csrf、别名与大小写） | sha256 `7dc49180afff96ad31bb6b98888a9cb4d448b7dc3fdabab6c7bcdd6917150045` |
+| NC-91 | U/M70 | `serializeEqualizerApoText` 退回「只遍历 `filters`」 | `EXIT=1`，15 通过 / 4 失败（`导出文本不止两行（旧缺陷只有标题与 Preamp） -> 实际 2 行`） | sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5` |
+| NC-92 | U/M70 | `parseTenBandGainList` 的 token 过滤退回 `.filter(Boolean)` | `EXIT=1`，18 通过 / 1 失败（`十段增益列表必须包含 10 个数值，当前为 20 个`） | 同上 |
+| NC-93 | U/M70 | `gainAt` 撤掉精确频点直取，退回 `<=`/`>=` 边界判断 | `EXIT=1`，17 通过 / 2 失败（`62 Hz 处取到 1.2300000000000004`） | 同上 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -689,11 +723,14 @@ node --experimental-strip-types scripts/download-decrypt-failure-tests.mjs
 #   cargo test --lib probe_norm_cases -- --nocapture         # 归一化分叉
 # 注意必须写 `for c in &cases`（JS 风格的 `for (c in cases)` 会编译失败）
 
-# 批次 R 的守卫脚本
+# 批次 R / T 的守卫脚本
 node --experimental-strip-types scripts/quality-fallback-parity-tests.mjs
 node --experimental-strip-types scripts/network-headers-fallback-parity-tests.mjs
 
-# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 24 段）
+# 批次 M70 的守卫脚本（要加 loader：它直接 import .ts，而 .ts 内部的相对 import 没写扩展名）
+node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-roundtrip-tests.mjs
+
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 25 段）
 npm run test
 
 # 单跑本轮新增的两套
@@ -755,6 +792,8 @@ git status --porcelain
 **追加批 R（音质择优降级路径与 Rust 同口径）**：4 个文件 = 2 个源码文件（`src/main/native/bridge.ts`、`src/main/native/bridge-runtime.js`）+ 1 个新增守卫脚本（`scripts/quality-fallback-parity-tests.mjs`）+ `package.json`（`test:safety` 加一段），`git diff --shortstat 0491917 HEAD` = `4 files changed, 191 insertions(+), 3 deletions(-)`。
 
 **追加批 T（请求头兜底与 Rust 同口径）**：3 个文件 = 1 个源码文件（`src/main/native/bridge.ts`，runtime 没有这个函数）+ 1 个新增守卫脚本（`scripts/network-headers-fallback-parity-tests.mjs`）+ `package.json`（`test:safety` 加一段），`git diff --shortstat 28875e0 HEAD` = `3 files changed, 205 insertions(+), 10 deletions(-)`。
+
+**追加批 M70（均衡器文本导出往返）**：3 个文件 = 1 个源码文件（`src/common/domain/equalizerText.ts`，无 Rust 孪生）+ 1 个新增守卫脚本（`scripts/equalizer-text-roundtrip-tests.mjs`）+ `package.json`（`test:safety` 加一段，24 → 25 段）。
 
 提交后 `git status --porcelain` 为 **0 项**（每个批次各自提交完都验过一次）。**权威口径以命令现算，锚在批次 T 的代码提交 `03d9eae` 上**（不锚 tip：记档提交会让它每次 +1 文件、几十行）：`git diff --name-status c856e56 03d9eae -- . :!*.md` = **141 个文件（110 改 + 30 新增 + 1 删）**、`git diff --shortstat c856e56 03d9eae -- . :!*.md` = `13912 insertions(+), 1452 deletions(-)`；含全部文档为 **146 个文件（114 改 + 31 新增 + 1 删）**、`14958 insertions(+), 1455 deletions(-)`。本节早先写的「97 个文件（78 改 + 19 新增）、9655+/856-」是按批次 M 时点手点的旧值，「124 个文件 / 10764+」是批次 Q 之后的值，均已作废，保留在此只为说明订正来源。
 

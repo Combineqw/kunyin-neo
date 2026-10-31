@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.67 — 2026-10-25】
+【kunyin-neo 项目记忆 v5.71 — 2026-10-31】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -31,8 +31,38 @@
   v5.31 M30 网易云 Provider Rust 归一化记档：2026-10-02；v5.32 M31 远程播放 QMC2 有状态流会话记档：2026-10-02；v5.33 M32 QMC2 回退解密懒加载记档：2026-10-02；v5.34 M33 Rust 主题动效 profile 记档：2026-10-02；v5.35 M34 FPS/GPU 调度过渡记档：2026-10-02；v5.36 M35 桌面歌词合并播放器记档：2026-10-02；v5.37 M36 Rust ReplayGain DSP 边界记档：2026-10-07；v5.38 M37 远程播放链 shadow session 记档：2026-10-10；v5.39 M38 Apple Design HIG 规范对齐与无极帧率调度记档：2026-10-10；v5.40 M39 远程流分块预加载调度与 HTTP Range 规划记档：2026-10-10；v5.41 M40 原生流分块环形缓存与文件缓冲记档：2026-10-10；v5.42 M41 原生流式解码管线记档：2026-10-10；v5.43 M42 原生 DSP 音效引擎记档：2026-10-10；v5.44 M43 原生音频渲染管线与 WASAPI 端点直通记档：2026-10-10；v5.45 M44 WASAPI 独占模式与系统多设备无缝热插拔切换记档：2026-10-10；v5.46 M45 全原生播放器会话集成与主进程调度接管记档：2026-10-10；v5.47 M46 渲染层原生播放器状态无缝接管与双向同步记档：2026-10-10；v5.48 M47 Windows 现代化安装程序体系与多格式文件关联记档：2026-10-10；v5.49 M48 Apple Design 细节美学与质感微调记档：2026-10-10；v5.50 M49 Windows 安装包构建打包与发布核验记档：2026-10-10；v5.51 M50 100% 纯 Rust 原生 GUI 与独立宿主架构记档：2026-10-10；v5.52 M51 在线网络与桌面歌词 Rust 下沉及透明度调节记档：2026-10-10；v5.53 M52 纯 Rust 桌面歌词悬浮透明视窗与全屏歌词架构记档：2026-10-10；v5.54 M53 Tauri 2 架构与全功能 UI 迁移方案落地：2026-10-10；v5.55 M54 视窗圆角与层次阴影系统加固 & 终极纯 Rust GUI 演进基线：2026-10-10；v5.55 M55 thickFrame DWM 硬件级圆角投影修复与自动化回归门禁：2026-10-10；v5.57 M56 多源音源解析与签名算法下沉 Rust 及纯 Rust 搜索视图集成：2026-10-11；v5.58 M57 播放地址与音质解析下沉 Rust 及纯 Rust 原生全功能 UI 组件矩阵迁移：2026-10-11；v5.59 M58 远端歌单专辑歌手解析下沉 Rust 及纯 Rust 原生全路由 100% 覆盖与曲库收藏队列视图闭环：2026-10-11；v5.60 M59 全功能桌面版重度后台业务下沉 Rust：本地曲库模糊匹配引擎与下载文件嗅探与流解析闭环：2026-10-11；v5.61 M60 全仓巡检与缺陷修复批记档：2026-10-25；
   v5.62 M61 上下条配色对齐、圆角上调与主窗口无级尺寸记档：2026-10-25；v5.63 M62 原生 Sink 时长上报与 FLAC 兜底修复记档：2026-10-25；
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
-  v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25）
+  v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
+  v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31）
 
+◆ M70 均衡器文本导出往返 (Equalizer Text Export Round-Trip)（2026-10-31，事实与回执）
+- 起因：接 M69 继续巡检。`src/common/domain/equalizerText.ts` 是全仓唯一的 EQ 文本编解码器（`crates/` 里 `serialize_equalizer_apo_text` / `GraphicEQ` / `graphic_eq` 全 0 命中，没有 Rust 孪生，不存在双实现口径问题）。链路 `SettingPlay.vue:396` → `preload/index.ts:291` → `src/main/ipc/handlers/equalizer.ts:91` `writeFile(serializeEqualizerApoText(profile))` 全程实测走通。
+- 主缺陷（静默丢整条曲线）：`serializeEqualizerApoText`（:183-193）只遍历 `normalized.filters ?? []` 生成 `Filter N:` 行，从不输出 `bands`；而 `parseGraphicEqText`（:101-144）与 `parseTenBandGainList`（:146-163）产出的 profile 只有 bands、没有 filters。于是「导入 GraphicEQ 曲线 → 应用（`SettingPlay.vue:311 equalizerFilters: profile.filters ?? []` 写空数组）→ 导出 .txt → 再导入」的结果是文件只有 `# <name>` 与 `Preamp: 0.00 dB` 两行，再导入走 `parseEqualizerApoText` 读到 10 个频段全 0 dB，全程无任何报错。`.kyeq`/`.json` 分支（`handlers/equalizer.ts:82-89`）走 `JSON.stringify` 无损，不受影响。
+- 修法（4 处同一文件）：
+  · ① `serializeEqualizerApoText`：`filters` 为空时改发一条 `GraphicEQ: <freq> <gain>; ...` 曲线，回到导入侧由 `parseGraphicEqText` 原样读回。
+  · ② `parseGraphicEqText` 读 `Preamp:` 进 `preampDb`（修前该行被完全忽略，往返丢预增益）。
+  · ③ `gainAt` 先做精确频点直取再退回对数插值：`a + (b - a) * 1` 在 IEEE754 下并不总等于 `b`（20 万组 ±12 dB 随机值实测 65,282 组不等，例 `7 + (1.23 - 7) * 1 = 1.2300000000000004`），没有这一步「导出再导入」就不是逐位相同。
+  · ④ `parseTenBandGainList` 丢掉纯单位 token：`"3 dB, -2 dB, ..."` 原被 `split(/[\s,;]+/)` 拆成 20 个 token 而报「必须包含 10 个数值，当前为 20 个」；`3.5dB` 紧贴写法本来就走 `replace(/dB$/i, '')`，未回归。
+- 验证：新增 `scripts/equalizer-text-roundtrip-tests.mjs`（19 条，挂进 `test:safety`，24 → 25 段），第 0 节两条判据确保测的是本仓库实现（源码里确有 GraphicEQ 分支、文本路由确把 GraphicEQ 交给图形解析器），第 1 节 6 条往返含「导出文本不止两行」，第 2 节 3 条 Preamp，第 3 节 3 条「带滤镜的 APO 预设行为不变」，第 4 节 4 条单位词含「真的多给一个数值仍然报错」（防止守卫被放宽到什么都收），第 5 节 2 条精确频点。`npm run verify` 退出码 0（日志 `_review/verify-batchM70.log`，1274 行，0 条 `error TS`、0 条 `FAIL`），链内 `均衡器文本往返：19 通过，0 失败`。`npm run test:core` 仍过。
+- 负向对照 3 条（NC-91…NC-93）逐条变红并还原到 sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5`：NC-91 序列化退回只遍历 filters → 15 通过/4 失败（`导出文本不止两行（旧缺陷只有标题与 Preamp） -> 实际 2 行`）；NC-92 token 过滤退回 `.filter(Boolean)` → 18/1（`当前为 20 个`）；NC-93 撤掉精确频点直取 → 17/2（`62 Hz 处取到 1.2300000000000004`）。**NC-93 第一次是假绿**：初版测试数据邻点是 0，`0 + (7.25 - 0) * 1` 恰好精确等于 7.25，换掉数据后才红，已如实记入报告 §5。
+- 边界：未做干净机器验收、未用耳朵确认出声；本轮不构成所有者验收通过结论。同模块两处**经核实不是缺陷、未改**：`parseGraphicEqText` 报错行号用点序号而非源文件行号（其正则只可能匹配合法数字，`parseNumber` 在那里永远不会抛，是死分支）；`src/common/domain/autoeq.ts` 16 个预设的 `checksum` 字段全仓无人校验、8 种规范化候选 0/16 命中，属装饰性字段（低优先级，已记入交接手册技术债）。
+◆ M69 请求头兜底与 Rust 同口径 (Network Header Fallback Parity)（2026-10-31，事实与回执）
+- 起因：`nativeNetworkBuildHeaders` 全仓零调用点，但它是 N-API `network_build_headers` 的 TypeScript 孪生，兜底与 Rust 差得很多（缺 `Accept-Language`、缺 Origin、缺 kw 的 `csrf`、只有一套通用 UA、`Referer` 只覆盖 qq/wy、音源名解析用严格全等而非 `from_str_loose`）。按 Rust 重写。
+- 期望值取自 Rust 实测而非手推：在 `crates/aurora-core/src/network.rs` 的 tests 模块临时插 `probe_header_cases`，跑 `cargo test --lib probe_header_cases -- --nocapture`，共 17 组音源 + 3 组 Range；还原后 `network.rs` sha256 = `8cdda4095e79db762e1273a6009056874e3bde9a13636b0bf62871233c66b653`。`from_str_loose`（`network.rs:27-38`）接受 `tx`/`tencent`、`163`/`netease`、`kugou`、`kuwo`、`migu`、`bilibili`，trim 后 ASCII 小写折叠，未识别一律 `General`。
+- Range 只有三态：`(0,1023)` → `bytes=0-1023`；`(1024,None)` → `bytes=1024-`；`(None,10)` → **不加 Range 头**（rangeStart 为 None 时即使给了 rangeEnd 也不加）。
+- 验证：新增 `scripts/network-headers-fallback-parity-tests.mjs`（26 条），第 0 节三条判据确保测的是兜底而非 Rust，第 1 节 17 组逐值比对完整 header map 与 `provider` 字段，第 2 节 3 组 Range，第 3 节 3 条结构性约束。
+- 负向对照 NC-90：退回「三头 + 只认 qq/wy 两个 Referer」的旧实现 → 5 通过/21 失败；还原后 sha256 `7dc49180afff96ad31bb6b98888a9cb4d448b7dc3fdabab6c7bcdd6917150045`。
+◆ M68 音质择优降级路径与 Rust 同口径 (Quality Selection Fallback Parity)（2026-10-31，事实与回执）
+- 起因：`nativeSelectOptimalQuality` 的 TypeScript 兜底退化成「取第一个可用音质」（`availableQualities[0]`），与 Rust 的等级表不符——首选不可得时会给出比用户期望低得多的音质且不报错。
+- 修法：按 Rust 的等级表重写兜底（`src/main/native/bridge.ts`），两份实现同口径。
+- 验证：新增 `scripts/quality-fallback-parity-tests.mjs`（25 条），含 10 组 Rust 实测值、两份实现同值、首选不可得时不再退化成「取第一个」。
+- 负向对照 NC-88 / NC-89：只退回 `bridge-runtime.js` 那份 → 18 通过/7 失败（`'flac' !== '128k'`），sha256 `0c329b51752a0ea9e101e4ace9e2951d38267ae14d19f559b7620afd62512bdd`；只退回 `bridge.ts` 那份 → 23 通过/2 失败（精确命中「两份实现同值」），sha256 `1bb7c31794422ccf4910427f8fc012ac36f118ee1300e900e184d3dfb6bc27c0`。
+◆ M67 音频上游边界、同步可靠性与原生降级路径 (Audio Upstream Bounds, Sync Reliability & Native Fallback Parity)（2026-10-31，事实与回执）
+- 起因：接 M66 继续巡检音频上游协议、同步客户端与原生桥降级路径三块。11 个代码提交：`469beef`（本地 Range 倒置与空文件）、`1f302ed`（同步远端动作失败不推进基线）、`c5e151d`（重连退避）、`ccd84bf`（推送失败自动重试）、`21c13b2`（握手响应体空闲超时）、`4cc1b35`（握手结束看门狗）、`f1e5226`（CDK 激活提示带状态码）、`3bd8873`（上游忽略 Range / 原生解密会话泄漏）、`7f69e86`（匹配打分降级对齐 Rust）、`b2c5e86`（归一化不再 NFKC）、`197ac93`（解密失败密文隔离）。
+- 其中两处最容易咬人：上游返回 200 却忽略 Range 时，`src/main/audio/protocol.ts` 必须用 `effectiveStart` 而不是 `upstreamStart`，否则播放器按错误偏移切片；`bridge-runtime.js` 的归一化原先走 `normalize('NFKC')`，与 Rust 的 ASCII 折叠不一致，中文与全角字符的匹配结果会分叉（cargo 实测 12 组分叉）。
+- 验证：新增 6 个守卫脚本（`download-decrypt-failure`、`sync-list-action-failure`、`sync-reconnect-backoff`、`audio-range`、`audio-upstream`、`matcher-fallback-parity`）并全部挂进 `test:safety`；实测输出 8 / 21 / 10 / 36 / 9 / 34 条全过。
+- 负向对照 NC-76…NC-87 共 12 条，逐条变红并逐字节还原。其中 NC-82 把标题权重整段退回旧写法 → 4 通过/13 失败（含排序翻转那条）；NC-83 只把 ratio 退回 UTF-16 码元 → 15/2（精确命中 `夜曲 vs 夜曲 Live` 与「两文件同值」两条中文用例）；NC-84 / NC-85 分别退回 `bridge-runtime.js` 与 `bridge.ts` 的 NFKC → 22/12 与 33/1。
+- 边界：`nativeLyricsFindActiveLine` 的两处真实分叉（早于首行 Rust 回首行 / TS 回 null；行间空隙 Rust 二分取 `start <= time` 最大下标并夹 `progress=1.0` / TS 回 null）已定性但**未修**，因为该函数在 `src/` 内零调用点，改它不改变用户可见行为，优先级低于真实缺陷；`crates/aurora-core/src/lyrics.rs` 已备份到 `_review/lyrics.rs.pre.bin`（sha256 `50fcf4757a18529ba8f5b7543a5c8e1df8154a67d44e916c61ee0849d3d251ed`），探针未插入、文件未改。
 ◆ M66 歌词解析与音频标签边界批 (Lyric Parse & Audio Tag Boundary Repair)（2026-10-25，事实与回执）
 - 起因：接 M65 继续巡检此前从未覆盖的两个模块——歌词解密解析 `src/main/crypto/lyric.ts`（564 行）与音频标签读写 `src/main/tag/`（ogg 371 / mp3 308 / flac 258 / flacBlock 143 / image 69 行）。两者都吃外部字节流（长度字段、编码、时间轴对齐），是「畸形输入就出事」和「静默吞失败」的高发区。先派两个只读审计子代理各走一遍，协调者逐条独立复现后才动手，不采信子代理自述结论。
 - 歌词侧五处缺陷与修法：

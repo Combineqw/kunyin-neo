@@ -7,7 +7,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 共 19 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。
+- 巡检进度：批次 A … T 加 M70 共 20 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -207,6 +207,18 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 批号说明：本批在报告里的编号是 T 而不是 S——§4.8 早已用掉 S（同步客户端与凭证），若也叫 S，按「批次 S」去对提交会对到两处，故顺延一位。提交信息里不带批号，不受影响。
 - 未做：干净机器验收、用耳朵确认出声。
 
+## 2026-10-31 均衡器文本导出往返批（事实记录，M70）
+
+对象是 `src/common/domain/equalizerText.ts`——**没有 Rust 孪生**（`crates/` 里 `serialize_equalizer_apo_text` / `GraphicEQ` / `graphic_eq` 全为 0 命中），全仓只有这一份 EQ 文本编解码器，不存在批次 R / T 那种「两份实现要同口径」的问题。代码提交 `781c505`，明细见报告 §4.19。
+
+- 主缺陷（静默丢掉整条曲线）：`serializeEqualizerApoText`（`:183-193`）只遍历 `normalized.filters ?? []` 生成 `Filter N:` 行，**从不输出 `bands`**；而 `parseGraphicEqText`（`:101-144`）与 `parseTenBandGainList`（`:146-163`）产出的 profile **只有 bands、没有 filters**。链路是 `SettingPlay.vue:396` → `preload/index.ts:291` → `src/main/ipc/handlers/equalizer.ts:91`，而 `profilePatch`（`SettingPlay.vue:311`）对这类预设写 `equalizerFilters: profile.filters ?? []` = 空数组。于是「导入 GraphicEQ 曲线 → 应用 → 导出 .txt → 再导入」得到的文件只有 `# <name>` 与 `Preamp: 0.00 dB` 两行，再导入走 `parseEqualizerApoText` 读到十个频段全 0 dB，**全程没有任何报错**。`.kyeq`/`.json` 分支（`handlers/equalizer.ts:82-89`）走 `JSON.stringify` 是无损的，只有 `.txt` 受影响。
+- 四处修法（同一文件）：① `serializeEqualizerApoText` 在 `filters` 为空时改发一条 `GraphicEQ: <freq> <gain>; ...` 曲线，回到导入侧由 `parseGraphicEqText` 原样读回；② `parseGraphicEqText` 补读 `Preamp:` 行（修前该行被完全忽略，往返丢预增益）；③ `gainAt` 先做精确频点直取再退回对数插值——`a + (b - a) * 1` 在 IEEE754 下**并不总等于 `b`**（20 万组 ±12 dB 随机值实测 65,282 组不等，例 `7 + (1.23 - 7) * 1 = 1.2300000000000004`），没有这一步「导出再导入」就不是逐位相同；④ `parseTenBandGainList` 丢掉纯单位 token，`"3 dB, -2 dB, ..."` 原本被 `split(/[\s,;]+/)` 拆成 20 个 token 而报「必须包含 10 个数值，当前为 20 个」，`3.5dB` 紧贴写法本来就靠 `replace(/dB$/i, '')` 处理、未回归。
+- 新增 `scripts/equalizer-text-roundtrip-tests.mjs`（19 条）：第 0 节两条判据确保测的是本仓库实现（序列化源码里确有 GraphicEQ 分支、文本路由确把含 GraphicEQ 的文本交给图形解析器），第 1 节 6 条往返（含「导出文本不止两行」，旧实现恰好 2 行），第 2 节 3 条 Preamp，第 3 节 3 条「带滤镜的 APO 预设行为不变」，第 4 节 4 条单位词（含「真的多给一个数值仍然报错」，防止守卫被放宽到什么都收），第 5 节 2 条精确频点。`test:safety` 24 段 → 25 段。
+- 负向对照 3 条（NC-91…NC-93）全部变红并还原到 sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5`：NC-91 序列化退回只遍历 filters → 15 通过 / 4 失败（`实际 2 行`）；NC-92 token 过滤退回 `.filter(Boolean)` → 18 / 1（`当前为 20 个`）；NC-93 撤掉精确频点直取 → 17 / 2（`62 Hz 处取到 1.2300000000000004`）。**NC-93 第一次是假绿**：初版测试数据邻点是 0，`0 + (7.25 - 0) * 1` 恰好精确等于 7.25，换掉数据后才红。
+- 同模块核过、结论是不改的两处：`parseGraphicEqText` 的报错行号用点序号而非源文件行号——但它的正则只可能匹配合法数字，`parseNumber` 在那里**永远不会抛**，是死分支；`src/common/domain/autoeq.ts` 十六个预设的 `checksum` 字段全仓无人校验，实测 8 种规范化候选（去 checksum / 缩进 2 / 键排序 / 仅 bands / name+bands / name+bands+filters / checksum 置空 / 末尾换行）**0/16 命中**，值无法从内容复现，属装饰性字段，已在「下一步建议」的技术债里记着。
+- 工具坑：这个脚本要 `--experimental-loader ./scripts/typescript-test-loader.mjs` 才能跑——它直接 import `.ts`，而 `.ts` 内部的相对 import 没写扩展名（`from './equalizer'`），Node ESM 默认解析不到。已写进报告 §9 的命令清单。
+- 未做：干净机器验收、用耳朵确认出声。
+
 ## 下一步建议
 
 基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 19 个批次（本文件按批号记到 T；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
@@ -249,6 +261,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 - **`tools/node/node.exe` 被 git 跟踪**，86,997,320 字节（82.97 MB），是源码包 39 MB 体积的主因。它随 `git archive` 一起进包，也随每次 `git clone` 一起拉。要摘掉需要先确认打包脚本与 CI 是否依赖这个路径。
 - **m4a / MP4 的 `ftyp` 盒不在任何一份魔数表里**：Rust `crates/aurora-core/src/download.rs:214-226` 的 `looks_like_audio_head`、TS `src/main/crypto/mflac.ts:273-280` 的 `looksLikeAudio`、`src/main/modules/download/manager.ts:134-155` 的 `sniffAudioExtension` 三处口径一致，只认 `fLaC` / `OggS` / `RIFF` / `ID3` / MPEG 帧同步字。上游若给 m4a，解密校验会判成失败并隔离密文、扩展名嗅探会返回 `null`（于是 `skipExistFile` 判为「未下载」而重下）。未实测过上游是否真的会给 m4a，故本轮未改。
+- **`src/common/domain/autoeq.ts` 的 `checksum` 是装饰性字段**：十六个预设各带一个 `checksum`，全仓无人校验（`src/common/types/equalizer.ts:146-147` 只是截断到 256 字符、`SettingPlay.vue:321` 原样透传），实测 8 种规范化候选（去 checksum / 缩进 2 / 键排序 / 仅 bands / name+bands / name+bands+filters / checksum 置空 / 末尾换行）**0/16 命中**，值无法从内容复现。用户改过滑块后这个值必然与实际内容不符。要么删掉，要么定义规范化算法并加校验——属产品决策，本轮未改。
 - **无 remote**：`git remote -v` 为空，本仓库所有提交只在本机，无法推送也无法从别处拉。交接时靠源码包（见下段）传递。
 
 ### 5. 需要产品决策
