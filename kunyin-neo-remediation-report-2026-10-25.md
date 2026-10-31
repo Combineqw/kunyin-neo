@@ -10,13 +10,17 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72，共 22 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次记档时过期）。本轮新增的 28 个脚本文件里 27 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **26 个 node 脚本进了本轮新建的 npm script `test:safety`**（该 script 共 **27 段** = 26 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`，链尾是 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-97**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74，共 24 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-100**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
 M71（2026-11-01，代码提交 `a8cf8f6`）续修 EQ 文本边界与数值往返：注释不再改变曲线，完整数字不再被截断或在导出时舍入；新增 33 条守卫，`npm run build` / `npm run verify` 退出 0，NC-94…NC-96 逐条变红并按 SHA-256 还原。详见 §4.20；此前批次的固定提交、统计与原始日志仍按各自时点解读。
 
-M72（2026-11-01，代码提交 `d6ff3b3`）修复 LX 试听导入在稀疏 position 后插入旧歌中间的问题：复用按 `MAX(position)+1` 追加的曲库 helper；17 条真实链守卫、NC-97、`build` 与 `verify` 全部按记录通过。M73 的数据库拒写假成功已独立复现、未修改。详见 §4.21。
+M72（2026-11-01，代码提交 `d6ff3b3`）修复 LX 试听导入在稀疏 position 后插入旧歌中间的问题：复用按 `MAX(position)+1` 追加的曲库 helper；17 条真实链守卫、NC-97、`build` 与 `verify` 全部按记录通过。详见 §4.21。
+
+M73（代码提交 `8db157a`）修复 SQLite 拒写被吞、恢复/LX 导入仍虚报歌曲成功：按实际插入计数、歌曲 upsert 与歌单关联在单曲事务中原子化，批次中途失败会刷新缓存/通知并让 UI 显示可能部分完成。新增 12 项内存 SQLite 真实链守卫，NC-98 在隔离旧实现中 6 项变红。详见 §4.22。
+
+M74（代码提交 `48aa27b`）修复心动推荐请求迟到后覆盖新播放意图：普通选歌和试听入口会推进 `heartbeatToken`，旧启动/重建响应被丢弃。新增 4 个受控 Promise 守卫，NC-99/100 分别撤掉两个入口后变红。完整 `npm run verify` 与 `npm run build` 退出 0。详见 §4.23。
 
 ## 1. 工作方式与约束
 
@@ -174,6 +178,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/equalizer-text-boundary-tests.mjs` | **33 条** | 批次 M71：生产接线、GraphicEQ 行与注释边界、完整数字词法、损坏点拒绝、科学记数法兼容、普通十进制导出与 Preamp 精度 |
 
 | `scripts/backup-lx-import-order-tests.mjs` | **17 条** | 批次 M72：真实 LX 导入接线、内存 SQLite 稀疏/连续/空位置追加、多首顺序、去重/跨源、IPC 与相邻 favorites/自建列表行为 |
+| `scripts/backup-write-failure-tests.mjs` | **12 项** | 批次 M73：真实备份/曲库/preload IPC、内存 SQLite 拒写、按实际插入计数、部分成功后缓存/通知刷新、UI 失败态 |
+| `scripts/renderer-heartbeat-intent-tests.mjs` | **4 场景** | 批次 M74：受控 Promise 覆盖普通选歌/试听使旧心动启动或重建请求失效，以及有效心动请求仍成功 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -590,11 +596,41 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **负向对照**：NC-97 将修复退回 `let pos = existing.size` 且使用 `addToPlaylistDirect` → `EXIT=1`，9 通过 / 8 失败；红在稀疏单首/多首、IPC、重复、多段、`playListPart_v2` 与混合顺序。写回修复后 SHA-256 与上述一致；恢复守卫 17/0、退出 0。
 
-**边界与后续**：本批只修 LX trial 导入，不改变收藏或自建列表行为。另经内存 SQLite 触发器证实 `addToPlaylistDirect` 吞掉真实 SQLite 写入错误，备份恢复和 LX 导入仍无条件报告歌曲已添加；记录为 M73 候选、未改（详见交接手册与 `_review/m72/backup-write-failure-probe.mjs`）。该触发器只模拟数据库拒写，没有测试磁盘满。完整备份不保存远端歌单同步元数据；恢复是否应克隆远端关联缺少产品约定，未定性为缺陷。
+**边界与后续**：本批只修 LX trial 导入追加位置，不改变收藏或自建列表行为。另经内存 SQLite 触发器证实的数据库拒写假成功已在 M73 修复（见 §4.22）；触发器只模拟数据库拒写，没有测试磁盘满。完整备份不保存远端歌单同步元数据；恢复是否应克隆远端关联缺少产品约定，未定性为缺陷。
+
+### 4.22 批次 M73（备份写入失败传播）
+
+代码提交 `8db157a`，起点 M72 记档提交 `842bdeb`。修复 `addToPlaylistDirect` 把 JSON 解析、歌曲 upsert 与 playlist INSERT 全放进 catch，致 SQLite 拒写被吞且调用方无条件增加成功数的问题。
+
+**修复**：JSON 结构无效仍返回 `false` 作为可跳过坏条目；SQLite 路径不再被 catch 吞错。better-sqlite3 单曲事务包住 `upsertSong` 和歌单关联插入，INSERT 实际新增才返回 `true`，数据库拒写向 IPC 调用者冒泡。`appendSongDirect` 返回是否实际新增。`restoreBackup` 与 `importLx` 以返回值统计歌曲新增/跳过，批处理中断通过 IPC reject 告知界面；`finally` 确保刷新收藏缓存并发出 `LIBRARY_CHANGED`。设置页清空旧消息、捕获拒绝，提示可能已有部分内容恢复/导入。Rust 曲库 API 有 `Result` 错误传播，但没有备份恢复 Rust 孪生。
+
+**守卫**：新增 `scripts/backup-write-failure-tests.mjs`（12 项）并接入 `test:safety`；更新 `scripts/backup-lx-import-order-tests.mjs` 的 Node `DatabaseSync` 测试 fixture，提供与生产 better-sqlite3 相同的事务调用形状。守卫加载真实 `library.ts`、`backup/index.ts`、`sync/codec.ts` 和 preload，SQLite/备份输入均在内存，文件写入桩禁止任何落盘。覆盖成功、重复、坏 JSON、拒写不虚报、歌曲 upsert 回滚、首条成功第二条拒写后保留首条并刷新缓存/通知，以及 renderer 错误消息。
+
+**验证**：M73 守卫 12/12，LX 顺序守卫 17/17，同步动作失败守卫 21/21。`npm run lint:gate`、`npm run typecheck`、`npm run test:safety`、完整 `npm run verify` 与 `npm run build` 均退出 0；构建有既存动态/静态导入分块提示。最终安全链共 29 段（28 个 Node 脚本 + tag round-trip）。
+
+**负向对照**：NC-98 在隔离副本使用旧吞错/无条件计数实现，M73 守卫 6 项变红（拒写未上抛、恢复与 LX 假成功、部分失败计数等）；共享工作树未临时回滚。恢复实现后定向守卫 12/12。该隔离 NC 没有改动当前源码文件。
+
+**边界**：批次按每首歌曲事务，不承诺整份备份原子回滚；中途失败时先前成功歌曲保留，UI 说明可能部分完成，且收藏缓存/列表通知会刷新。SQLite 触发器模拟数据库拒写，不是硬件磁盘满；没有用户数据库故障、真实磁盘满或发布包验收。
+
+### 4.23 批次 M74（心动模式过期请求失效）
+
+代码提交 `48aa27b`，起点 M73 代码提交 `8db157a`。修复心动模式启动或队列耗尽后重建时，在途 recommendation IPC 尚未返回而用户已切换曲目，迟到响应仍覆盖当前歌曲或把旧种子结果写进新播放上下文的竞态。
+
+**可达性与复现**：普通列表、队列行、播放栏/媒体键走 `playItem`；搜索页试听走 `playInTrial`。独立只读审计通过可控 Promise 执行从生产源码提取的 `startHeartbeatMode`、`rebuildHeartbeatQueue` 与 `playItem`，复现旧推荐覆盖新选曲；同样验证试听入口会启动新的异步播放意图。现有 renderer 状态守卫此前只查 token 检查存在，没有覆盖新播放意图令旧请求失效。
+
+**修复**：新增共享 `invalidateHeartbeatRequests()` 递增 `heartbeatToken`，并在 `playItem`、`playInTrial` 开始处理新播放意图时调用。心动启动/重建原有 await 后 token 比较会抛弃过期结果；没有重排推荐、改持久队列或改 IPC。
+
+**守卫**：新增 `scripts/renderer-heartbeat-intent-tests.mjs`（4 个可控 Promise 场景），提取执行真实生产函数，覆盖普通选歌使启动失效、普通选歌使重建失效、试听入口使启动失效、有效心动启动与重建仍能完成；接入 `test:safety`。
+
+**验证**：新守卫 4/4，既有 `renderer-player-state-tests.mjs` 通过；`npm run test:safety`、完整 `npm run verify` 与 `npm run build` 均退出 0。Node 测试链出现的 ExperimentalWarning 与构建分块提示不影响退出码。
+
+**负向对照**：NC-99 分别去掉 `playItem` 入口的失效调用，受控旧启动/重建响应覆盖新选曲，守卫变红；NC-100 去掉 `playInTrial` 的失效调用，试听意图无法使旧启动失效，守卫变红。恢复后 `player.ts` SHA-256 与变异前记录一致，两次均恢复 4/4。
+
+**边界**：这是受控 Promise 与生产函数提取验证，不代表真机音频播放/听音、全新 Windows 验收或发布包验收。
 
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
-所有负向对照都遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。下表为各批次实际执行的条目。
+常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
 
 | # | 批次 | 注入的退化 | 变红证据（原始报错节选） | 还原校验 |
 | --- | --- | --- | --- | --- |
@@ -676,6 +712,9 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-95 | M71 | `serializeEqualizerApoText` 退回原始数值拼接与 Preamp `.toFixed(2)` | `EXIT=1`，28 通过 / 5 失败，小数导出不含指数与 Preamp 精度断言变红 | 同上 |
 | NC-96 | M71 | `NUMBER_SOURCE` 去掉指数部分 | `EXIT=1`，30 通过 / 3 失败，指数频率与增益报「第 1 行包含无效的 GraphicEQ 频率-增益点」 | 同上 |
 | NC-97 | M72 | `importLx` trial 分支退回 `let pos = existing.size` 与 `addToPlaylistDirect` | `EXIT=1`，9 通过 / 8 失败（稀疏单首/多首、IPC、重复、多段、`playListPart_v2`、混合顺序） | sha256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9` 一致 |
+| NC-98 | M73 | 在隔离副本恢复 `addToPlaylistDirect` 吞写异常及调用方无条件成功计数 | 新守卫 `EXIT=1`，6 项失败（DB 错误未上抛、备份/LX 拒写假成功、部分失败错误语义） | 共享工作树未回滚；隔离副本与当前源码分开 |
+| NC-99 | M74 | 移除 `playItem` 开始新播放意图时的 heartbeat 失效调用 | 新守卫 `EXIT=1`，旧启动/重建响应覆盖新选曲 | 恢复后 `player.ts` SHA-256 一致，4/4 |
+| NC-100 | M74 | 移除 `playInTrial` 开始试听时的 heartbeat 失效调用 | 新守卫 `EXIT=1`，旧心动启动仍能覆盖试听播放意图 | 恢复后 `player.ts` SHA-256 一致，4/4 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -781,8 +820,14 @@ node --experimental-strip-types scripts/backup-lx-import-order-tests.mjs
 # 批次 M71 的文本边界守卫（同样需 loader）
 node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/equalizer-text-boundary-tests.mjs
 
-# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 27 段）
+# 单测链（18 段：基线 16 段 + test:safety + test:window-size；test:safety 内部再串 29 段）
 npm run test
+
+# 批次 M73：备份拒写传播与部分成功刷新
+node --experimental-strip-types scripts/backup-write-failure-tests.mjs
+
+# 批次 M74：心动模式新播放意图使过期推荐请求失效
+node --experimental-strip-types scripts/renderer-heartbeat-intent-tests.mjs
 
 # 单跑本轮新增的两套
 node --experimental-strip-types scripts/main-process-audit-fixes-tests.mjs
@@ -855,6 +900,10 @@ git status --porcelain
 ---
 
 **追加批 M72（LX 试听列表稀疏位置追加）**：3 个工程文件 = `src/main/modules/backup/index.ts`（2 插入 / 2 删除）+ 新增 282 行 `scripts/backup-lx-import-order-tests.mjs` + `package.json`（`test:safety` 加一段），代码提交 `d6ff3b3` 共 285 插入 / 3 删除；另在本报告、`MEMORY.md`（v5.73）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并更新 `CODEX_HANDOFF.md`。
+
+**追加批 M73（备份写入失败传播）**：6 个工程文件 = `library.ts`、备份模块、设置界面、`package.json`、LX 顺序守卫事务 fixture + 新增 435 行 `backup-write-failure-tests.mjs`；代码提交 `8db157a`。负向对照 NC-98 在隔离副本用旧吞错实现令新守卫 6 项变红。
+
+**追加批 M74（心动模式过期请求失效）**：3 个工程文件 = `player.ts`、新增 188 行 `renderer-heartbeat-intent-tests.mjs`、`package.json`；代码提交 `48aa27b`。NC-99/100 分别撤销 `playItem` / `playInTrial` 失效入口后，新守卫变红并恢复。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 

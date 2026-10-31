@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72 共 22 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74 共 24 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -238,20 +238,33 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 覆盖：真实 add/remove 生成稀疏 position、稀疏/连续/空列表、多首输入顺序、重复导入、同批与跨段重复、不同 source 同 ID、`playListPart_v2`、LX IPC 回调、favorites 与用户自建列表相邻路径及结果计数。
 - 验证：`npm run build` 与 `npm run verify` 均退出 0；verify 中 M72 守卫 17/0、M71 守卫 33/0、M70 守卫 19/0，lint/typecheck 与其余测试链通过。生产修改 SHA-256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9`。
 - 负向对照 NC-97：把实现退回 `existing.size`，守卫退出 1，9 通过 / 8 失败；具体失败为稀疏单首、多首、真实 IPC、重复导入、同批重复、多段导入、`playListPart_v2` 与混合列表顺序。还原源码哈希逐字节一致，重跑恢复 17/0。
-- 记录边界：列表顺序问题用数据库内存化真实函数复现；没有用户数据库读写，没有生成安装包。另发现数据库拒写时 `addToPlaylistDirect` 会吞 SQLite 异常、`restoreBackup`/`importLx` 仍报歌曲导入成功；真实触发器探针见 `_review/m72/backup-write-failure-probe.mjs`，作为下批 M73 候选，尚未修改。该探针模拟的是数据库拒写，不是磁盘满。
+- 记录边界：列表顺序问题用数据库内存化真实函数复现；没有用户数据库读写，没有生成安装包。另发现的数据库拒写假成功已由 M73 修复（见下方事实记录）；原触发器探针只模拟数据库拒写，不是磁盘满。
 - 远端列表元数据：完整备份不保存 `remoteSource` / `remoteId` / `autoRefresh`，恢复为普通本地列表；虽然可观察到字段变化，但目前备份“创建新本地副本”语义是否应该保留远端同步身份没有产品约定，故不按已确认缺陷处理。
+
+## 2026-11-01 备份写入失败传播批（事实记录，M73）
+
+- 起点 M72 记档提交 `842bdeb`，代码提交 `8db157a`。修复真实 SQLite 拒写时 `addToPlaylistDirect` 吞异常、恢复/LX 导入仍增加成功计数的问题；证据来自 `_review/m72/backup-write-failure-probe.mjs`，仅在内存 SQLite 通过触发器注入拒写，未模拟硬件磁盘满。
+- `addToPlaylistDirect` 现在先把非法 JSON/结构作为无效条目返回 `false`，再用 better-sqlite3 事务包住歌曲 upsert 与歌单关联；数据库异常向上传播，返回值仅在歌单关联实际插入时为 `true`。`appendSongDirect` 返回是否实际新增。没有备份恢复 Rust 孪生。
+- `restoreBackup` 与 `importLx` 只在写入实际成功时递增新增数，非法/重复条目计入跳过；批处理中途遇到数据库异常时拒绝 IPC，先前成功条目保留，并由 `finally` 刷新收藏缓存、发送列表变化通知。设置页捕获拒绝并提示可能已有部分内容恢复/导入。
+- 新增 `scripts/backup-write-failure-tests.mjs`（12 项）并接入 `test:safety`；修正既有 `backup-lx-import-order-tests.mjs` 内存 SQLite fixture 的事务 shim。守卫走真实 preload/IPC/backup/library 链，只用内存数据库与备份输入，文件写入一旦触发即失败。
+- 覆盖：成功/重复/坏 JSON 计数、恢复与 LX 拒写不假报成功、歌曲 upsert 在歌单链接失败时回滚，以及第二首拒写时保留首首并验证缓存/通知刷新。M73 守卫 12/12、M72 守卫 17/17、sync 失败守卫 21/21；`npm run lint:gate`、`npm run typecheck`、`npm run test:safety`、完整 `npm run verify` 与 `npm run build` 均退出 0。
+- 负向对照 NC-98：在隔离副本恢复旧吞错/无条件计数实现，M73 守卫按预期失败 6 项（含错误未冒泡、恢复/LX 假成功与部分失败计数）；生产工作树没有回滚，代码哈希前后未变。M74 将测试链扩展到 29 段后再次完整验证通过。
+- 边界：中途失败不是整批回滚；已成功的前序歌曲会保留，并在界面明确提示部分完成。没有真实磁盘满或用户数据库故障测试，没有生成发布安装包。
+
+## 2026-11-01 心动模式过期请求失效批（事实记录，M74）
+
+- 起点 M73 代码提交 `8db157a`，代码提交 `48aa27b`。修复心动模式启动或耗尽后重建等待推荐数据时，用户改选歌曲后迟到响应仍会绑定旧种子队列或覆盖当前歌曲的竞态。
+- 复现证据：独立只读审计用受控 Promise 执行从生产源码提取的 `startHeartbeatMode`、`rebuildHeartbeatQueue` 与 `playItem`，两种交错均可触发；搜索试听入口 `playInTrial` 也会异步等待曲库，因此需要在其播放意图开始处使旧心动请求失效。
+- 修法：共享 `invalidateHeartbeatRequests()` 推进 `heartbeatToken`；`playItem` 与 `playInTrial` 在新播放意图入口调用它。旧请求在 await 后通过既有 token 检查退出；当前有效心动启动与重建仍可正常播放。
+- 新增 `scripts/renderer-heartbeat-intent-tests.mjs`（4 个可控 Promise 场景）并接入 `test:safety`。覆盖普通选歌作废启动、普通选歌作废重建、试听作废启动，以及有效心动启动和重建。
+- 负向对照 NC-99 / NC-100：分别移除 `playItem` 与 `playInTrial` 的失效调用，守卫各自按预期变红；恢复后 `player.ts` SHA-256 与变异前记录一致。新守卫 4/4、既有 renderer 状态守卫通过，`npm run test:safety`、完整 `npm run verify` 与 `npm run build` 均退出 0。
+- 边界：竞态由受控 Promise/生产函数提取守卫证明，不代表真机播放或音频验收；本批不改变推荐排序、持久化队列或 IPC。
 
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 22 个主题批次（A…T 加 M70、M71、M72；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 24 个主题批次（A…T 加 M70、M71、M72、M73、M74；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-### 0. 下一批候选 M73：备份写入失败时不得报告歌曲已导入（已复现，未改）
-
-`src/main/store/library.ts:581-599` 的 `addToPlaylistDirect` 把 JSON 解析、`upsertSong` 与数据库 INSERT 全部包在 `catch` 内，任何 SQLite 写入异常都会被当作坏条目吞掉。调用方仍无条件增加成功数：完整恢复 `backup/index.ts:200` / `:208`，LX 导入 `:346` / `:364` / `:375`；界面随后显示“恢复完成”或“LX 导入完成”。
-
-独立探针 `_review/m72/backup-write-failure-probe.mjs` 用真实 `library.ts` 与 `backup/index.ts`、`sync/codec.ts`，只使用内存 SQLite。先用真实 `exportFull` 生成含一首歌的内存备份，再由 SQLite `BEFORE INSERT` 触发器注入 `RAISE(FAIL)`：真实 `restoreBackup` 返回 `songsAdded: 1` 而新列表查询为空；真实 `importLx` 返回 `songsAdded: 1` / `trialAdded: 1` 而试听列表为空。拒写被触发两次；`PRAGMA database_list` 证明 main.file 为空，磁盘写操作为 0。此证据证明的是数据库拒写时的假成功，并没有实测磁盘满。
-
-没有备份恢复 Rust 孪生；Rust 仓储通过 `Result` 传播写入错误。下批应把 JSON 解析失败和存储写入错误分开处理，令实际写入拒绝能传到 IPC / UI，不得计入 added 成功数；守卫复用触发器故障注入，并覆盖非法 JSON 继续跳过、写入失败的恢复/X 导入、成功与去重路径。另需查看 `appendSongDirect` 对写入失败的传播，因为它会在 M73 同一条列表写入链使用。只记事实，不把“磁盘满”当成本轮实测。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74 已修复普通选歌/试听切歌后，迟到的心动推荐响应覆盖新播放意图的问题。完整证据与验证见本文件上方的 M73/M74 事实记录及报告 §4.22-§4.23。
 
 ### 1. 批次 U：
 

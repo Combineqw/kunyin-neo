@@ -7,7 +7,7 @@
 ## 0. 三十秒速览
 
 - **这是什么**：Electron + Vue 3 + TypeScript 的桌面音乐播放器「坤音 neo」。Rust 核心经 N-API 接入，另有一个纯 Rust 原生壳 `crates/aurora-app` 在并行验证，尚未成为发布形态。
-- **现在在哪**：最新巡检批次为 M72（代码 `d6ff3b3`）。HEAD、工作树与提交总数分别用 `git rev-parse --short HEAD`、`git status --short`、`git rev-list --count HEAD` 现场读取，避免每次记档都让表格中的 tip 过期。审计基线是 `c856e56`。
+- **现在在哪**：最新巡检批次为 M74（代码 `48aa27b`；此前 M73 为 `8db157a`）。HEAD、工作树与提交总数分别用 `git rev-parse --short HEAD`、`git status --short`、`git rev-list --count HEAD` 现场读取，避免每次记档都让表格中的 tip 过期。审计基线是 `c856e56`。
 - **能跑吗**：能。`npm run verify` 全绿（lint + 类型检查 + 18 段测试链）。
 - **最大特点**：**这个仓库的每一处改动都必须自带回归守卫和负向对照**（第 5 节）。不按这个来，改动会被打回。
 - **没有 remote**：`git remote -v` 为空，所有提交只在本机。交付靠源码包（第 9.4 节）。
@@ -83,7 +83,7 @@ npm run dev               # 起开发客户端
 
 ### 3.4 改测试 → `scripts/`
 
-80 个被跟踪文件，72 个 `.mjs` 脚本 + 3 个 `.ts` 测试。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
+82 个被跟踪文件，74 个 `.mjs` 脚本 + 3 个 `.ts` 测试。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
 
 ## 4. 三个必须先懂的机制
 
@@ -178,7 +178,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 5.3 负向对照（NC）与那条假绿的教训
 
-负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-97**。
+负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-100**。
 
 **NC-93 的教训（务必记住）**：第一次做 NC 时是**假绿**。测试数据邻点是 0，而 `0 + (7.25 - 0) * 1` 在 IEEE754 下恰好精确等于 `7.25`，所以把「精确频点直取」删掉也不变红。换成邻点 7 / 目标 1.23 之后才红。
 
@@ -213,12 +213,12 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新代码批 `d6ff3b3`（M72） |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新代码批 `48aa27b`（M74） |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
-| 已落库批次 | A…T 加 M70、M71、M72，共 **22** 个主题批次 |
+| 已落库批次 | A…T 加 M70、M71、M72、M73、M74，共 **24** 个主题批次 |
 | 版本 | 1.1.0 |
-| 最近三个批次 | M70 均衡器文本导出往返 / M71 均衡器文本解析边界与小数往返 / M72 LX 试听列表稀疏位置追加 |
+| 最近三个批次 | M72 LX 试听列表稀疏位置追加 / M73 备份写入失败传播 / M74 心动模式过期请求失效 |
 
 最近完成的三个批次摘要：
 
@@ -229,6 +229,10 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 - **M72（`d6ff3b3`）**：LX 试听列表导入改用 `appendSongDirect` 按当前最大 `position + 1` 追加；删除留下位置空洞时，新歌不再插入旧歌中间。新增真实生产链守卫 17 条，NC-97 退回 `existing.size` 后 9/17 通过、8 条失败；`build` 与 `verify` 退出 0，详见报告 §4.21。
 
+- **M73（`8db157a`）**：数据库拒写时备份恢复与 LX 导入不再吞异常或虚报成功数；按实际插入计数，单曲写入原子化，批次中途失败刷新缓存并提示可能部分完成。新增 12 条真实模块/IPC 内存 SQLite 守卫，NC-98 在隔离旧实现中 6 项变红。
+
+- **M74（`48aa27b`）**：普通选歌或试听切歌会作废仍在途的心动推荐请求，避免旧响应替换新歌曲/队列。新增 4 个受控 Promise 场景并接入安全链，NC-99/100 分别撤销两个入口的失效调用后变红。完整 `verify` 与 `build` 退出 0，详见报告 §4.22-§4.23。
+
 ## 7. 已验证可用的命令与坑
 
 ### 7.1 命令
@@ -238,7 +242,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 | `npm run verify` | preflight + lint:gate + typecheck + test（18 段链）。**秒级，改完就跑** |
 | `npm run test` | 只跑测试链 |
 | `npm run test:core` | `src/common/` 域测试（含 EQ 文本解析） |
-| `npm run test:safety` | 27 段安全链（26 个 node 脚本 + tag 往返） |
+| `npm run test:safety` | 29 段安全链（28 个 node 脚本 + tag 往返） |
 | `npm run verify:full` | 先构建再全量验证 |
 | `npm run build:win` | 出发布包（记录大小与 SHA-256） |
 | `npm run native:build` | 重编 Rust 原生模块 |
@@ -318,7 +322,7 @@ git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 | `DEVELOPMENT_HANDOFF.md` | 逐批事实记录、Rust 迁移地图、技术债、提交纪律 | 要知道「为什么这么改」 |
 | `MEMORY.md` | 里程碑账本（M 编号），决策与事实 | 要查某个 M 编号 |
 | `CHANGELOG.md` | 版本变更 | 对外说明 |
-| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：21 个 `### 4.x` 小节、NC-1…NC-97 | 要查某条缺陷的证据链 |
+| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：23 个 `### 4.x` 小节、NC-1…NC-100 | 要查某条缺陷的证据链 |
 
 **读文档的顺序**：本文件 → `DEVELOPMENT_HANDOFF.md` 的「当前基线」和最近三段事实记录 → 需要细节时再查报告对应小节。
 

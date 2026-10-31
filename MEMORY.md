@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.73 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.75 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,21 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01）
+
+◆ M74 心动模式过期请求失效 (Heartbeat Request Intent Invalidation)（2026-11-01，事实与回执）
+- 起因：推荐 IPC 等待期间用户从普通列表/队列/媒体键选了另一首，旧 `startHeartbeatMode` 或 `rebuildHeartbeatQueue` 仍会应用旧种子结果，甚至覆盖当前歌曲；搜索试听 `playInTrial` 同样是新的异步播放意图。
+- 修法：共享 `invalidateHeartbeatRequests()` 推进 `heartbeatToken`；`playItem` 与 `playInTrial` 在意图开始时作废旧心动请求，既有 await 后 token 校验负责丢弃迟到响应。
+- 验证：代码提交 `48aa27b`；新增 `scripts/renderer-heartbeat-intent-tests.mjs` 4 个可控 Promise 场景并接入 `test:safety`。启动/重建的旧响应均被新选曲作废，试听入口也使旧请求失效；当前有效心动启动与重建仍可完成。`npm run verify`、`npm run build` 均退出 0。
+- 负向对照：NC-99 移除 `playItem` 失效调用、NC-100 移除 `playInTrial` 失效调用，分别变红；恢复后 `player.ts` SHA-256 与修改前一致。
+- 边界：受控 Promise 与生产源码提取守卫，不是实际播放/听音或发布包验收；没有改变推荐排序。
+
+◆ M73 备份写入失败传播 (Backup Write Failure Propagation)（2026-11-01，事实与回执）
+- 起因：M72 内存 SQLite 触发器探针发现歌曲/歌单 INSERT 被拒时，`addToPlaylistDirect` 吞掉 DB 异常，而完整恢复与 LX 导入仍报告新增成功；探针没有模拟硬件磁盘满。
+- 修法：非法 JSON 仍返回 false 并可跳过；歌曲 upsert + 歌单关联在 better-sqlite3 事务中，数据库异常冒泡。`restoreBackup` / `importLx` 根据真实插入结果计数，在 `finally` 刷新收藏缓存与列表通知；UI 明示失败时可能已有部分内容写入。
+- 验证：代码提交 `8db157a`；新增 `scripts/backup-write-failure-tests.mjs` 12 项并接入 `test:safety`，旧 LX 顺序 fixture 加事务 shim。写失败和“第一首成功、第二首拒写”均走真实模块/IPC + 内存 SQLite；前序成功项保留、缓存与通知刷新。12/12、M72 17/17、sync 守卫 21/21；全量 verify/build 通过。
+- 负向对照：NC-98 在隔离副本恢复旧吞错/无条件计数，新守卫 6 项失败；共享工作树源码无回滚。
+- 边界：按歌曲事务，不做整份备份原子回滚；磁盘满未实测。
 
 ◆ M72 LX 试听列表稀疏位置追加 (LX Trial Playlist Sparse-Position Append)（2026-11-01，事实与回执）
 - 起因：接续 M71 交接中的真实候选。用户经 `SettingBackup.vue:41` → preload `backup.lxImport` → `BACKUP_LX_IMPORT` → `importLx` 导入 LX default 试听列表。正常删除歌曲会保留 position 空洞，但导入以现存数量 `existing.size` 当新位置。
@@ -41,7 +55,7 @@
 - 修法：trial 分支改用 `store.appendSongDirect`，每首新歌按当前 `MAX(position)+1` 分配；去重 set 与源+歌曲 ID 身份保持不变。核对 Rust `aurora-library` 的 add/batch 也按 `MAX(position)+1` 追加，delete 不压紧；无 LX 导入 Rust 孪生。
 - 验证：代码提交 `d6ff3b3`；新增 `scripts/backup-lx-import-order-tests.mjs` 17 条并接入 `test:safety`（26 → 27 段）。真实加载 `library.ts` / `backup/index.ts` / `sync/codec.ts`，第 0 节核对 renderer/preload/IPC 与模块边界。覆盖真实删除稀疏位置、稀疏多首、连续/空、重复/跨段、跨源同 ID、`playListPart_v2`、真实 IPC、favorites、自建列表、混合结果计数。`npm run build` 与 `npm run verify` 均退出 0；守卫 17/0，M71 33/0、M70 19/0。
 - 负向对照：NC-97 撤回 `appendSongDirect` 还原 `existing.size` → 9 通过 / 8 失败，退出 1；恢复后源码 sha256 `d666b14afb7fde31dc9b62b8de1fb959b8a344dddb5ba5361ce6b841158de3d9`，守卫 17/0、退出 0。
-- 边界：只修 LX default 试听导入追加位置，没有改其他源同步。另以 SQLite 触发器证实数据库拒写会被 `addToPlaylistDirect` 吞掉，恢复/LX 导入仍报告 songsAdded；这是下一批 M73 候选而非 M72 已修项。触发器测试不等于硬件磁盘满。完整备份不保存远端 playlist metadata，是否应克隆同步身份没有现有产品承诺，本批未作为缺陷处理。
+- 边界：只修 LX default 试听导入追加位置，没有改其他源同步。另以 SQLite 触发器证实的拒写假成功已由 M73 修复；触发器测试不等于硬件磁盘满。完整备份不保存远端 playlist metadata，是否应克隆同步身份没有现有产品承诺，本批未作为缺陷处理。
 
 ◆ M71 均衡器文本解析边界与小数往返 (Equalizer Text Boundaries and Numeric Round-Trip)（2026-11-01，事实与回执）
 - 起因：接 M70 继续巡检，先定位匹配交接记录的新仓库（起点 `3ff8533`、工作树 clean、无 remote），未改 D:\kunyin-neo 的旧 M59 副本。`crates/` 与 `src-tauri/` 无 APO/GraphicEQ 文本编解码 Rust 孪生，修复仍落在唯一真相源 `src/common/domain/equalizerText.ts`。设置页导入/导出经 preload 与 equalizer IPC 调用真实纯函数。
