@@ -38,7 +38,13 @@ fn main() {
     }
 
     println!("Starting KUNYIN Neo Pure Rust Native Desktop Client v{}...", env!("CARGO_PKG_VERSION"));
-    let mut app = KunyinApp::new();
+    let mut app = match KunyinApp::try_new() {
+        Ok(app) => app,
+        Err(error) => {
+            eprintln!("Failed to initialize local library: {error}");
+            std::process::exit(1);
+        }
+    };
     if args.iter().any(|arg| arg == "--light") {
         app.theme = aurora_app::AppleTheme::new(ThemeMode::Light);
     }

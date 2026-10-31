@@ -18,6 +18,8 @@ pub use state::{AppState, AppRoute, AppTrack, DspSettings};
 pub use components::*;
 pub use desktop_lyric_window::{DesktopLyricWindowConfig, DesktopLyricWindowState};
 
+use std::path::Path;
+
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -53,6 +55,7 @@ impl Default for KunyinApp {
 }
 
 impl KunyinApp {
+    /// Build an isolated app instance backed by an in-memory library.
     pub fn new() -> Self {
         Self {
             state: AppState::with_in_memory_library(),
@@ -61,6 +64,18 @@ impl KunyinApp {
             toolbar: ToolbarView::default(),
             song_table: SongTableView::default(),
         }
+    }
+
+    pub fn try_new() -> Result<Self, String> {
+        let mut app = Self::new();
+        app.state = AppState::with_persistent_library()?;
+        Ok(app)
+    }
+
+    pub fn with_library_path(path: impl AsRef<Path>) -> Result<Self, String> {
+        let mut app = Self::new();
+        app.state = AppState::with_library_path(path)?;
+        Ok(app)
     }
 
     pub fn compute_layout(&self, window_width: f32, window_height: f32) -> DesktopWindowLayout {
@@ -167,6 +182,18 @@ pub struct AppDiagnostics {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_library::PlaylistOptions;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temporary_library_path() -> std::path::PathBuf {
+        let unique = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        std::env::temp_dir()
+            .join(format!("kunyin-app-test-{}-{unique}", std::process::id()))
+            .join("library.sqlite3")
+    }
 
     #[test]
     fn kunyin_app_self_check_succeeds() {
@@ -187,5 +214,33 @@ mod tests {
         assert_eq!(layout.main_view_frame.width, 1200.0 - 220.0);
         assert_eq!(layout.main_view_frame.height, 800.0 - 52.0 - 80.0);
         assert_eq!(layout.player_bar_frame.y, 800.0 - 80.0);
+    }
+
+    #[test]
+    fn app_library_persists_across_reopen() {
+        let path = temporary_library_path();
+        let app = KunyinApp::with_library_path(&path).expect("library should open");
+        let playlist_id = app
+            .state
+            .library
+            .as_ref()
+            .expect("library should be initialized")
+            .lock()
+            .expect("library lock should be available")
+            .create_playlist("重启后仍存在", 1, &PlaylistOptions::default())
+            .expect("playlist should be saved");
+        assert!(playlist_id > 0);
+        drop(app);
+
+        let reopened = KunyinApp::with_library_path(&path).expect("library should reopen");
+        assert!(reopened
+            .state
+            .playlists
+            .iter()
+            .any(|playlist| playlist.name == "重启后仍存在"));
+        drop(reopened);
+
+        std::fs::remove_dir_all(path.parent().expect("database should have a parent"))
+            .expect("temporary database should be removed");
     }
 }

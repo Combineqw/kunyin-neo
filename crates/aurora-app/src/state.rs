@@ -5,6 +5,7 @@
 //! - `aurora-library`: SQLite WAL + FTS5 local music storage
 //! - `aurora-audio`: WASAPI output capabilities and 10-band DSP controls
 
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 
@@ -168,6 +169,31 @@ impl AppState {
             state.playlists = playlists;
         }
         state
+    }
+
+    pub fn with_library_path(path: impl AsRef<Path>) -> Result<Self, String> {
+        let path = path.as_ref();
+        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| format!("cannot create library directory: {error}"))?;
+        }
+
+        let lib = Library::open(path).map_err(|error| format!("cannot open library: {error}"))?;
+        let playlists = lib
+            .list_playlists()
+            .map_err(|error| format!("cannot load playlists: {error}"))?;
+        let mut state = Self::new();
+        state.library = Some(Arc::new(Mutex::new(lib)));
+        state.playlists = playlists;
+        Ok(state)
+    }
+
+    pub fn with_persistent_library() -> Result<Self, String> {
+        let local_app_data = std::env::var_os("LOCALAPPDATA")
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+            .ok_or_else(|| "LOCALAPPDATA is unavailable".to_string())?;
+        Self::with_library_path(local_app_data.join("KunyinNeo").join("library.sqlite3"))
     }
 
     pub fn navigate_to(&mut self, route: AppRoute) {
