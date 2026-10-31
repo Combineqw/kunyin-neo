@@ -146,6 +146,12 @@
 - 将 `scripts/renderer-heartbeat-intent-tests.mjs` 扩展至 5 个受控 Promise 场景；NC-101 移除切换失效条件后，新场景按预期失败。完整 `npm run verify`、`npm run build`、定向守卫和 `git diff --check` 均通过。
 - 本批仅验证请求意图竞态，不代表真机播放/听音、UI 自动化或发布包验收。
 
+## 2026-11-01 Rust app 本地曲库持久化（M76）
+
+- `28d4361`：Rust app 正常启动使用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3` 并载入已有歌单；`--self-check` 仍使用内存库。
+- 新增关闭并重开后的歌单持久化测试。`aurora-app` 测试 26/26、`cargo clippy -D warnings` 和 `--self-check` 通过；NC-102 将文件库降级为内存库后，持久化测试失败。
+- 仅完成持久化启动纵切；未迁移 Electron 用户数据，未接通文件选择或生产音频播放。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

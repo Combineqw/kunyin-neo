@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75 共 25 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76 共 26 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -269,11 +269,19 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 负向对照 NC-101：移除从 heartbeat 切出时的失效条件后新场景报 `rebuilt !== stale` 并退出 1；恢复后 `player.ts` SHA-256 与变异前记录一致。
 - 边界：受控 Promise 提取生产函数验证，不代表 UI 自动化、真机音频播放/听音、干净 Windows 或发布包验收；没有改变推荐排序或持久化队列语义。
 
+## 2026-11-01 Rust app 本地曲库持久化批（事实记录，M76）
+
+- 代码提交 `28d4361`：Rust app 正常窗口启动从内存 SQLite 改为 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3`，自动创建目录并载入已存歌单；`--self-check` 继续使用内存库，不读写用户数据。
+- 新增 `app_library_persists_across_reopen`，创建歌单、关闭 app、用相同路径重开后检查歌单仍然存在。
+- 验证：`aurora-app` 测试 26/26、`cargo clippy` 加 `-D warnings`、`--self-check` 和 `git diff --check` 均通过。
+- 负向对照 NC-102：把 `with_library_path` 改为内存库后，关闭/重开持久化测试失败；恢复后 `crates/aurora-app/src/lib.rs` SHA-256 为 `6b71a915c5cc9d10fc4935fef23376fa29e6c345`，与变异前一致。
+- 边界：未迁移 Electron `%APPDATA%\kunyin-desktop` 用户数据库；未接通音乐文件选择或生产音频播放。这只是持久化启动纵切，不是可听 MVP 或完整 Rust 产品。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 25 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 26 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74 已修复普通选歌/试听切歌后，迟到的心动推荐响应覆盖新播放意图的问题；M75 补上离开心动模式时作废在途重建。完整证据与验证见本文件上方的 M73-M75 事实记录及报告 §4.22-§4.24。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76 为 Rust app 接入持久本地曲库启动，但尚未接通文件选择和音频播放。完整证据与验证见本文件上方的 M73-M76 事实记录及报告 §4.22-§4.25。
 
 ### 1. 批次 U：
 
