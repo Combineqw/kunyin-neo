@@ -1,16 +1,17 @@
-//! Apple HIG Native Search View & Provider Multiplexing for KUNYIN Neo.
+//! Apple HIG Native Search View for KUNYIN Neo.
 //!
 //! Provides:
-//! - Multi-source aggregate search state
-//! - Source tabs: 全部 (All), QQ音乐 (QQ), 网易云 (WY), 酷狗 (KG), 酷我 (KW)
+//! - Local SQLite-index search state
+//! - Source tabs for imported tracks and cached provider results
 //! - Query result filtering & structured formatting
 
-use serde::{Deserialize, Serialize};
 use crate::state::AppTrack;
+use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum SearchSourceTab {
     All,
+    Local,
     Qq,
     Wy,
     Kg,
@@ -20,7 +21,8 @@ pub enum SearchSourceTab {
 impl SearchSourceTab {
     pub fn display_name(&self) -> &'static str {
         match self {
-            Self::All => "聚合全源",
+            Self::All => "全部来源",
+            Self::Local => "本地曲库",
             Self::Qq => "QQ音乐",
             Self::Wy => "网易云",
             Self::Kg => "酷狗音乐",
@@ -31,6 +33,7 @@ impl SearchSourceTab {
     pub fn code(&self) -> &'static str {
         match self {
             Self::All => "all",
+            Self::Local => "local",
             Self::Qq => "qq",
             Self::Wy => "wy",
             Self::Kg => "kg",
@@ -46,8 +49,9 @@ pub struct SearchViewModel {
 }
 
 impl SearchViewModel {
-    pub const TABS: [SearchSourceTab; 5] = [
+    pub const TABS: [SearchSourceTab; 6] = [
         SearchSourceTab::All,
+        SearchSourceTab::Local,
         SearchSourceTab::Qq,
         SearchSourceTab::Wy,
         SearchSourceTab::Kg,
@@ -78,7 +82,7 @@ impl SearchViewModel {
     pub fn result_count_label(&self) -> String {
         let count = self.filtered_results().len();
         if self.current_query.trim().is_empty() {
-            "请输入关键词开启多源极速搜索".to_string()
+            "输入关键词搜索本地曲库索引".to_string()
         } else {
             format!("找到 {} 首匹配曲目", count)
         }
@@ -92,6 +96,16 @@ mod tests {
     #[test]
     fn search_view_filters_tracks_by_selected_source() {
         let tracks = vec![
+            AppTrack {
+                id: 4,
+                source: "local".to_string(),
+                title: "稻香".to_string(),
+                artist: "周杰伦".to_string(),
+                album: "魔杰座".to_string(),
+                duration_ms: 223000,
+                cover_url: None,
+                file_path: Some("C:\\Music\\稻香.flac".to_string()),
+            },
             AppTrack {
                 id: 1,
                 source: "qq".to_string(),
@@ -125,8 +139,12 @@ mod tests {
         ];
 
         let model = SearchViewModel::new("周杰伦", SearchSourceTab::All, tracks.clone());
-        assert_eq!(model.filtered_results().len(), 3);
-        assert_eq!(model.result_count_label(), "找到 3 首匹配曲目");
+        assert_eq!(model.filtered_results().len(), 4);
+        assert_eq!(model.result_count_label(), "找到 4 首匹配曲目");
+
+        let local_model = SearchViewModel::new("周杰伦", SearchSourceTab::Local, tracks.clone());
+        assert_eq!(local_model.filtered_results().len(), 1);
+        assert_eq!(local_model.filtered_results()[0].source, "local");
 
         let qq_model = SearchViewModel::new("周杰伦", SearchSourceTab::Qq, tracks);
         assert_eq!(qq_model.filtered_results().len(), 1);

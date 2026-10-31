@@ -152,6 +152,9 @@ pub struct AppState {
     pub current_tracks: Vec<AppTrack>,
     pub search_query: String,
     pub search_results: Vec<AppTrack>,
+    pub search_error: Option<String>,
+    pub search_focused: bool,
+    search_pending_high_surrogate: Option<u16>,
     pub library_offset: usize,
     pub dsp: DspSettings,
     pub lyrics_lines: Vec<LyricLine>,
@@ -194,6 +197,9 @@ impl AppState {
             current_tracks: Vec::new(),
             search_query: String::new(),
             search_results: Vec::new(),
+            search_error: None,
+            search_focused: false,
+            search_pending_high_surrogate: None,
             library_offset: 0,
             dsp: DspSettings::default(),
             lyrics_lines: Vec::new(),
@@ -567,15 +573,96 @@ impl AppState {
 
     pub fn search(&mut self, query: &str) {
         self.search_query = query.to_string();
+        self.search_results.clear();
+        self.search_error = None;
         if query.trim().is_empty() {
-            self.search_results.clear();
             return;
         }
-        let Some(lib_arc) = &self.library else { return };
-        let Ok(lib) = lib_arc.lock() else { return };
-        if let Ok(records) = lib.search_songs(query, 50, 0) {
-            self.search_results = records.iter().map(AppTrack::from_song_record).collect();
+
+        let result = match &self.library {
+            Some(lib_arc) => match lib_arc.lock() {
+                Ok(lib) => lib.search_songs(query, 50, 0),
+                Err(_) => {
+                    self.search_error = Some("本地曲库当前不可用".to_string());
+                    return;
+                }
+            },
+            None => {
+                self.search_error = Some("本地曲库尚未初始化".to_string());
+                return;
+            }
+        };
+
+        match result {
+            Ok(records) => {
+                self.search_results = records.iter().map(AppTrack::from_song_record).collect();
+            }
+            Err(error) => self.search_error = Some(format!("本地搜索失败：{error}")),
         }
+    }
+
+    pub fn append_search_utf16_unit(&mut self, unit: u16) {
+        let code = u32::from(unit);
+        let character = if (0xD800..=0xDBFF).contains(&unit) {
+            self.search_pending_high_surrogate = Some(unit);
+            return;
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            let Some(high) = self.search_pending_high_surrogate.take() else {
+                return;
+            };
+            let high = u32::from(high) - 0xD800;
+            let low = code - 0xDC00;
+            char::from_u32(0x10000 + (high << 10) + low)
+        } else {
+            self.search_pending_high_surrogate = None;
+            char::from_u32(code)
+        };
+
+        if let Some(character) = character.filter(|character| !character.is_control()) {
+            self.search_query.push(character);
+            let query = self.search_query.clone();
+            self.search(&query);
+        }
+    }
+
+    pub fn set_search_focused(&mut self, focused: bool) {
+        self.search_focused = focused;
+        if !focused {
+            self.search_pending_high_surrogate = None;
+        }
+    }
+
+    pub fn backspace_search(&mut self) {
+        self.search_pending_high_surrogate = None;
+        self.search_query.pop();
+        let query = self.search_query.clone();
+        self.search(&query);
+    }
+
+    pub fn filtered_search_results(&self) -> Vec<AppTrack> {
+        let model = crate::components::SearchViewModel::new(
+            self.search_query.clone(),
+            self.search_source_tab,
+            self.search_results.clone(),
+        );
+        model.filtered_results().into_iter().cloned().collect()
+    }
+
+    pub fn search_empty_state(&self) -> Option<String> {
+        if let Some(error) = &self.search_error {
+            return Some(error.clone());
+        }
+        if self.search_query.trim().is_empty() {
+            return Some("输入关键词搜索已导入曲目".to_string());
+        }
+        if self.filtered_search_results().is_empty() {
+            let label = match self.search_source_tab {
+                crate::components::SearchSourceTab::All => "未找到匹配的已导入曲目",
+                _ => "当前来源没有匹配的已导入曲目",
+            };
+            return Some(label.to_string());
+        }
+        None
     }
 
     pub fn play_track(&mut self, track: AppTrack) {
@@ -924,6 +1011,100 @@ mod tests {
             cover_url: None,
             file_path: None,
         }
+    }
+
+    #[test]
+    fn local_index_search_filters_sources_and_reports_empty_and_error_states() {
+        let mut state = AppState::with_in_memory_library();
+        let library = state.library.as_ref().expect("library initialized").clone();
+        {
+            let library = library.lock().expect("library lock");
+            library
+                .upsert_song(
+                    &SongRecord::from_json(
+                        r#"{"id":1,"type":"local","title":"晴天","artist":"周杰伦","album":"叶惠美","path":"C:\\Music\\晴天.flac"}"#,
+                    )
+                    .expect("local song record"),
+                )
+                .expect("insert local song");
+            library
+                .upsert_song(
+                    &SongRecord::from_json(
+                        r#"{"id":2,"type":"qq","title":"稻香","artist":"周杰伦","album":"魔杰座"}"#,
+                    )
+                    .expect("provider song record"),
+                )
+                .expect("insert cached provider song");
+        }
+
+        for unit in "周杰伦".encode_utf16() {
+            state.append_search_utf16_unit(unit);
+        }
+        assert_eq!(state.search_query, "周杰伦");
+        assert_eq!(state.filtered_search_results().len(), 2);
+
+        state.set_search_tab(crate::components::SearchSourceTab::Local);
+        let local_results = state.filtered_search_results();
+        assert_eq!(local_results.len(), 1);
+        assert_eq!(local_results[0].source, "local");
+
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        let provider_results = state.filtered_search_results();
+        assert_eq!(provider_results.len(), 1);
+        assert_eq!(provider_results[0].source, "qq");
+
+        state.search("没有这首歌");
+        assert!(state.search_results.is_empty());
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("当前来源没有匹配的已导入曲目")
+        );
+
+        library
+            .lock()
+            .expect("library lock")
+            .connection()
+            .execute_batch("DROP TABLE song_search")
+            .expect("remove search index to exercise database error state");
+        state.search("周杰伦");
+        assert!(state.search_results.is_empty());
+        assert!(state
+            .search_empty_state()
+            .as_deref()
+            .is_some_and(|message| message.starts_with("本地搜索失败：")));
+
+        state.search("  ");
+        assert!(state.search_results.is_empty());
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("输入关键词搜索已导入曲目")
+        );
+    }
+
+    #[test]
+    fn search_input_combines_surrogate_pairs_and_backspaces_one_codepoint() {
+        let mut state = AppState::with_in_memory_library();
+        for unit in "晴🙂".encode_utf16() {
+            state.append_search_utf16_unit(unit);
+        }
+        assert_eq!(state.search_query, "晴🙂");
+
+        state.backspace_search();
+        assert_eq!(state.search_query, "晴");
+        state.backspace_search();
+        assert_eq!(state.search_query, "");
+    }
+
+    #[test]
+    fn search_without_initialized_library_is_visible_as_error() {
+        let mut state = AppState::new();
+        state.search("晴天");
+
+        assert_eq!(state.search_results.len(), 0);
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("本地曲库尚未初始化")
+        );
     }
 
     #[test]

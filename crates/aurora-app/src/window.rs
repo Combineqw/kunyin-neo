@@ -28,7 +28,7 @@ pub mod win32 {
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, SetFocus};
     use windows_sys::Win32::UI::Shell::{
         SHBrowseForFolderW, SHGetPathFromIDListEx, BROWSEINFOW, BIF_NEWDIALOGSTYLE,
         BIF_RETURNONLYFSDIRS,
@@ -37,8 +37,9 @@ pub mod win32 {
         CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW,
         KillTimer, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
         TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG,
-        MB_ICONERROR, MB_OK, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-        WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW,
+        MB_ICONERROR, MB_OK, SW_SHOW, WM_CHAR, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+        WM_KILLFOCUS, WM_LBUTTONDOWN, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WM_TIMER,
+        WNDCLASSW, WS_EX_APPWINDOW,
         WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
@@ -128,6 +129,33 @@ pub mod win32 {
                 0
             }
             WM_KEYDOWN => {
+                let mut handled_search_key = false;
+                let mut search_has_focus = false;
+                if let Ok(mut guard) = APP_INSTANCE.lock() {
+                    if let Some(app) = guard.as_mut() {
+                        if app.state.search_focused {
+                            search_has_focus = true;
+                            match wparam {
+                                0x08 => app.state.backspace_search(),
+                                0x0D => {
+                                    let query = app.state.search_query.clone();
+                                    app.state.search(&query);
+                                }
+                                0x1B => app.state.set_search_focused(false),
+                                _ => {}
+                            }
+                            handled_search_key = matches!(wparam, 0x08 | 0x0D | 0x1B);
+                        }
+                    }
+                }
+                if handled_search_key {
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
+                }
+                if search_has_focus && wparam == 0x20 {
+                    return 0;
+                }
+
                 // Space = Play/Pause
                 if wparam == 0x20 {
                     if let Ok(mut guard) = APP_INSTANCE.lock() {
@@ -139,6 +167,26 @@ pub mod win32 {
                 } else if wparam == 0x4f && GetAsyncKeyState(0x11) < 0 {
                     open_local_audio(hwnd);
                 }
+                0
+            }
+            WM_CHAR => {
+                if let Ok(mut guard) = APP_INSTANCE.lock() {
+                    if let Some(app) = guard.as_mut() {
+                        if app.state.search_focused {
+                            app.state.append_search_utf16_unit(wparam as u16);
+                            InvalidateRect(hwnd, null(), 0);
+                        }
+                    }
+                }
+                0
+            }
+            WM_KILLFOCUS => {
+                if let Ok(mut guard) = APP_INSTANCE.lock() {
+                    if let Some(app) = guard.as_mut() {
+                        app.state.set_search_focused(false);
+                    }
+                }
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_MOUSEWHEEL => {
@@ -392,6 +440,17 @@ pub mod win32 {
         GetClientRect(hwnd, &mut rect);
         let win_width = rect.right;
         let win_height = rect.bottom;
+        let search_click = (240..=520).contains(&x) && (10..=42).contains(&y);
+        if !search_click {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    if app.state.search_focused {
+                        app.state.set_search_focused(false);
+                        InvalidateRect(hwnd, null(), 0);
+                    }
+                }
+            }
+        }
 
         if (530..=620).contains(&x) && (10..=42).contains(&y) {
             open_local_audio(hwnd);
@@ -446,6 +505,14 @@ pub mod win32 {
                     return;
                 }
 
+                if search_click {
+                    app.state.navigate_to(AppRoute::Search);
+                    app.state.set_search_focused(true);
+                    SetFocus(hwnd);
+                    InvalidateRect(hwnd, null(), 0);
+                    return;
+                }
+
                 // Mini Player Toggle Pill in Toolbar (x: win_width - 560 .. win_width - 430, y: 12..40)
                 if (win_width - 560..=win_width - 430).contains(&x) && (12..=40).contains(&y) {
                     app.state.toggle_window_mode();
@@ -481,7 +548,12 @@ pub mod win32 {
                     for (i, route) in nav_routes.into_iter().enumerate() {
                         let item_top = start_y + (i as i32) * item_height;
                         if y >= item_top && y < item_top + item_height {
+                            let focus_search = matches!(&route, AppRoute::Search);
                             app.state.navigate_to(route);
+                            if focus_search {
+                                app.state.set_search_focused(true);
+                                SetFocus(hwnd);
+                            }
                             InvalidateRect(hwnd, null(), 0);
                             return;
                         }
@@ -672,19 +744,23 @@ pub mod win32 {
                                 app.state.set_search_tab(SearchSourceTab::All);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if (320..=395).contains(&x) {
+                            } else if (315..=390).contains(&x) {
+                                app.state.set_search_tab(SearchSourceTab::Local);
+                                InvalidateRect(hwnd, null(), 0);
+                                return;
+                            } else if (395..=470).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Qq);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if (405..=480).contains(&x) {
+                            } else if (475..=550).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Wy);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if (490..=565).contains(&x) {
+                            } else if (555..=630).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kg);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
-                            } else if (575..=650).contains(&x) {
+                            } else if (635..=710).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kw);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
@@ -694,11 +770,7 @@ pub mod win32 {
                         if x >= 230 && y >= 176 && y < win_height - 90 {
                             let row_y = y - 176;
                             let row_idx = (row_y / 48) as usize;
-                            let songs = if app.state.search_results.is_empty() {
-                                get_sample_tracks()
-                            } else {
-                                app.state.search_results.clone()
-                            };
+                            let songs = app.state.filtered_search_results();
                             if row_y % 48 < 44 && row_idx < songs.len() {
                                 if let Err(error) = app.state.play_queue_at(songs, row_idx) {
                                     app.state.playback_error = Some(error);
@@ -934,14 +1006,7 @@ pub mod win32 {
                         .unwrap_or_else(get_sample_tracks),
                     0,
                 ),
-                AppRoute::Search => (
-                    if app.state.search_results.is_empty() {
-                        get_sample_tracks()
-                    } else {
-                        app.state.search_results.clone()
-                    },
-                    0,
-                ),
+            AppRoute::Search => (app.state.filtered_search_results(), 0),
                 AppRoute::Favorites => (app.state.favorites_model.filtered_tracks(), 0),
                 AppRoute::Trial => (app.state.trial_model.queue.clone(), 0),
                 _ => (get_sample_tracks(), 0),
@@ -1252,10 +1317,31 @@ pub mod win32 {
             right: 510.min(width - 240),
             bottom: 42,
         };
-        let search_placeholder = to_wide("搜索音乐、歌手、专辑...");
+        let (search_text, search_color) = app
+            .map(|app| {
+                let query = app.state.search_query.as_str();
+                let focused = app.state.search_focused;
+                if query.is_empty() {
+                    (
+                        if focused {
+                            "| 搜索已导入曲目...".to_string()
+                        } else {
+                            "搜索已导入曲目...".to_string()
+                        },
+                        rgb(120, 120, 130),
+                    )
+                } else {
+                    (
+                        format!("{query}{}", if focused { "|" } else { "" }),
+                        rgb(235, 235, 240),
+                    )
+                }
+            })
+            .unwrap_or_else(|| ("搜索已导入曲目...".to_string(), rgb(120, 120, 130)));
+        SetTextColor(mem_dc, search_color);
         DrawTextW(
             mem_dc,
-            search_placeholder.as_ptr(),
+            to_wide(&search_text).as_ptr(),
             -1,
             &mut search_text_rect,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
@@ -1358,7 +1444,7 @@ pub mod win32 {
         SetTextColor(mem_dc, rgb(255, 255, 255));
         let view_title = match current_route {
             AppRoute::Discover => "发现精选曲目 · 每日推荐",
-            AppRoute::Search => "聚合多源音乐搜索",
+            AppRoute::Search => "本地曲库索引搜索",
             AppRoute::Library => "本地无损曲库",
             AppRoute::Trial => "试听列表",
             AppRoute::Favorites => "我的收藏",
@@ -1670,14 +1756,15 @@ pub mod win32 {
                 DrawTextW(mem_dc, to_wide("● WASAPI 独占硬件输出 · 100% 纯 Rust 音频管线 · 极低延迟 3.2ms · 零 WebView 内存常驻").as_ptr(), -1, &mut eng_t, DT_LEFT | DT_SINGLELINE);
             }
             AppRoute::Search => {
-                // Source Tabs: [ 全部, QQ音乐, 网易云, 酷狗音乐, 酷我音乐 ]
+                // Source tabs filter songs already stored in the local index.
                 let cur_tab = app.map(|a| a.state.search_source_tab).unwrap_or(SearchSourceTab::All);
                 let tabs = [
-                    (SearchSourceTab::All, "聚合全源", 240, 315),
-                    (SearchSourceTab::Qq, "QQ音乐", 325, 400),
-                    (SearchSourceTab::Wy, "网易云", 410, 485),
-                    (SearchSourceTab::Kg, "酷狗音乐", 495, 570),
-                    (SearchSourceTab::Kw, "酷我音乐", 580, 655),
+                    (SearchSourceTab::All, "全部来源", 240, 310),
+                    (SearchSourceTab::Local, "本地曲库", 315, 390),
+                    (SearchSourceTab::Qq, "QQ音乐", 395, 470),
+                    (SearchSourceTab::Wy, "网易云", 475, 550),
+                    (SearchSourceTab::Kg, "酷狗音乐", 555, 630),
+                    (SearchSourceTab::Kw, "酷我音乐", 635, 710),
                 ];
                 for (tab, name, l, r) in tabs {
                     let is_sel = tab == cur_tab;
@@ -1694,6 +1781,28 @@ pub mod win32 {
 
                 // Render result songs
                 paint_sample_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                if let Some(message) = app.and_then(|app| app.state.search_empty_state()) {
+                    SelectObject(mem_dc, font_body);
+                    let color = if app.is_some_and(|app| app.state.search_error.is_some()) {
+                        rgb(255, 100, 92)
+                    } else {
+                        rgb(145, 145, 155)
+                    };
+                    SetTextColor(mem_dc, color);
+                    let mut message_rect = RECT {
+                        left: 240,
+                        top: 202,
+                        right: width - 40,
+                        bottom: 232,
+                    };
+                    DrawTextW(
+                        mem_dc,
+                        to_wide(&message).as_ptr(),
+                        -1,
+                        &mut message_rect,
+                        DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                    );
+                }
             }
             AppRoute::Library => {
                 // Category Tabs: [ 全部曲目, 专辑分类, 歌手分类, 本地文件夹 ]
