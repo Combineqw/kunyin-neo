@@ -41,6 +41,14 @@ pub struct AppTrack {
     pub file_path: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LocalDirectoryImportSummary {
+    pub tracks: usize,
+    pub skipped_non_audio: u32,
+    pub parse_failed: u32,
+    pub walk_errors: u32,
+}
+
 impl AppTrack {
     pub fn from_song_record(record: &SongRecord) -> Self {
         let value: serde_json::Value = serde_json::from_str(&record.song_json).unwrap_or_default();
@@ -143,6 +151,7 @@ pub struct AppState {
     pub current_tracks: Vec<AppTrack>,
     pub search_query: String,
     pub search_results: Vec<AppTrack>,
+    pub library_offset: usize,
     pub dsp: DspSettings,
     pub lyrics_lines: Vec<LyricLine>,
     pub active_lyric: Option<LyricLineMatch>,
@@ -183,6 +192,7 @@ impl AppState {
             current_tracks: Vec::new(),
             search_query: String::new(),
             search_results: Vec::new(),
+            library_offset: 0,
             dsp: DspSettings::default(),
             lyrics_lines: Vec::new(),
             active_lyric: None,
@@ -299,6 +309,77 @@ impl AppState {
         Ok(track)
     }
 
+    pub fn import_scanned_directory(
+        &mut self,
+        scan: aurora_core::scan::ScanResult,
+    ) -> Result<LocalDirectoryImportSummary, String> {
+        let summary = LocalDirectoryImportSummary {
+            tracks: scan.tracks.len(),
+            skipped_non_audio: scan.skipped_non_audio,
+            parse_failed: scan.parse_failed,
+            walk_errors: scan.walk_errors,
+        };
+        let mut records = Vec::with_capacity(scan.tracks.len());
+
+        for scanned in scan.tracks {
+            let track = AppTrack {
+                id: stable_local_track_id(Path::new(&scanned.path)),
+                source: "local".to_string(),
+                title: scanned.title,
+                artist: scanned.artist,
+                album: if scanned.album.is_empty() {
+                    "本地文件".to_string()
+                } else {
+                    scanned.album
+                },
+                duration_ms: scanned.duration,
+                cover_url: None,
+                file_path: Some(scanned.path.clone()),
+            };
+            let mut song_json = serde_json::json!({
+                "id": track.id,
+                "type": track.source,
+                "title": track.title,
+                "artist": track.artist,
+                "album": track.album,
+                "duration": track.duration_ms,
+                "path": track.file_path,
+            });
+            if let Some(replay_gain) = scanned.replay_gain {
+                song_json["replayGain"] = serde_json::to_value(replay_gain)
+                    .map_err(|error| format!("无法序列化 ReplayGain 标签：{error}"))?;
+            }
+            records.push(
+                SongRecord::from_json(song_json.to_string())
+                    .map_err(|error| format!("无法转换曲库记录：{error}"))?,
+            );
+        }
+
+        let library = self
+            .library
+            .as_ref()
+            .ok_or_else(|| "本地曲库尚未初始化".to_string())?;
+        let library = library
+            .lock()
+            .map_err(|_| "本地曲库当前不可用".to_string())?;
+        library
+            .upsert_songs(&records)
+            .map_err(|error| format!("无法保存扫描曲目：{error}"))?;
+        let persisted_tracks = library
+            .list_songs(50_000, 0)
+            .map_err(|error| format!("无法刷新本地曲库：{error}"))?
+            .into_iter()
+            .filter(|record| record.source == "local")
+            .map(|record| AppTrack::from_song_record(&record))
+            .collect::<Vec<_>>();
+        drop(library);
+
+        self.library_model.replace_tracks(persisted_tracks.clone());
+        self.current_tracks = persisted_tracks;
+        self.library_offset = 0;
+        Ok(summary)
+    }
+
     pub fn start_local_playback(
         &mut self,
         track: AppTrack,
@@ -327,6 +408,9 @@ impl AppState {
     }
 
     pub fn navigate_to(&mut self, route: AppRoute) {
+        if matches!(&route, AppRoute::Library) {
+            self.library_offset = 0;
+        }
         self.current_route = route;
         self.refresh_route_data();
     }
@@ -339,7 +423,13 @@ impl AppState {
             AppRoute::Library => {
                 if let Ok(records) = lib.list_songs(5_000, 0) {
                     self.library_model
-                        .replace_tracks(records.iter().map(AppTrack::from_song_record).collect());
+                        .replace_tracks(
+                            records
+                                .iter()
+                                .filter(|record| record.source == "local")
+                                .map(AppTrack::from_song_record)
+                                .collect(),
+                        );
                 }
             }
             AppRoute::Trial => {
@@ -579,10 +669,25 @@ impl AppState {
 
     pub fn set_library_search(&mut self, query: &str) {
         self.library_model.set_search_query(query);
+        self.library_offset = 0;
     }
 
     pub fn sort_library(&mut self, order: crate::components::LibrarySortOrder) {
         self.library_model.set_sort(order);
+        self.library_offset = 0;
+    }
+
+    pub fn scroll_library(&mut self, rows: isize, visible_rows: usize) {
+        let max_offset = self
+            .library_model
+            .filtered_tracks()
+            .len()
+            .saturating_sub(visible_rows.max(1));
+        self.library_offset = if rows < 0 {
+            self.library_offset.saturating_sub(rows.unsigned_abs())
+        } else {
+            self.library_offset.saturating_add(rows as usize).min(max_offset)
+        };
     }
 
     pub fn toggle_track_favorite(&mut self, track: AppTrack) -> bool {
@@ -645,6 +750,88 @@ fn stable_local_track_id(path: &Path) -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn directory_scan_import_is_idempotent_and_keeps_parse_fallbacks() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "kunyin-app-scan-test-{}-{unique}",
+            std::process::id()
+        ));
+        let database_root = std::env::temp_dir().join(format!(
+            "kunyin-app-scan-db-{}-{unique}",
+            std::process::id()
+        ));
+        let nested = root.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested music directory");
+        std::fs::create_dir_all(&database_root).expect("create database directory");
+        std::fs::write(nested.join("歌手 - 测试曲目.wav"), b"invalid audio header")
+            .expect("write unreadable audio fixture");
+        std::fs::write(root.join("readme.txt"), b"not audio").expect("write non-audio file");
+
+        let database_path = database_root.join("library.sqlite3");
+        let mut state = AppState::with_library_path(&database_path).expect("open test library");
+        let scan = aurora_core::scan::scan_dir(&root).expect("scan temporary directory");
+        let summary = state
+            .import_scanned_directory(scan)
+            .expect("persist scanned tracks");
+        assert_eq!(summary.tracks, 1);
+        assert_eq!(summary.skipped_non_audio, 1);
+        assert_eq!(summary.parse_failed, 1);
+
+        state.navigate_to(AppRoute::Library);
+        assert_eq!(state.library_model.tracks.len(), 1);
+        assert_eq!(state.library_model.tracks[0].title, "测试曲目");
+        assert_eq!(state.library_model.tracks[0].artist, "歌手");
+
+        let rescanned = aurora_core::scan::scan_dir(&root).expect("rescan temporary directory");
+        state
+            .import_scanned_directory(rescanned)
+            .expect("repeat import should upsert by stable path id");
+        state.navigate_to(AppRoute::Library);
+        assert_eq!(state.library_model.tracks.len(), 1);
+
+        drop(state);
+        let mut reopened = AppState::with_library_path(&database_path)
+            .expect("reopen test library after scan");
+        reopened.navigate_to(AppRoute::Library);
+        assert_eq!(reopened.library_model.tracks.len(), 1);
+        assert_eq!(reopened.library_model.tracks[0].title, "测试曲目");
+
+        std::fs::remove_dir_all(root).expect("remove temporary scan directory");
+        drop(reopened);
+        std::fs::remove_dir_all(database_root).expect("remove temporary database directory");
+    }
+
+    #[test]
+    fn library_scroll_offset_clamps_and_resets_for_filter_changes() {
+        let mut state = AppState::new();
+        let tracks = (0..12)
+            .map(|id| AppTrack {
+                id,
+                source: "local".to_string(),
+                title: format!("Track {id}"),
+                artist: "Artist".to_string(),
+                album: "Album".to_string(),
+                duration_ms: 60_000,
+                cover_url: None,
+                file_path: None,
+            })
+            .collect();
+        state.library_model.replace_tracks(tracks);
+
+        state.scroll_library(100, 4);
+        assert_eq!(state.library_offset, 8);
+        state.scroll_library(-3, 4);
+        assert_eq!(state.library_offset, 5);
+        state.set_library_search("missing");
+        assert_eq!(state.library_offset, 0);
+        state.scroll_library(-3, 4);
+        assert_eq!(state.library_offset, 0);
+    }
 
     #[test]
     fn app_state_lyrics_and_desktop_lyric_toggling() {

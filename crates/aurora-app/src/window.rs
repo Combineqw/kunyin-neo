@@ -8,8 +8,13 @@
 
 #[cfg(windows)]
 pub mod win32 {
+    use std::ffi::c_void;
+    use std::os::windows::ffi::OsStringExt;
     use std::ptr::{null, null_mut};
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Mutex;
+    use std::thread;
+    use std::path::PathBuf;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
@@ -19,14 +24,22 @@ pub mod win32 {
         HBRUSH, HDC, HGDIOBJ, PAINTSTRUCT, SRCCOPY, TRANSPARENT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
     use windows_sys::Win32::UI::Controls::Dialogs::{GetOpenFileNameW, OPENFILENAMEW};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
+    use windows_sys::Win32::UI::Shell::{
+        SHBrowseForFolderW, SHGetPathFromIDListEx, BROWSEINFOW, BIF_NEWDIALOGSTYLE,
+        BIF_RETURNONLYFSDIRS,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetMessageW, PostMessageW,
         KillTimer, LoadCursorW, MessageBoxW, PostQuitMessage, RegisterClassW, SetTimer, ShowWindow,
         TranslateMessage, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, IDC_ARROW, MSG,
         MB_ICONERROR, MB_OK, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-        WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+        WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW,
+        WS_OVERLAPPEDWINDOW, WS_VISIBLE,
     };
 
     use crate::components::{EqPreset, LibraryCategoryTab, LibraryStats, PlayerBarView, SearchSourceTab, FREQUENCIES};
@@ -41,8 +54,12 @@ pub mod win32 {
     }
 
     static APP_INSTANCE: Mutex<Option<KunyinApp>> = Mutex::new(None);
+    static PENDING_DIRECTORY_SCAN: Mutex<Option<Result<aurora_core::scan::ScanResult, String>>> =
+        Mutex::new(None);
+    static DIRECTORY_SCAN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
 
     const TIMER_ID_PLAYBACK: usize = 1001;
+    const WM_APP_DIRECTORY_SCAN_COMPLETE: u32 = 0x8001;
 
     // Helper: Wide string conversion
     fn to_wide(s: &str) -> Vec<u16> {
@@ -106,6 +123,10 @@ pub mod win32 {
                 }
                 0
             }
+            WM_APP_DIRECTORY_SCAN_COMPLETE => {
+                finish_directory_scan(hwnd);
+                0
+            }
             WM_KEYDOWN => {
                 // Space = Play/Pause
                 if wparam == 0x20 {
@@ -117,6 +138,25 @@ pub mod win32 {
                     }
                 } else if wparam == 0x4f && GetAsyncKeyState(0x11) < 0 {
                     open_local_audio(hwnd);
+                }
+                0
+            }
+            WM_MOUSEWHEEL => {
+                let delta = ((wparam >> 16) as u16) as i16;
+                if delta != 0 {
+                    if let Ok(mut guard) = APP_INSTANCE.lock() {
+                        if let Some(app) = guard.as_mut() {
+                            if matches!(&app.state.current_route, AppRoute::Library) {
+                                let mut rect: RECT = std::mem::zeroed();
+                                GetClientRect(hwnd, &mut rect);
+                                let available_rows = (rect.bottom - 80 - (195 + 28)).max(0) as usize;
+                                let visible_rows = (available_rows / 48).max(1);
+                                let step = (visible_rows / 2).max(1) as isize;
+                                app.state.scroll_library(if delta > 0 { -step } else { step }, visible_rows);
+                                InvalidateRect(hwnd, null(), 0);
+                            }
+                        }
+                    }
                 }
                 0
             }
@@ -141,9 +181,176 @@ pub mod win32 {
     }
 
     unsafe fn show_playback_error(hwnd: HWND, error: &str) {
-        let title = to_wide("无法播放本地音频");
-        let message = to_wide(error);
-        MessageBoxW(hwnd, message.as_ptr(), title.as_ptr(), MB_OK | MB_ICONERROR);
+        show_message(hwnd, "无法播放本地音频", error, MB_OK | MB_ICONERROR);
+    }
+
+    unsafe fn show_message(hwnd: HWND, title: &str, message: &str, flags: u32) {
+        let title = to_wide(title);
+        let message = to_wide(message);
+        MessageBoxW(hwnd, message.as_ptr(), title.as_ptr(), flags);
+    }
+
+    struct ComApartmentGuard;
+
+    impl Drop for ComApartmentGuard {
+        fn drop(&mut self) {
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    unsafe fn choose_local_directory(hwnd: HWND) -> Result<Option<PathBuf>, String> {
+        let initialized = CoInitializeEx(null(), COINIT_APARTMENTTHREADED as u32);
+        if initialized < 0 {
+            return Err(format!(
+                "无法初始化 Windows 文件夹选择器 (HRESULT 0x{:08X})",
+                initialized as u32
+            ));
+        }
+        let _com_apartment = ComApartmentGuard;
+
+        let title = to_wide("选择音乐目录");
+        let mut display_name = [0u16; 260];
+        let browse_info = BROWSEINFOW {
+            hwndOwner: hwnd,
+            pszDisplayName: display_name.as_mut_ptr(),
+            lpszTitle: title.as_ptr(),
+            ulFlags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+            ..Default::default()
+        };
+        let item = SHBrowseForFolderW(&browse_info);
+        if item.is_null() {
+            return Ok(None);
+        }
+
+        let mut path = [0u16; 32_768];
+        let found = SHGetPathFromIDListEx(item, path.as_mut_ptr(), path.len() as u32, 0);
+        CoTaskMemFree(item as *const c_void);
+        if found == 0 {
+            return Err("Windows 无法读取所选目录路径".to_string());
+        }
+        let end = path.iter().position(|unit| *unit == 0).unwrap_or(path.len());
+        Ok(Some(PathBuf::from(std::ffi::OsString::from_wide(&path[..end]))))
+    }
+
+    unsafe fn start_local_directory_scan(hwnd: HWND) {
+        if DIRECTORY_SCAN_IN_PROGRESS.load(Ordering::Acquire) {
+            show_message(hwnd, "曲库扫描中", "请等待当前目录扫描完成。", MB_OK);
+            return;
+        }
+        let path = match choose_local_directory(hwnd) {
+            Ok(Some(path)) => path,
+            Ok(None) => return,
+            Err(error) => {
+                show_message(hwnd, "无法选择音乐目录", &error, MB_OK | MB_ICONERROR);
+                return;
+            }
+        };
+        if DIRECTORY_SCAN_IN_PROGRESS
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            show_message(hwnd, "曲库扫描中", "请等待当前目录扫描完成。", MB_OK);
+            return;
+        }
+
+        let window_handle = hwnd as isize;
+        let worker = thread::Builder::new()
+            .name("library-directory-scan".to_string())
+            .spawn(move || {
+                let result = aurora_core::scan::scan_dir(&path)
+                    .map_err(|error| error.to_string());
+                let stored = PENDING_DIRECTORY_SCAN
+                    .lock()
+                    .map(|mut pending| *pending = Some(result))
+                    .is_ok();
+                if !stored {
+                    DIRECTORY_SCAN_IN_PROGRESS.store(false, Ordering::Release);
+                    return;
+                }
+                if unsafe {
+                    PostMessageW(
+                        window_handle as HWND,
+                        WM_APP_DIRECTORY_SCAN_COMPLETE,
+                        0,
+                        0,
+                    )
+                } == 0
+                {
+                    if let Ok(mut pending) = PENDING_DIRECTORY_SCAN.lock() {
+                        pending.take();
+                    }
+                    DIRECTORY_SCAN_IN_PROGRESS.store(false, Ordering::Release);
+                }
+            });
+        if let Err(error) = worker {
+            DIRECTORY_SCAN_IN_PROGRESS.store(false, Ordering::Release);
+            show_message(
+                hwnd,
+                "无法启动曲库扫描",
+                &error.to_string(),
+                MB_OK | MB_ICONERROR,
+            );
+        } else {
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn finish_directory_scan(hwnd: HWND) {
+        let result = PENDING_DIRECTORY_SCAN
+            .lock()
+            .ok()
+            .and_then(|mut pending| pending.take());
+        DIRECTORY_SCAN_IN_PROGRESS.store(false, Ordering::Release);
+
+        let message = match result {
+            Some(Ok(scan)) => {
+                let imported = APP_INSTANCE
+                    .lock()
+                    .ok()
+                    .and_then(|mut guard| {
+                        guard
+                            .as_mut()
+                            .map(|app| app.state.import_scanned_directory(scan))
+                    })
+                    .unwrap_or_else(|| Err("原生曲库状态当前不可用".to_string()));
+                match imported {
+                    Ok(summary) => format!(
+                        "扫描完成：{} 首音频，跳过非音频 {} 个，标签回退 {} 首，遍历错误 {} 个。",
+                        summary.tracks,
+                        summary.skipped_non_audio,
+                        summary.parse_failed,
+                        summary.walk_errors,
+                    ),
+                    Err(error) => {
+                        show_message(hwnd, "曲库导入失败", &error, MB_OK | MB_ICONERROR);
+                        let _ = InvalidateRect(hwnd, null(), 0);
+                        return;
+                    }
+                }
+            }
+            Some(Err(error)) => {
+                show_message(hwnd, "曲库扫描失败", &error, MB_OK | MB_ICONERROR);
+                let _ = InvalidateRect(hwnd, null(), 0);
+                return;
+            }
+            None => {
+                show_message(
+                    hwnd,
+                    "曲库扫描失败",
+                    "扫描结果不可用，请重试。",
+                    MB_OK | MB_ICONERROR,
+                );
+                let _ = InvalidateRect(hwnd, null(), 0);
+                return;
+            }
+        };
+        let title = if message.starts_with("扫描完成") {
+            "曲库扫描完成"
+        } else {
+            "曲库扫描"
+        };
+        show_message(hwnd, title, &message, MB_OK);
+        let _ = InvalidateRect(hwnd, null(), 0);
     }
 
     unsafe fn open_local_audio(hwnd: HWND) {
@@ -189,6 +396,21 @@ pub mod win32 {
         if (530..=620).contains(&x) && (10..=42).contains(&y) {
             open_local_audio(hwnd);
             return;
+        }
+        if (win_width - 175..=win_width - 50).contains(&x) && (152..=180).contains(&y) {
+            let is_library = APP_INSTANCE
+                .lock()
+                .ok()
+                .and_then(|guard| {
+                    guard
+                        .as_ref()
+                        .map(|app| matches!(&app.state.current_route, AppRoute::Library))
+                })
+                .unwrap_or(false);
+            if is_library {
+                start_local_directory_scan(hwnd);
+                return;
+            }
         }
 
         if let Ok(mut guard) = APP_INSTANCE.lock() {
@@ -462,14 +684,20 @@ pub mod win32 {
                         // Tracks row click (when in Tracks tab)
                         if app.state.library_model.current_tab == LibraryCategoryTab::Tracks
                             && x >= 230
-                            && y >= 195
-                            && y < win_height - 90
+                            && y >= 195 + 28
+                            && y < win_height - 80
                         {
-                            let row_idx = (y - 195) / 48;
-                            let tracks = app.state.library_model.filtered_tracks();
-                            if let Some(track) = tracks.get(row_idx as usize) {
-                                app.state.play_track(track.clone());
-                                InvalidateRect(hwnd, null(), 0);
+                            let row_y = y - (195 + 28);
+                            let row_in_page = (row_y / 48) as usize;
+                            let available_rows = (win_height - 80 - (195 + 28)).max(0) as usize;
+                            let visible_rows = available_rows / 48;
+                            if row_in_page < visible_rows && row_y % 48 < 44 {
+                                let row_idx = app.state.library_offset + row_in_page;
+                                let tracks = app.state.library_model.filtered_tracks();
+                                if let Some(track) = tracks.get(row_idx) {
+                                    app.state.play_track(track.clone());
+                                    InvalidateRect(hwnd, null(), 0);
+                                }
                             }
                         }
                     }
@@ -623,17 +851,22 @@ pub mod win32 {
         DrawTextW(mem_dc, to_wide("专辑").as_ptr(), -1, &mut c4, DT_LEFT | DT_SINGLELINE);
         DrawTextW(mem_dc, to_wide("时长").as_ptr(), -1, &mut c5, DT_RIGHT | DT_SINGLELINE);
 
-        let songs = app
+        let (songs, start_index) = app
             .filter(|app| matches!(&app.state.current_route, AppRoute::Library))
-            .map(|app| app.state.library_model.filtered_tracks())
-            .unwrap_or_else(get_sample_tracks);
+            .map(|app| {
+                (
+                    app.state.library_model.filtered_tracks(),
+                    app.state.library_offset,
+                )
+            })
+            .unwrap_or_else(|| (get_sample_tracks(), 0));
         let playing_title = app
             .and_then(|a| a.state.current_track.as_ref())
             .map(|t| t.title.as_str())
             .unwrap_or("");
 
-        for (idx, song) in songs.iter().enumerate() {
-            let row_top = col_y + 28 + (idx as i32) * 48;
+        for (idx, song) in songs.iter().enumerate().skip(start_index) {
+            let row_top = col_y + 28 + ((idx - start_index) as i32) * 48;
             if row_top + 48 > height - 80 {
                 break;
             }
@@ -1411,7 +1644,12 @@ pub mod win32 {
                 SelectObject(mem_dc, font_small);
                 SetTextColor(mem_dc, rgb(160, 160, 170));
                 let mut st_t = RECT { left: 256, top: 156, right: width - 180, bottom: 178 };
-                let st_msg = format!("本地曲库: {} 首 · 扫描目录: {} 个 · {} · 总时长 {}", stats.total_tracks, stats.total_folders, stats.formatted_lossless(), stats.formatted_duration());
+                let scan_status = if DIRECTORY_SCAN_IN_PROGRESS.load(Ordering::Acquire) {
+                    " · 正在扫描"
+                } else {
+                    ""
+                };
+                let st_msg = format!("本地曲库: {} 首 · 扫描目录: {} 个 · {} · 总时长 {}{}", stats.total_tracks, stats.total_folders, stats.formatted_lossless(), stats.formatted_duration(), scan_status);
                 DrawTextW(mem_dc, to_wide(&st_msg).as_ptr(), -1, &mut st_t, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
 
                 // "+ 添加音乐目录" pill

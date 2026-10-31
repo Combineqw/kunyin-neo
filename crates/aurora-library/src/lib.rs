@@ -251,6 +251,22 @@ impl Library {
         Ok(())
     }
 
+    pub fn upsert_songs(&self, songs: &[SongRecord]) -> Result<()> {
+        if songs.is_empty() {
+            return Ok(());
+        }
+        let tx = self.connection.unchecked_transaction()?;
+        for song in songs {
+            tx.execute(
+                "INSERT OR REPLACE INTO songs (song_id, source, song_json) VALUES (?1, ?2, ?3)",
+                params![song.id, song.source, song.song_json],
+            )?;
+            index_song(&tx, song)?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Search indexed local/provider songs without parsing every JSON row in
     /// the host process. The query is treated as a sequence of literal terms
     /// joined with AND, so punctuation cannot turn into FTS operators.
@@ -817,6 +833,27 @@ mod tests {
         assert_eq!(page.len(), 1);
         assert_eq!(library.search_songs("title:江南", 10, 0).unwrap().len(), 0);
         assert!(library.search_songs("   ", 10, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn batch_upsert_indexes_all_songs_atomically() {
+        let library = Library::open_in_memory().unwrap();
+        let songs = vec![song(1, "First"), song(2, "Second")];
+        library.upsert_songs(&songs).expect("batch upsert");
+
+        assert_eq!(library.list_songs(10, 0).unwrap().len(), 2);
+        assert_eq!(library.search_songs("Second", 10, 0).unwrap().len(), 1);
+
+        library
+            .connection()
+            .execute_batch(
+                "CREATE TRIGGER reject_bad_song BEFORE INSERT ON songs
+                 WHEN NEW.song_id = 3 BEGIN SELECT RAISE(ABORT, 'rejected'); END;",
+            )
+            .unwrap();
+        let failed_batch = vec![song(3, "Rejected"), song(4, "Must Roll Back")];
+        assert!(library.upsert_songs(&failed_batch).is_err());
+        assert_eq!(library.list_songs(10, 0).unwrap().len(), 2);
     }
 
     #[test]
