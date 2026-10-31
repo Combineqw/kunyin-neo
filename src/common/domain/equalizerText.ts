@@ -99,8 +99,10 @@ export function parseEqualizerApoText(text: string, sourceName?: string): Equali
  * 应用播放链固定为十段图形均衡器，因此按对数频率在原曲线上插值，映射到固定频段。
  */
 export function parseGraphicEqText(text: string, sourceName?: string): EqualizerProfile {
-  const match = text.replace(/^\uFEFF/, '').match(/(?:^|\n)\s*GraphicEQ:\s*([\s\S]*)$/i)
+  const source = text.replace(/^\uFEFF/, '')
+  const match = source.match(/(?:^|\n)\s*GraphicEQ:\s*([\s\S]*)$/i)
   if (!match) throw new Error('未找到 GraphicEQ 配置行')
+  const preamp = source.match(/(?:^|\n)\s*Preamp:\s*([+-]?(?:\d+(?:\.\d+)?|\.\d+))\s*dB/i)
 
   const points = Array.from(
     match[1].matchAll(
@@ -121,8 +123,11 @@ export function parseGraphicEqText(text: string, sourceName?: string): Equalizer
   }
 
   const gainAt = (frequency: number): number => {
-    if (frequency <= points[0].frequency) return points[0].gainDb
-    if (frequency >= points[points.length - 1].frequency) return points[points.length - 1].gainDb
+    // 精确命中时直接取原点，避免端点插值引入浮点误差（导出再导入必须逐位相同）。
+    const exact = points.find((point) => point.frequency === frequency)
+    if (exact) return exact.gainDb
+    if (frequency < points[0].frequency) return points[0].gainDb
+    if (frequency > points[points.length - 1].frequency) return points[points.length - 1].gainDb
     const rightIndex = points.findIndex((point) => point.frequency >= frequency)
     const left = points[rightIndex - 1]
     const right = points[rightIndex]
@@ -139,6 +144,7 @@ export function parseGraphicEqText(text: string, sourceName?: string): Equalizer
     author: 'AutoEq / Equalizer APO',
     description: `GraphicEQ 曲线已按对数频率映射到 ${EQ_FREQUENCIES.length} 段图形均衡器`,
     source: 'imported',
+    ...(preamp ? { preampDb: Number(preamp[1]) } : {}),
     bands: EQ_FREQUENCIES.map((frequency) => ({ frequency, gainDb: gainAt(frequency) }))
   })
 }
@@ -147,7 +153,8 @@ export function parseTenBandGainList(text: string, sourceName?: string): Equaliz
   const values = text
     .replace(/^\uFEFF/, '')
     .split(/[\s,;]+/)
-    .filter(Boolean)
+    // 「3.5 dB」这类带单位的写法会被空格拆成两个 token，单位词要丢掉而不是计成第 11 个数值。
+    .filter((token) => token && !/^db$/i.test(token))
   if (values.length !== EQ_FREQUENCIES.length) {
     throw new Error(`十段增益列表必须包含 ${EQ_FREQUENCIES.length} 个数值，当前为 ${values.length} 个`)
   }
@@ -183,7 +190,14 @@ export function parseExternalEqualizerText(text: string, sourceName?: string): E
 export function serializeEqualizerApoText(profile: EqualizerProfile): string {
   const normalized = normalizeEqualizerProfile(profile)
   const lines = [`# ${normalized.name}`, `Preamp: ${(normalized.preampDb ?? 0).toFixed(2)} dB`]
-  for (const [index, filter] of (normalized.filters ?? []).entries()) {
+  const filters = normalized.filters ?? []
+  if (filters.length === 0) {
+    // 十段图形预设没有动态滤镜；只写 Preamp 会让文件再导入时读到全 0 dB，整条曲线静默丢失。
+    const curve = normalized.bands.map((band) => `${band.frequency} ${band.gainDb}`).join('; ')
+    lines.push(`GraphicEQ: ${curve}`)
+    return `${lines.join('\n')}\n`
+  }
+  for (const [index, filter] of filters.entries()) {
     const type = filter.type === 'peaking' ? 'PK' : filter.type === 'lowshelf' ? 'LSC' : 'HSC'
     const enabled = filter.enabled === false ? 'OFF' : 'ON'
     const q = filter.q == null ? '' : ` Q ${filter.q}`
