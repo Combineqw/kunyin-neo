@@ -188,6 +188,11 @@
 - 新增 `scripts/m83-rust-search-paste-tests.mjs` 10 项并接入 `test:safety`。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 均通过。NC-107 把按键分派 `0x56` 变为 `0x57` 后守卫 9/10、退出码 1，fixture 已移除。
 - Rust NSIS 包重建成功：`dist/kunyin-rust-1.1.0-setup.exe`，2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`；release 版本检查、自检与 NSIS 构建通过。真实桌面 Ctrl+V UI 测试未执行，所需用户确认尚待完成。
 
+## 2026-11-01 Rust app 本地播放十段均衡器（M84）
+- `a34aa82`：本地解码 PCM 在重采样前接入 10 段 `EqualizerDsp`；播放启动下发当前 DSP 配置，播放中切换预设更新活动引擎，stop/seek 重置 EQ 历史状态。
+- M84 守卫 7/7，NC-108 移除 PCM EQ 调用后 6/7、退出码 1。`aurora-audio` 50/50、`aurora-app` 43/43、两 crate clippy、Windows MSVC check 与完整 `npm run verify` 均通过。
+- Rust NSIS 包构建、版本检查和自检通过：2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。未验收真实设备听音或安装。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

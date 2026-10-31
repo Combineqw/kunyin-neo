@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83 共 33 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84 共 34 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -325,11 +325,18 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 重新生成 `dist/kunyin-rust-1.1.0-setup.exe`，2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`；release 二进制版本、自检及 NSIS 打包均通过。
 - 边界：未执行真实桌面 Ctrl+V UI 测试；适用桌面操作技能要求的用户确认仍待完成。以上自动化与构建结果不代表真实 Windows 剪贴板交互已验收。
 
+## 2026-11-01 Rust app 本地播放十段均衡器批（事实记录，M84）
+
+- `a34aa82`：Rust 本地播放的解码 PCM 在重采样前经过 10 段 `EqualizerDsp`；开始播放时下发当前 DSP 配置，播放中切换预设更新活动引擎。stop/seek 重开解码器时清理 EQ IIR 历史状态。
+- 新增 `scripts/m84-rust-local-equalizer-tests.mjs` 7 项并接入 `test:safety`。`aurora-audio` 50/50、`aurora-app` 43/43，两 crate clippy（`-D warnings`）、Windows MSVC target check 与完整 `npm run verify` 均通过。NC-108 移除 PCM EQ 调用后守卫 6/7、退出码 1，临时 fixture 已移除。
+- Rust NSIS 包构建、版本检查、自检均通过：`dist/kunyin-rust-1.1.0-setup.exe`，2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。
+- 边界：未做真实设备听音或安装器安装验收；在线 Provider、账号/同步、Electron 曲库迁移仍未完成，完整 Rust 替代版尚未完成。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 33 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 34 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M83 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入、队列连续切歌、文件关联启动、本地索引搜索、本地歌词和搜索框剪贴板粘贴，并生成 Rust NSIS 安装包。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与安装器安装验收、Electron 曲库迁移、在线 Provider、账号/同步仍未完成或验收。完整证据与验证见本文件上方的 M73-M83 事实记录及报告 §4.22-§4.32。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入、队列连续切歌、文件关联启动、本地索引搜索、本地歌词、搜索框剪贴板粘贴和本地播放 EQ，并生成 Rust NSIS 安装包。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与安装器安装验收、Electron 曲库迁移、在线 Provider、账号/同步仍未完成或验收。完整证据与验证见本文件上方的 M73-M84 事实记录及报告 §4.22-§4.33。
 
 ### 1. 批次 U：
 

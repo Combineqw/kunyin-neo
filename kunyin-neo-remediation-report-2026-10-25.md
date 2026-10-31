@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83，共 33 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M83 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词与 Unicode 粘贴守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-107**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84，共 34 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M84 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴与本地 EQ 守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-108**；M77、M78 未执行 NC。
 
 ---
 
@@ -39,6 +39,8 @@ M81（代码提交 `01f75fc`）接通 Rust app 本地索引搜索输入和结果
 M82（代码提交 `9ac7c56`）接通 Rust app 本地歌词链并增加 Windows NSIS 安装包构建入口：同名 `.lrc` 优先、缺失/空时回退嵌入歌词；队列播放和切歌加载歌词，无词时清空 MiniPlayer/桌面歌词状态，Lyrics 页显示真实空态而不再展示 demo。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 与 M82 守卫 11/11 通过。NC-106 对歌词清理路径的九种临时变异均令守卫失败。实际生成 Rust NSIS 安装器 2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`；未做安装验收、Explorer 双击或真实设备出声验证。详见 §4.31。
 
 M83（代码提交 `208ae0f`）为 Rust 搜索框加入 Win32 Unicode 剪贴板粘贴：焦点下按 Ctrl+V 读取 `CF_UNICODETEXT`，通过 RAII 释放剪贴板/全局内存锁，校验 `GlobalSize` 并限为 16K UTF-16 单元；控制字符规范化、malformed UTF-16 lossy 解码、NUL 终止后追加到末尾并只查询一次。新增守卫 10/10；NC-107 把按键分派 `0x56` 变成 `0x57` 后 9/10、退出码 1。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check 和完整 verify 通过。Rust NSIS 包 2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`。没有执行真实桌面 Ctrl+V UI 测试；技能要求的用户确认仍待完成。详见 §4.32。
+
+M84（代码提交 `a34aa82`）把 Rust 设置页的 10 段 EQ 接入本地播放：解码 PCM 在重采样前经过 EQ，播放启动时下发当前配置，播放中切换预设即时更新；seek/stop 重置滤波器历史。M84 守卫 7/7，NC-108 移除 PCM EQ 调用后 6/7、退出码 1；`aurora-audio` 50/50、`aurora-app` 43/43、两 crate clippy、Windows MSVC check 与完整 verify 通过。Rust NSIS 包 2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。未进行真实设备听音或安装验收，完整 Rust 替代仍未完成。详见 §4.33。
 
 ## 1. 工作方式与约束
 
@@ -166,7 +168,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），已逐批接入各项回归守卫；M82/M83 守卫均在当前安全链内。`test` 主链仍通过 `test:safety` 与 `test:window-size` 两个阶段执行，安全链中各脚本的实时组成以当前 `package.json` 为准，避免旧阶段数字被误认为当前值。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`，不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），已逐批接入各项回归守卫；M82-M84 守卫均在当前安全链内。`test` 主链仍通过 `test:safety` 与 `test:window-size` 两个阶段执行，安全链中各脚本的实时组成以当前 `package.json` 为准，避免旧阶段数字被误认为当前值。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`，不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
@@ -202,6 +204,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/renderer-heartbeat-intent-tests.mjs` | **5 场景** | 批次 M74/M75：受控 Promise 覆盖普通选歌、试听和退出心动模式使旧启动/重建请求失效，以及有效心动请求仍成功 |
 | `scripts/m82-rust-local-lyrics-tests.mjs` | **11 项** | 批次 M82：本地 `.lrc` 与内嵌歌词优先级、文件打开/队列/自动切歌调用链、无歌词时状态清理、Lyrics 空态与桌面歌词空帧 |
 | `scripts/m83-rust-search-paste-tests.mjs` | **10 项** | 批次 M83：Ctrl+V 键分派、Win32 Unicode 剪贴板读取/RAII 释放、长度与 NUL 边界、控制字符和 malformed UTF-16 处理、追加与单次搜索 |
+| `scripts/m84-rust-local-equalizer-tests.mjs` | **7 项** | 批次 M84：本地播放 EQ 配置下发、PCM EQ 处理顺序、播放中预设更新、seek/stop 状态清理与信号级频段对照 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -748,6 +751,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：没有执行真实桌面 Ctrl+V UI 测试；适用桌面操作技能要求的用户确认仍待完成。因此当前证据只覆盖源码守卫、编译、自动化回归与安装包构建，不表示真实 Windows 剪贴板交互已验收。
 
+### 4.33 批次 M84（Rust app 本地播放十段均衡器）
+
+**起因**：Rust 设置页的 EQ 预设只更新可视化与 `AppState::dsp.bands`，本地 `NativePlaybackEngine` 的解码 PCM 没有经过均衡器，因此界面预设不会改变本地播放音色。
+
+**实现**：`NativePlaybackEngine` 持有共享的 `EqualizerDsp` 配置；解码后的 interleaved PCM 在重采样并写入输出队列前处理。`AppState` 在启动本地播放前下发启用状态与 10 段增益，切换预设时更新活动引擎。音量仍由现有输出控制处理，没有重复施加增益。seek 与 stop 重开解码器时清空 EQ IIR 历史，避免旧播放位置的滤波状态污染新 PCM。新增 `scripts/m84-rust-local-equalizer-tests.mjs` 7 项并接入 `test:safety`；Rust DSP 测试覆盖双声道目标频段提升、带外近似中性及 reset 状态清理。
+
+**验证**：代码提交 `a34aa82`。M84 守卫 7/7；NC-108 在临时 fixture 移除 worker 的 `equalizer.process_interleaved(...)` 调用后，守卫 6/7、`EXIT=1`，PCM 处理接线断言失败；fixture 已移除。`cargo test --manifest-path crates/aurora-audio/Cargo.toml --locked` 50/50，`cargo test --manifest-path crates/aurora-app/Cargo.toml --locked` 43/43；两 crate clippy（`-D warnings`）、Windows MSVC target check 和完整 `npm run verify` 均退出 0。Rust NSIS 构建、版本检查与自检通过，包为 2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。
+
+**边界**：未通过真实设备听音或安装器安装验收；没有测试 EQ 预设切换时的主观听感。在线 Provider、账号/同步、Electron 曲库迁移仍未完成，不能称为完整 Rust 替代。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -842,6 +855,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-105 | M81 | 在临时 fixture 把 Search 行点击从 `filtered_search_results()` 改为原始 `search_results` | M81 守卫 12/13，`EXIT=1`；绘制和点击共用过滤结果断言失败 | fixture 已清理；真实工作树未受变异 |
 | NC-106 | M82 | 对歌词状态清理相关代码执行九种独立的临时变异 | 九种变异均使 M82 守卫失败；守卫正向基线为 11/11 | 两个 fixture 临时目录仍存在于系统 Temp，未清理；真实工作树未受变异 |
 | NC-107 | M83 | 在临时 fixture 将 Ctrl+V 搜索框键分派 `0x56` 改为 `0x57` | M83 守卫 9/10，`EXIT=1`；Ctrl+V 按键分派断言失败 | fixture 已移除；真实工作树未受变异 |
+| NC-108 | M84 | 在临时 fixture 移除本地播放 worker 的 `equalizer.process_interleaved(...)` 调用 | M84 守卫 6/7，`EXIT=1`；解码 PCM EQ 处理断言失败 | fixture 已移除；真实工作树未受变异 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
