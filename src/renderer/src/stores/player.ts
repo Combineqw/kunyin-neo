@@ -906,6 +906,7 @@ export const usePlayerStore = defineStore('player', () => {
     list?: MusicItem[],
     opts?: { trackTrial?: boolean; source?: QueueSource; indexHint?: number }
   ): void {
+    invalidateHeartbeatRequests()
     // 必须在用户点击的同步调用栈中创建/恢复 AudioContext，避免异步取流后被自动播放策略挂起。
     enableAudioSpectrum()
     beginPlaySession(item)
@@ -947,6 +948,7 @@ export const usePlayerStore = defineStore('player', () => {
    * 拉取失败时退化为只放该曲，保证可播。
    */
   async function playInTrial(item: MusicItem): Promise<void> {
+    invalidateHeartbeatRequests()
     enableAudioSpectrum()
     // 过 IPC 需普通对象（Pinia 响应式 Proxy 无法被 structuredClone）
     const plain = JSON.parse(JSON.stringify(item)) as MusicItem
@@ -1053,6 +1055,11 @@ export const usePlayerStore = defineStore('player', () => {
    * 旧请求返回后若无校验就会把新队列整体覆盖、index 归零，把用户刚点的歌顶掉。
    */
   let heartbeatToken = 0
+
+  function invalidateHeartbeatRequests(): void {
+    heartbeatToken += 1
+  }
+
   /**
    * 随机模式走过的 index 历史，供「上一首」回退。
    * 随机没有算术可倒推，只有记下来才能真正回到上一首；切到别的模式时清空，
