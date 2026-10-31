@@ -95,26 +95,25 @@ pub mod win32 {
                                 app.state.tick(100);
 
                                 if app.state.desktop_lyric_visible {
-                                    if let Some(active) = &app.state.active_lyric {
-                                        let appearance = aurora_core::lyrics::compute_desktop_lyric_appearance(
-                                            app.state.desktop_lyric_opacity as f64,
-                                            100.0,
-                                            600,
-                                            0.72,
-                                            2,
-                                        );
-                                        let frame = aurora_core::lyrics::render_desktop_lyric_frame(
-                                            &active.text,
-                                            active.next_text.as_deref(),
-                                            active.progress,
-                                            "#E8C083",
-                                            "#8E8E93",
-                                            &appearance,
-                                            24,
-                                            true,
-                                        );
-                                        crate::desktop_lyric_window::win32::refresh_desktop_lyric(frame);
-                                    }
+                                    let active = app.state.active_lyric.as_ref();
+                                    let appearance = aurora_core::lyrics::compute_desktop_lyric_appearance(
+                                        app.state.desktop_lyric_opacity as f64,
+                                        100.0,
+                                        600,
+                                        0.72,
+                                        2,
+                                    );
+                                    let frame = aurora_core::lyrics::render_desktop_lyric_frame(
+                                        active.map(|line| line.text.as_str()).unwrap_or_default(),
+                                        active.and_then(|line| line.next_text.as_deref()),
+                                        active.map(|line| line.progress).unwrap_or(0.0),
+                                        "#E8C083",
+                                        "#8E8E93",
+                                        &appearance,
+                                        24,
+                                        true,
+                                    );
+                                    crate::desktop_lyric_window::win32::refresh_desktop_lyric(frame);
                                 }
 
                                 InvalidateRect(hwnd, null(), 0);
@@ -1469,16 +1468,9 @@ pub mod win32 {
 
         match &current_route {
             AppRoute::Lyrics => {
-                let default_lrc = "[00:00.00]昆音 (KUNYIN Neo) - 纯原生无损音频引擎\n[00:05.00]零 WebView · 零 Electron · 纯 Rust 打造\n[00:10.00]Apple Human Interface Guidelines 经典美学\n[00:15.00]10 段双二阶 IIR 均衡器与 WASAPI 独占硬件输出\n[00:20.00]高精度毫秒级时间轴与逐字卡拉OK平滑推进\n[00:25.00]原生 Win32 分层透明置顶桌面歌词视窗\n[00:30.00]极低内存常驻 · 零 CPU 浪费 · 极速启动";
-                let lines = if let Some(app_ref) = app {
-                    if app_ref.state.lyrics_lines.is_empty() {
-                        aurora_core::lyrics::parse_lrc(default_lrc)
-                    } else {
-                        app_ref.state.lyrics_lines.clone()
-                    }
-                } else {
-                    aurora_core::lyrics::parse_lrc(default_lrc)
-                };
+                let lines = app
+                    .map(|app_ref| app_ref.state.lyrics_lines.clone())
+                    .unwrap_or_default();
 
                 let cur_pos = app.map(|a| a.state.snapshot().position_ms).unwrap_or(0);
                 let model = crate::components::LyricViewModel::new(lines);
@@ -1486,33 +1478,51 @@ pub mod win32 {
 
                 let l_top = 130;
                 let l_height = 56;
-                for (idx, item) in viewport.into_iter().enumerate() {
-                    let row_y = l_top + (idx as i32) * l_height;
-                    if row_y + l_height > height - 80 {
-                        break;
-                    }
-
-                    if item.is_active {
-                        SelectObject(mem_dc, font_title);
-                        SetTextColor(mem_dc, rgb(232, 192, 131)); // Gold active accent #E8C083
-                    } else {
-                        SelectObject(mem_dc, font_body);
-                        SetTextColor(mem_dc, rgb(142, 142, 147)); // Secondary muted
-                    }
-
-                    let mut r_line = RECT {
+                if let Some(message) = model.empty_state_message() {
+                    SelectObject(mem_dc, font_body);
+                    SetTextColor(mem_dc, rgb(142, 142, 147));
+                    let mut empty_rect = RECT {
                         left: 240,
-                        top: row_y,
+                        top: l_top,
                         right: width - 40,
-                        bottom: row_y + l_height,
+                        bottom: height - 80,
                     };
                     DrawTextW(
                         mem_dc,
-                        to_wide(&item.text).as_ptr(),
+                        to_wide(message).as_ptr(),
                         -1,
-                        &mut r_line,
+                        &mut empty_rect,
                         DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
                     );
+                } else {
+                    for (idx, item) in viewport.into_iter().enumerate() {
+                        let row_y = l_top + (idx as i32) * l_height;
+                        if row_y + l_height > height - 80 {
+                            break;
+                        }
+
+                        if item.is_active {
+                            SelectObject(mem_dc, font_title);
+                            SetTextColor(mem_dc, rgb(232, 192, 131)); // Gold active accent #E8C083
+                        } else {
+                            SelectObject(mem_dc, font_body);
+                            SetTextColor(mem_dc, rgb(142, 142, 147)); // Secondary muted
+                        }
+
+                        let mut r_line = RECT {
+                            left: 240,
+                            top: row_y,
+                            right: width - 40,
+                            bottom: row_y + l_height,
+                        };
+                        DrawTextW(
+                            mem_dc,
+                            to_wide(&item.text).as_ptr(),
+                            -1,
+                            &mut r_line,
+                            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+                        );
+                    }
                 }
             }
             AppRoute::Discover => {

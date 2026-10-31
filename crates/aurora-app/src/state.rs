@@ -265,6 +265,7 @@ impl AppState {
             .ok()
             .flatten()
             .unwrap_or_default();
+        let lyrics = select_local_lyrics(&path, metadata.lyrics.as_deref());
         let fallback_title = path
             .file_stem()
             .and_then(|name| name.to_str())
@@ -313,7 +314,12 @@ impl AppState {
         {
             self.current_tracks.push(track.clone());
         }
-        self.start_local_playback(track.clone(), Box::new(engine))?;
+        self.start_local_playback_in_queue_with_lyrics(
+            vec![track.clone()],
+            0,
+            Box::new(engine),
+            lyrics,
+        )?;
         Ok(track)
     }
 
@@ -400,7 +406,21 @@ impl AppState {
         &mut self,
         queue: Vec<AppTrack>,
         queue_index: usize,
+        backend: Box<dyn LocalPlaybackBackend>,
+    ) -> Result<(), String> {
+        let Some(track) = queue.get(queue_index) else {
+            return Err("播放队列为空或索引超出范围".to_string());
+        };
+        let lyrics = load_track_lyrics(track);
+        self.start_local_playback_in_queue_with_lyrics(queue, queue_index, backend, lyrics)
+    }
+
+    fn start_local_playback_in_queue_with_lyrics(
+        &mut self,
+        queue: Vec<AppTrack>,
+        queue_index: usize,
         mut backend: Box<dyn LocalPlaybackBackend>,
+        lyrics: Vec<LyricLine>,
     ) -> Result<(), String> {
         let Some(track) = queue.get(queue_index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
@@ -423,8 +443,7 @@ impl AppState {
         self.player_session.play();
         self.local_playback = Some(backend);
         self.playback_error = None;
-        self.lyrics_lines.clear();
-        self.active_lyric = None;
+        self.set_lyric_lines(lyrics);
         Ok(())
     }
 
@@ -435,7 +454,13 @@ impl AppState {
         if let Some(path) = track.file_path.as_deref() {
             let engine = NativePlaybackEngine::open(path)
                 .map_err(|error| format!("无法打开本地音频：{error}"))?;
-            return self.start_local_playback_in_queue(queue, index, Box::new(engine));
+            let lyrics = load_track_lyrics(&track);
+            return self.start_local_playback_in_queue_with_lyrics(
+                queue,
+                index,
+                Box::new(engine),
+                lyrics,
+            );
         }
         self.start_simulated_playback_in_queue(queue, index, track);
         Ok(())
@@ -456,8 +481,7 @@ impl AppState {
         self.player_session
             .load(format!("{}:{}", track.source, track.id), track.duration_ms);
         self.player_session.play();
-        self.lyrics_lines.clear();
-        self.active_lyric = None;
+        self.set_lyric_lines(Vec::new());
     }
 
     fn play_queue_index(&mut self, index: usize) -> Result<(), String> {
@@ -467,7 +491,13 @@ impl AppState {
         if let Some(path) = track.file_path.as_deref() {
             let engine = NativePlaybackEngine::open(path)
                 .map_err(|error| format!("无法打开本地音频：{error}"))?;
-            self.start_local_playback_in_queue(self.queue.clone(), index, Box::new(engine))
+            let lyrics = load_track_lyrics(&track);
+            self.start_local_playback_in_queue_with_lyrics(
+                self.queue.clone(),
+                index,
+                Box::new(engine),
+                lyrics,
+            )
         } else {
             self.start_simulated_playback_in_queue(self.queue.clone(), index, track);
             Ok(())
@@ -726,9 +756,7 @@ impl AppState {
         }
 
         let snap = self.player_session.seek(position_ms);
-        if !self.lyrics_lines.is_empty() {
-            self.active_lyric = find_active_line(&self.lyrics_lines, snap.position_ms);
-        }
+        self.sync_lyric_position(snap.position_ms);
         snap
     }
 
@@ -766,28 +794,30 @@ impl AppState {
                 Ok(false) | Err(_) => self.auto_advance_failure_index = Some(self.queue_index),
             }
         }
-        if !self.lyrics_lines.is_empty() {
-            self.active_lyric = find_active_line(&self.lyrics_lines, snap.position_ms);
-            if let Some(active) = &self.active_lyric {
-                self.mini_player.update_lyrics(
-                    &active.text,
-                    active.next_text.as_deref().unwrap_or(""),
-                );
-            }
-        }
+        self.sync_lyric_position(snap.position_ms);
         self.mini_player.is_playing = snap.status == PlaybackStatus::Playing;
         self.mini_player.tick_rotation(elapsed_ms);
         snap
     }
 
     pub fn load_lyrics(&mut self, lrc_text: &str) {
-        let parsed = parse_lrc(lrc_text);
-        self.lyrics_lines = parsed;
-        if !self.lyrics_lines.is_empty() {
-            let pos_ms = self.player_session.snapshot().position_ms;
-            self.active_lyric = find_active_line(&self.lyrics_lines, pos_ms);
+        self.set_lyric_lines(parse_lrc(lrc_text));
+    }
+
+    fn set_lyric_lines(&mut self, lines: Vec<LyricLine>) {
+        self.lyrics_lines = lines;
+        self.sync_lyric_position(self.player_session.snapshot().position_ms);
+    }
+
+    fn sync_lyric_position(&mut self, position_ms: u64) {
+        self.active_lyric = find_active_line(&self.lyrics_lines, position_ms);
+        if let Some(active) = &self.active_lyric {
+            self.mini_player.update_lyrics(
+                active.text.clone(),
+                active.next_text.clone().unwrap_or_default(),
+            );
         } else {
-            self.active_lyric = None;
+            self.mini_player.update_lyrics(String::new(), String::new());
         }
     }
 
@@ -925,13 +955,33 @@ impl AppState {
                 self.playback_error = snapshot.last_error;
             }
         }
-        if !self.lyrics_lines.is_empty() {
-            self.active_lyric = find_active_line(
-                &self.lyrics_lines,
-                self.player_session.snapshot().position_ms,
-            );
+        self.sync_lyric_position(self.player_session.snapshot().position_ms);
+    }
+}
+
+fn select_local_lyrics(path: &Path, embedded_lyrics: Option<&str>) -> Vec<LyricLine> {
+    let sidecar_path = path.with_extension("lrc");
+    if let Ok(lines) = aurora_core::lyrics::parse_lrc_file(&sidecar_path) {
+        if !lines.is_empty() {
+            return lines;
         }
     }
+
+    embedded_lyrics
+        .map(parse_lrc)
+        .filter(|lines| !lines.is_empty())
+        .unwrap_or_default()
+}
+
+fn load_track_lyrics(track: &AppTrack) -> Vec<LyricLine> {
+    let Some(path) = track.file_path.as_deref().map(Path::new) else {
+        return Vec::new();
+    };
+    let metadata = aurora_core::metadata::read_audio_tags(path)
+        .ok()
+        .flatten()
+        .unwrap_or_default();
+    select_local_lyrics(path, metadata.lyrics.as_deref())
 }
 
 fn stable_local_track_id(path: &Path) -> i64 {
@@ -1261,6 +1311,68 @@ mod tests {
         assert_eq!(active.text, "第一句主歌");
         assert_eq!(active.index, 1);
         assert_eq!(state.mini_player.current_lyric, "第一句主歌");
+    }
+
+    #[test]
+    fn local_lyrics_prefer_nonempty_sidecar_over_embedded_tags() {
+        let root = temporary_lyrics_directory("sidecar-precedence");
+        let audio_path = root.join("track.flac");
+        std::fs::write(root.join("track.lrc"), "[00:01.00]侧车歌词")
+            .expect("write sidecar lyrics");
+
+        let lines = select_local_lyrics(&audio_path, Some("[00:01.00]内嵌歌词"));
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "侧车歌词");
+
+        std::fs::remove_dir_all(root).expect("remove temporary lyrics directory");
+    }
+
+    #[test]
+    fn local_lyrics_fall_back_to_embedded_tags_when_sidecar_is_missing_or_empty() {
+        let root = temporary_lyrics_directory("embedded-fallback");
+        let audio_path = root.join("track.flac");
+        let embedded = "[00:02.00]内嵌歌词";
+
+        let missing_sidecar = select_local_lyrics(&audio_path, Some(embedded));
+        assert_eq!(missing_sidecar.len(), 1);
+        assert_eq!(missing_sidecar[0].text, "内嵌歌词");
+
+        std::fs::write(root.join("track.lrc"), "metadata without timed lines")
+            .expect("write empty sidecar");
+        let empty_sidecar = select_local_lyrics(&audio_path, Some(embedded));
+        assert_eq!(empty_sidecar.len(), 1);
+        assert_eq!(empty_sidecar[0].text, "内嵌歌词");
+
+        std::fs::remove_dir_all(root).expect("remove temporary lyrics directory");
+    }
+
+    #[test]
+    fn switching_to_track_without_lyrics_clears_mini_player_text() {
+        let mut state = AppState::new();
+        state.load_lyrics("[00:00.00]上一首歌词\n[00:05.00]下一句");
+        assert_eq!(state.mini_player.current_lyric, "上一首歌词");
+
+        state
+            .play_queue_at(vec![test_track(91, 10_000)], 0)
+            .expect("simulated track should start without an audio device");
+
+        assert!(state.lyrics_lines.is_empty());
+        assert!(state.active_lyric.is_none());
+        assert!(state.mini_player.current_lyric.is_empty());
+        assert!(state.mini_player.next_lyric.is_empty());
+    }
+
+    fn temporary_lyrics_directory(label: &str) -> PathBuf {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "kunyin-app-lyrics-{label}-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create temporary lyrics directory");
+        root
     }
 
     #[test]

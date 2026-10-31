@@ -10,7 +10,9 @@ Unicode true
 
 ; General Definitions
 !define PRODUCT_NAME "昆音 (Kunyin Neo)"
-!define PRODUCT_VERSION "1.1.0"
+!ifndef PRODUCT_VERSION
+  !define PRODUCT_VERSION "1.1.0"
+!endif
 !define PRODUCT_PUBLISHER "Kunyin Team"
 !define PRODUCT_WEB_SITE "https://github.com/Combineqw/kunyin-neo"
 !define PRODUCT_DIR_REGKEY "Software\Microsoft\Windows\CurrentVersion\App Paths\kunyin-desktop.exe"
@@ -18,7 +20,7 @@ Unicode true
 !define PRODUCT_UNINST_ROOT_KEY "HKCU"
 
 Name "${PRODUCT_NAME} ${PRODUCT_VERSION}"
-OutFile "..\..\..\dist\kunyin-rust-1.1.0-setup.exe"
+OutFile "..\..\..\dist\kunyin-rust-${PRODUCT_VERSION}-setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\kunyin-desktop"
 InstallDirRegKey ${PRODUCT_UNINST_ROOT_KEY} "${PRODUCT_DIR_REGKEY}" ""
 ShowInstDetails show
