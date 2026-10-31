@@ -163,6 +163,11 @@
 - 曲库 wheel scroll 与行点击共用偏移。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等和重启后可见；library 批量事务回滚测试通过。
 - `aurora-app` 28/28、`aurora-library` 6/6、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。未验证实际 Win32 点击、大目录性能或真实设备出声；没有在线音源功能，不代表完整 Rust 版。
 
+## 2026-11-01 Rust app 播放队列与连续切歌（M79）
+- Rust app 使用统一队列入口启动本地/模拟曲目，接通 PlayerBar 与 MiniPlayer 的上一首/下一首、列表选曲上下文和自然结束自动切歌；当前曲目播放超过 3 秒时按上一首重播当前曲目。
+- `aurora-app` 31/31、`aurora-library` 6/6、`aurora-core` 76/76，app clippy、自检、Windows MSVC target check、`npm run verify`、M79 队列守卫 9/9 与 `git diff --check` 均通过；NC-103 移除 `next_track` 后守卫按预期失败。
+- 未做真实 Win32 点击、设备出声、在线 Provider 或同步验收；完整 Rust 版仍未完成。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78 共 28 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79 共 29 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -292,11 +292,18 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 验证：`aurora-app` 测试 28/28、`aurora-library` 测试 6/6、`cargo clippy` 加 `-D warnings`、`--self-check`、Windows MSVC target check 与 `git diff --check` 均通过。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等、重启后曲目可见；library batch rollback test 验证事务中途失败整批回滚。
 - 边界：未验证真实 Win32 文件夹选择器点击、大目录性能或真实设备出声；未接通在线音源，不代表完整 Rust 版。
 
+## 2026-11-01 Rust app 播放队列与连续切歌批（事实记录，M79）
+
+- 实现：`AppState::play_queue_at` 统一本地原生后端与模拟曲目队列启动；上一首/下一首保留当前列表上下文，当前曲目播放超过 3 秒时重播当前曲目。模拟会话和本地后端自然结束时都会尝试推进一次队列；末曲或切换失败会锁存本次自动推进，避免每个 UI tick 重复尝试。
+- UI：底部 PlayerBar 与 MiniPlayer 的上一首/下一首接入状态转换；Discover 新歌、歌单、搜索、曲库、收藏、试听和默认列表点击均将队列与索引传入播放状态。
+- 验证：`aurora-app` 测试 31/31、`aurora-library` 6/6、`aurora-core` 76/76；app clippy（`-D warnings`）、`--self-check`、Windows MSVC target check、`npm run verify`、M79 守卫 9/9 与 `git diff --check` 均通过。M79 负向对照 NC-103 在临时 fixture 中移除 `next_track` 后使守卫退出 1。
+- 边界：尚未验证真实 Win32 点击流程、真实设备出声、在线 Provider 或同步；完整 Rust 替代版仍未完成。自动化通过不等于设备或完整产品验收。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 28 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 29 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M78 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制和目录扫描导入。真实设备出声、Electron 曲库迁移与在线音源仍未完成或验收。完整证据与验证见本文件上方的 M73-M78 事实记录及报告 §4.22-§4.27。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M79 已接通 Rust app 持久曲库、本地文件选择、CPAL 播放控制、目录扫描导入及队列连续切歌。真实设备出声、Electron 曲库迁移与在线音源仍未完成或验收。完整证据与验证见本文件上方的 M73-M79 事实记录及报告 §4.22-§4.28。
 
 ### 1. 批次 U：
 
