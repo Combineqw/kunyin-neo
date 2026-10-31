@@ -334,14 +334,14 @@ export function importLx(filePath: string): LxImportResult | null {
         continue
       }
       const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
-      let pos = existing.size
       pl.songs.forEach((song, idx) => {
         const k = keyOf(song)
         if (existing.has(k)) {
           result.songsSkipped++
           return
         }
-        store.addToPlaylistDirect(pid, JSON.stringify(song), now + idx, pos++)
+        // 删除歌曲会留下 position 空洞，追加位置必须取当前最大值而不是歌曲数量。
+        store.appendSongDirect(pid, JSON.stringify(song), now + idx)
         existing.add(k)
         result.trialAdded++
         result.songsAdded++
