@@ -140,6 +140,12 @@
 - `48aa27b`：普通选歌或试听切歌开始时推进心动请求代次；在途的旧启动/重建响应不再覆盖新歌曲或新队列。
 - 新增 4 个受控 Promise 竞态守卫并接入 `test:safety`（28 个 Node 脚本 + tag 往返，共 29 段）。NC-99/NC-100 分别撤销 `playItem` / `playInTrial` 入口的失效调用后变红；完整 `verify` 和 `build` 均退出 0。没有进行实际播放/听音或打包验收。
 
+## 2026-11-01 退出心动模式使在途队列重建失效（M75）
+
+- `a251124`：`cyclePlayMode()` 从心动模式切换到其他模式时推进 `heartbeatToken`，在途的旧队列重建返回 `stale`，不再覆盖播放模式、当前曲目或队列。
+- 将 `scripts/renderer-heartbeat-intent-tests.mjs` 扩展至 5 个受控 Promise 场景；NC-101 移除切换失效条件后，新场景按预期失败。完整 `npm run verify`、`npm run build`、定向守卫和 `git diff --check` 均通过。
+- 本批仅验证请求意图竞态，不代表真机播放/听音、UI 自动化或发布包验收。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

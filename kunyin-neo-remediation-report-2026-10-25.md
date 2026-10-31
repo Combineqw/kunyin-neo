@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74，共 24 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-100**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75，共 25 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。本轮新增的 30 个脚本文件里 29 个是回归脚本（另 1 个是 `scripts/preflight.mjs`）：其中 **28 个 Node 脚本进了 `test:safety`**（该 script 共 **29 段** = 28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），另 1 个 `window-size-slider-tests.mjs` 挂 `test:window-size`。负向对照做到 **NC-1 … NC-101**，每条都记录「改坏 → 变红 → 逐字节还原 → sha256 一致」。
 
 ---
 
@@ -21,6 +21,8 @@ M72（2026-11-01，代码提交 `d6ff3b3`）修复 LX 试听导入在稀疏 posi
 M73（代码提交 `8db157a`）修复 SQLite 拒写被吞、恢复/LX 导入仍虚报歌曲成功：按实际插入计数、歌曲 upsert 与歌单关联在单曲事务中原子化，批次中途失败会刷新缓存/通知并让 UI 显示可能部分完成。新增 12 项内存 SQLite 真实链守卫，NC-98 在隔离旧实现中 6 项变红。详见 §4.22。
 
 M74（代码提交 `48aa27b`）修复心动推荐请求迟到后覆盖新播放意图：普通选歌和试听入口会推进 `heartbeatToken`，旧启动/重建响应被丢弃。新增 4 个受控 Promise 守卫，NC-99/100 分别撤掉两个入口后变红。完整 `npm run verify` 与 `npm run build` 退出 0。详见 §4.23。
+
+M75（代码提交 `a251124`）补齐退出心动模式的失效入口：`cyclePlayMode()` 从 `heartbeat` 切到其他模式时推进 `heartbeatToken`，在途旧重建返回 `stale`。守卫扩展至 5 个受控 Promise 场景；NC-101 移除切换失效条件后变红，`npm run verify` 与 `npm run build` 退出 0。详见 §4.24。
 
 ## 1. 工作方式与约束
 
@@ -146,7 +148,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **25 段**（24 个 node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 24 个 node 脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有第 25 个脚本 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **29 段**（28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 28 个 Node 脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
@@ -179,7 +181,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 | `scripts/backup-lx-import-order-tests.mjs` | **17 条** | 批次 M72：真实 LX 导入接线、内存 SQLite 稀疏/连续/空位置追加、多首顺序、去重/跨源、IPC 与相邻 favorites/自建列表行为 |
 | `scripts/backup-write-failure-tests.mjs` | **12 项** | 批次 M73：真实备份/曲库/preload IPC、内存 SQLite 拒写、按实际插入计数、部分成功后缓存/通知刷新、UI 失败态 |
-| `scripts/renderer-heartbeat-intent-tests.mjs` | **4 场景** | 批次 M74：受控 Promise 覆盖普通选歌/试听使旧心动启动或重建请求失效，以及有效心动请求仍成功 |
+| `scripts/renderer-heartbeat-intent-tests.mjs` | **5 场景** | 批次 M74/M75：受控 Promise 覆盖普通选歌、试听和退出心动模式使旧启动/重建请求失效，以及有效心动请求仍成功 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -628,6 +630,20 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：这是受控 Promise 与生产函数提取验证，不代表真机音频播放/听音、全新 Windows 验收或发布包验收。
 
+### 4.24 批次 M75（退出心动模式使在途队列重建失效）
+
+代码提交 `a251124`，起点为 M74 代码提交 `48aa27b`。`rebuildHeartbeatQueue()` 等待推荐 IPC 返回期间，用户可以通过 `cyclePlayMode()` 离开心动模式；旧逻辑只切换播放模式，不推进 `heartbeatToken`，迟到的重建结果仍可能写回队列并启动候选曲。
+
+**修复**：`cyclePlayMode()` 记录切换前模式；仅当从 `heartbeat` 切到其他模式时调用既有 `invalidateHeartbeatRequests()`，使旧重建在 token 检查处返回 `stale`。从其他模式切换或仍处于心动模式时，不额外推进请求代次。
+
+**守卫**：扩展 `scripts/renderer-heartbeat-intent-tests.mjs` 至 5 个可控 Promise 场景。新场景在重建等待期间切换模式，断言重建为 `stale`、模式/current/queue/queueSource 保持新意图状态，且 `loadAndPlay` 调用数为 0。
+
+**验证**：新守卫 5/5；既有 `renderer-player-state-tests.mjs`、`npm run test:safety`、完整 `npm run verify`、`npm run build` 和 `git diff --check` 均通过。完整验证包含既有 Node 实验性与模块类型警告；构建包含既有 Vite 混合导入分块提示，命令退出码均为 0。
+
+**负向对照**：NC-101 临时移除从 heartbeat 切出时的失效条件，新场景按预期以 `rebuilt !== stale` 失败；恢复后 `player.ts` SHA-256 与变异前记录一致。
+
+**边界**：本批证明的是心动请求生命周期竞态，不代表实际音频播放/听音、UI 自动化、干净 Windows 或发布包验收；没有改变推荐排序或持久化队列语义。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -715,6 +731,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-98 | M73 | 在隔离副本恢复 `addToPlaylistDirect` 吞写异常及调用方无条件成功计数 | 新守卫 `EXIT=1`，6 项失败（DB 错误未上抛、备份/LX 拒写假成功、部分失败错误语义） | 共享工作树未回滚；隔离副本与当前源码分开 |
 | NC-99 | M74 | 移除 `playItem` 开始新播放意图时的 heartbeat 失效调用 | 新守卫 `EXIT=1`，旧启动/重建响应覆盖新选曲 | 恢复后 `player.ts` SHA-256 一致，4/4 |
 | NC-100 | M74 | 移除 `playInTrial` 开始试听时的 heartbeat 失效调用 | 新守卫 `EXIT=1`，旧心动启动仍能覆盖试听播放意图 | 恢复后 `player.ts` SHA-256 一致，4/4 |
+| NC-101 | M75 | 移除 `cyclePlayMode()` 从 heartbeat 切出时的失效条件 | 新守卫 `EXIT=1`，迟到重建返回 `rebuilt` 而不是 `stale`，可能继续写回播放状态 | 恢复后 `player.ts` SHA-256 与变异前一致，5/5 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -829,6 +846,9 @@ node --experimental-strip-types scripts/backup-write-failure-tests.mjs
 # 批次 M74：心动模式新播放意图使过期推荐请求失效
 node --experimental-strip-types scripts/renderer-heartbeat-intent-tests.mjs
 
+# 批次 M75：退出心动模式时使在途重建过期
+node --experimental-strip-types scripts/renderer-heartbeat-intent-tests.mjs
+
 # 单跑本轮新增的两套
 node --experimental-strip-types scripts/main-process-audit-fixes-tests.mjs
 node --experimental-strip-types scripts/search-error-state-tests.mjs
@@ -904,6 +924,8 @@ git status --porcelain
 **追加批 M73（备份写入失败传播）**：6 个工程文件 = `library.ts`、备份模块、设置界面、`package.json`、LX 顺序守卫事务 fixture + 新增 435 行 `backup-write-failure-tests.mjs`；代码提交 `8db157a`。负向对照 NC-98 在隔离副本用旧吞错实现令新守卫 6 项变红。
 
 **追加批 M74（心动模式过期请求失效）**：3 个工程文件 = `player.ts`、新增 188 行 `renderer-heartbeat-intent-tests.mjs`、`package.json`；代码提交 `48aa27b`。NC-99/100 分别撤销 `playItem` / `playInTrial` 失效入口后，新守卫变红并恢复。
+
+**追加批 M75（退出心动模式使在途队列重建失效）**：2 个已跟踪文件（`src/renderer/src/stores/player.ts`、`scripts/renderer-heartbeat-intent-tests.mjs`）；复用 M74 测试脚本新增第 5 个受控 Promise 场景。NC-101 移除 `cyclePlayMode()` 的失效条件后新场景变红，恢复后 SHA-256 一致；`npm run verify`、`npm run build` 与定向测试退出 0。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 

@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.75 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.76 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,7 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01；v5.76 M75 心动模式退出时作废在途重建记档：2026-11-01）
 
 ◆ M74 心动模式过期请求失效 (Heartbeat Request Intent Invalidation)（2026-11-01，事实与回执）
 - 起因：推荐 IPC 等待期间用户从普通列表/队列/媒体键选了另一首，旧 `startHeartbeatMode` 或 `rebuildHeartbeatQueue` 仍会应用旧种子结果，甚至覆盖当前歌曲；搜索试听 `playInTrial` 同样是新的异步播放意图。
@@ -41,6 +41,13 @@
 - 验证：代码提交 `48aa27b`；新增 `scripts/renderer-heartbeat-intent-tests.mjs` 4 个可控 Promise 场景并接入 `test:safety`。启动/重建的旧响应均被新选曲作废，试听入口也使旧请求失效；当前有效心动启动与重建仍可完成。`npm run verify`、`npm run build` 均退出 0。
 - 负向对照：NC-99 移除 `playItem` 失效调用、NC-100 移除 `playInTrial` 失效调用，分别变红；恢复后 `player.ts` SHA-256 与修改前一致。
 - 边界：受控 Promise 与生产源码提取守卫，不是实际播放/听音或发布包验收；没有改变推荐排序。
+
+◆ M75 心动模式退出时作废在途重建 (Invalidate Pending Heartbeat Rebuild on Mode Exit)（2026-11-01，事实与回执）
+- 起因：`rebuildHeartbeatQueue()` 等待推荐 IPC 时，用户通过 `cyclePlayMode()` 离开心动模式；旧重建仍可能迟到后写回播放队列并启动候选曲。
+- 修法：`cyclePlayMode()` 记录切换前模式，只在从 `heartbeat` 切到其他模式时调用 `invalidateHeartbeatRequests()`，使旧重建在 token 检查处退出。
+- 验证：代码提交 `a251124`；扩展既有 `scripts/renderer-heartbeat-intent-tests.mjs` 为 5 个受控 Promise 场景。新场景确认返回 `stale`、模式/current/queue/queueSource 不被旧请求改变，且 `loadAndPlay` 未调用。`renderer-player-state-tests.mjs`、`npm run verify`、`npm run build` 与 `git diff --check` 均通过。
+- 负向对照：NC-101 临时移除切出心动模式时的失效条件，新场景以 `rebuilt !== stale` 失败；恢复后 `player.ts` SHA-256 与变异前一致。
+- 边界：只证明受控异步请求竞态，不代表 UI 自动化、真机音频播放/听音或发布包验收；未改变推荐排序和持久化队列。
 
 ◆ M73 备份写入失败传播 (Backup Write Failure Propagation)（2026-11-01，事实与回执）
 - 起因：M72 内存 SQLite 触发器探针发现歌曲/歌单 INSERT 被拒时，`addToPlaylistDirect` 吞掉 DB 异常，而完整恢复与 LX 导入仍报告新增成功；探针没有模拟硬件磁盘满。

@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74 共 24 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75 共 25 个主题批次已落库（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -260,11 +260,20 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 负向对照 NC-99 / NC-100：分别移除 `playItem` 与 `playInTrial` 的失效调用，守卫各自按预期变红；恢复后 `player.ts` SHA-256 与变异前记录一致。新守卫 4/4、既有 renderer 状态守卫通过，`npm run test:safety`、完整 `npm run verify` 与 `npm run build` 均退出 0。
 - 边界：竞态由受控 Promise/生产函数提取守卫证明，不代表真机播放或音频验收；本批不改变推荐排序、持久化队列或 IPC。
 
+## 2026-11-01 退出心动模式使在途队列重建失效批（事实记录，M75）
+
+- 起点为 M74 的 heartbeat 请求失效机制。`rebuildHeartbeatQueue()` 等待 recommendation IPC 期间，用户可以调用 `cyclePlayMode()` 离开心动模式；若模式切换不推进 token，旧重建仍可迟到后写入播放队列并启动候选曲。
+- 修法：`cyclePlayMode()` 保存切换前模式，只在从 `heartbeat` 切出时调用 `invalidateHeartbeatRequests()`；其他模式切换路径不改变 token 行为。
+- 守卫：扩展 `scripts/renderer-heartbeat-intent-tests.mjs`，新增第 5 个受控 Promise 场景；验证旧重建返回 `stale`，播放模式、当前曲目、队列与队列来源保持，且不调用 `loadAndPlay`。
+- 验证：代码提交 `a251124`；M75 守卫 5/5，既有 `renderer-player-state-tests.mjs`、完整 `npm run verify`、`npm run build` 与 `git diff --check` 均通过。日志含既有 Node 实验性/模块类型警告，构建含 Vite 混合导入分块提示，但命令退出码为 0。
+- 负向对照 NC-101：移除从 heartbeat 切出时的失效条件后新场景报 `rebuilt !== stale` 并退出 1；恢复后 `player.ts` SHA-256 与变异前记录一致。
+- 边界：受控 Promise 提取生产函数验证，不代表 UI 自动化、真机音频播放/听音、干净 Windows 或发布包验收；没有改变推荐排序或持久化队列语义。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 24 个主题批次（A…T 加 M70、M71、M72、M73、M74；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已落库 25 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74 已修复普通选歌/试听切歌后，迟到的心动推荐响应覆盖新播放意图的问题。完整证据与验证见本文件上方的 M73/M74 事实记录及报告 §4.22-§4.23。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74 已修复普通选歌/试听切歌后，迟到的心动推荐响应覆盖新播放意图的问题；M75 补上离开心动模式时作废在途重建。完整证据与验证见本文件上方的 M73-M75 事实记录及报告 §4.22-§4.24。
 
 ### 1. 批次 U：
 
