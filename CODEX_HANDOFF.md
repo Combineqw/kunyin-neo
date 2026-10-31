@@ -110,7 +110,7 @@ src/renderer  →  window.api.xxx  →  src/preload/index.ts（白名单）
 ```
 
 - 新增一个能力要改三处：`preload/index.ts` 的白名单、`ipc/handlers/` 的实现、`src/renderer` 的调用方。少一处就是运行时 `undefined is not a function`。
-- `ipc-store-safety-tests.mjs` 会做源码级检查：白名单里出现的通道必须在主进程有 handler，反之亦然。
+- **没有通用的「白名单通道 ↔ 主进程 handler」对账脚本**。部分守卫脚本会切出 handler 片段做源码级断言（例如 `ipc-store-safety-tests.mjs` 对 search / redirect / account 三个 handler），但新增 IPC 时两侧对齐要你自己确认。
 
 ### 4.3 Rust 与 TS 孪生必须同口径
 
