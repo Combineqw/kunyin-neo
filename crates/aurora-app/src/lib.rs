@@ -78,6 +78,16 @@ impl KunyinApp {
         Ok(app)
     }
 
+    pub fn open_audio_file(&mut self, path: &Path) -> Result<(), String> {
+        match self.state.open_local_file(path) {
+            Ok(_) => Ok(()),
+            Err(error) => {
+                self.state.playback_error = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
     pub fn compute_layout(&self, window_width: f32, window_height: f32) -> DesktopWindowLayout {
         let sidebar_width = self.theme.metrics.sidebar_width;
         let toolbar_height = self.theme.metrics.toolbar_height;
@@ -202,6 +212,27 @@ mod tests {
         assert_eq!(diag.app_name, "KUNYIN Neo (Pure Rust)");
         assert_eq!(diag.version, "1.1.0");
         assert!(diag.audio_backend.contains("WASAPI"));
+    }
+
+    #[test]
+    fn missing_startup_audio_path_is_reported_without_audio_device() {
+        let path = temporary_library_path()
+            .parent()
+            .expect("temporary path should have a parent")
+            .join("missing-startup-audio.flac");
+        let mut app = KunyinApp::new();
+
+        let error = app
+            .open_audio_file(&path)
+            .expect_err("a missing file should be rejected");
+
+        assert!(error.contains("无法访问音频文件"));
+        assert_eq!(app.state.playback_error.as_deref(), Some(error.as_str()));
+        assert!(app.state.current_track.is_none());
+        assert_eq!(
+            app.state.snapshot().status,
+            aurora_player::PlaybackStatus::Idle
+        );
     }
 
     #[test]
