@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.83 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.84 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,7 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01；v5.76 M75 心动模式退出时作废在途重建记档：2026-11-01；v5.77 M76 Rust app 本地曲库持久化记档：2026-11-01；v5.78 M77 Rust app 本地文件选择与播放控制记档：2026-11-01；v5.79 M78 Rust app 本地音乐目录扫描导入记档：2026-11-01；v5.80 M79 Rust app 播放队列与连续切歌记档：2026-11-01；v5.81 M80 Rust app Windows 文件关联启动记档：2026-11-01；v5.82 M81 Rust app 本地索引搜索记档：2026-11-01；v5.83 M82 Rust app 本地歌词与 Windows 安装包记档：2026-11-01）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01；v5.76 M75 心动模式退出时作废在途重建记档：2026-11-01；v5.77 M76 Rust app 本地曲库持久化记档：2026-11-01；v5.78 M77 Rust app 本地文件选择与播放控制记档：2026-11-01；v5.79 M78 Rust app 本地音乐目录扫描导入记档：2026-11-01；v5.80 M79 Rust app 播放队列与连续切歌记档：2026-11-01；v5.81 M80 Rust app Windows 文件关联启动记档：2026-11-01；v5.82 M81 Rust app 本地索引搜索记档：2026-11-01；v5.83 M82 Rust app 本地歌词与 Windows 安装包记档：2026-11-01；v5.84 M83 Rust app 搜索框 Unicode 剪贴板粘贴记档：2026-11-01）
 
 ◆ M74 心动模式过期请求失效 (Heartbeat Request Intent Invalidation)（2026-11-01，事实与回执）
 - 起因：推荐 IPC 等待期间用户从普通列表/队列/媒体键选了另一首，旧 `startHeartbeatMode` 或 `rebuildHeartbeatQueue` 仍会应用旧种子结果，甚至覆盖当前歌曲；搜索试听 `playInTrial` 同样是新的异步播放意图。
@@ -94,6 +94,12 @@
 - 修法：同名 `.lrc` 解析非空时优先，侧车缺失/空时回退内嵌标签歌词；直接打开文件、队列播放和自动切歌均解析当前歌曲歌词。空歌词清理 active lyric 与 MiniPlayer 文本，桌面歌词无活动行时刷新空帧，Lyrics 页改为真实状态和无歌词空态。新增 Windows 包装脚本，校验版本、release 构建、自检与 NSIS 打包。
 - 验证：`aurora-app` 39 个库测试 + 3 个入口测试通过；`cargo clippy --all-targets -- -D warnings`、Windows MSVC target check、完整 `npm run verify` 均通过。M82 守卫 11/11。NC-106 对歌词清理路径的九种临时变异均令守卫失败；两个负向测试 fixture 仍留在系统 Temp，待清理。生成 `dist/kunyin-rust-1.1.0-setup.exe`（2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`）。
 - 边界：仅确认安装包可构建，不表示已安装验收；真实 Explorer 双击、真实设备出声、安装/卸载、在线 Provider、账号同步和 Electron 曲库迁移均未验收或完成，完整 Rust 替代仍未完成。
+
+◆ M83 Rust app 搜索框 Unicode 剪贴板粘贴 (Unicode Clipboard Paste in Rust Search)（2026-11-01，事实与回执）
+- 起因：Rust 自绘搜索框已支持键盘输入和退格，但无法从 Windows 剪贴板粘贴文本。
+- 修法：搜索焦点时响应 Ctrl+V，从 `CF_UNICODETEXT` 读取并追加到末尾；剪贴板句柄与 `GlobalLock` 使用 RAII 释放，校验 `GlobalSize`，限制为 16K UTF-16 单元并保证 NUL 终止。CR/LF/TAB 转空格、其他控制字符滤除，malformed UTF-16 用 lossy 解码处理；粘贴完成只执行一次搜索。`Cargo.toml` 增加 Win32 DataExchange、Memory 与 OLE API feature flags。
+- 验证：代码提交 `208ae0f`；`scripts/m83-rust-search-paste-tests.mjs` 10/10 并接入 `test:safety`。`aurora-app` 40 个库测试 + 3 个入口测试、clippy（`-D warnings`）、Windows MSVC target check 与完整 `npm run verify` 均通过。NC-107 把 Ctrl+V 键分派 `0x56` 临时变为 `0x57`，守卫 9/10、退出码 1；fixture 已移除。生成安装包 2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`，版本检查、自检与 NSIS 构建通过。
+- 边界：未执行真实桌面 Ctrl+V UI 测试；适用桌面操作技能要求的用户确认仍待完成，不将源码守卫或编译结果视为 UI 验收。
 
 ◆ M73 备份写入失败传播 (Backup Write Failure Propagation)（2026-11-01，事实与回执）
 - 起因：M72 内存 SQLite 触发器探针发现歌曲/歌单 INSERT 被拒时，`addToPlaylistDirect` 吞掉 DB 异常，而完整恢复与 LX 导入仍报告新增成功；探针没有模拟硬件磁盘满。

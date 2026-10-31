@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82，共 32 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M82 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索与歌词守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-106**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83，共 33 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M83 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词与 Unicode 粘贴守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-107**；M77、M78 未执行 NC。
 
 ---
 
@@ -37,6 +37,8 @@ M80（代码提交 `0ba482a`）接通 Rust app Windows 文件关联启动：用 
 M81（代码提交 `01f75fc`）接通 Rust app 本地索引搜索输入和结果流程：工具栏/侧栏入口聚焦，UTF-16 输入与退格查询 SQLite，按全部、本地曲库及已索引 Provider 来源筛选；列表显示与点击播放共享过滤结果，搜索空态不再显示样例曲目。`aurora-app` 38/38、app clippy、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 均通过；NC-105 把点击侧改回未过滤结果后守卫 12/13、退出 1。仅搜索本地索引，真实 Windows IME/交互未验收，完整 Rust 替代未完成。详见 §4.30。
 
 M82（代码提交 `9ac7c56`）接通 Rust app 本地歌词链并增加 Windows NSIS 安装包构建入口：同名 `.lrc` 优先、缺失/空时回退嵌入歌词；队列播放和切歌加载歌词，无词时清空 MiniPlayer/桌面歌词状态，Lyrics 页显示真实空态而不再展示 demo。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 与 M82 守卫 11/11 通过。NC-106 对歌词清理路径的九种临时变异均令守卫失败。实际生成 Rust NSIS 安装器 2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`；未做安装验收、Explorer 双击或真实设备出声验证。详见 §4.31。
+
+M83（代码提交 `208ae0f`）为 Rust 搜索框加入 Win32 Unicode 剪贴板粘贴：焦点下按 Ctrl+V 读取 `CF_UNICODETEXT`，通过 RAII 释放剪贴板/全局内存锁，校验 `GlobalSize` 并限为 16K UTF-16 单元；控制字符规范化、malformed UTF-16 lossy 解码、NUL 终止后追加到末尾并只查询一次。新增守卫 10/10；NC-107 把按键分派 `0x56` 变成 `0x57` 后 9/10、退出码 1。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check 和完整 verify 通过。Rust NSIS 包 2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`。没有执行真实桌面 Ctrl+V UI 测试；技能要求的用户确认仍待完成。详见 §4.32。
 
 ## 1. 工作方式与约束
 
@@ -164,7 +166,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
 ## 3. 新增测试与条款数总表
 
-`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），共 **29 段**（28 个 Node 脚本 + 1 个 `npm run test:tag-roundtrip`），链尾是 `npm run test:tag-roundtrip`；它由 `test` 链尾部以 `&& npm run test:safety` 接入，因此 `test` 从基线 **16 段**变成 **18 段**（新增的 `test:safety` 与 `test:window-size` 各算 1 段，`test:safety` 内部再串 28 个 Node 脚本；三处数字都是 `node -e` 读 `package.json` 现算的）。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`（`test` 链的第 18 段），不进 `test:safety`。
+`test:safety` 是**本轮新建的 npm script**（基线 `package.json` 里没有这个键），已逐批接入各项回归守卫；M82/M83 守卫均在当前安全链内。`test` 主链仍通过 `test:safety` 与 `test:window-size` 两个阶段执行，安全链中各脚本的实时组成以当前 `package.json` 为准，避免旧阶段数字被误认为当前值。表里另有 `window-size-slider-tests.mjs`，它挂的是 `test:window-size`，不进 `test:safety`。
 
 | 脚本 | 条款数 | 覆盖对象 |
 | --- | --- | --- |
@@ -199,6 +201,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 | `scripts/backup-write-failure-tests.mjs` | **12 项** | 批次 M73：真实备份/曲库/preload IPC、内存 SQLite 拒写、按实际插入计数、部分成功后缓存/通知刷新、UI 失败态 |
 | `scripts/renderer-heartbeat-intent-tests.mjs` | **5 场景** | 批次 M74/M75：受控 Promise 覆盖普通选歌、试听和退出心动模式使旧启动/重建请求失效，以及有效心动请求仍成功 |
 | `scripts/m82-rust-local-lyrics-tests.mjs` | **11 项** | 批次 M82：本地 `.lrc` 与内嵌歌词优先级、文件打开/队列/自动切歌调用链、无歌词时状态清理、Lyrics 空态与桌面歌词空帧 |
+| `scripts/m83-rust-search-paste-tests.mjs` | **10 项** | 批次 M83：Ctrl+V 键分派、Win32 Unicode 剪贴板读取/RAII 释放、长度与 NUL 边界、控制字符和 malformed UTF-16 处理、追加与单次搜索 |
 
 另有 `scripts/preflight.mjs`（verify 前置检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 与 `out/renderer/index.html` 是否存在，缺失时明确报错而不是让后续脚本假死；刻意不自动构建，需要时用 `npm run verify:full`）。
 ---
@@ -735,6 +738,16 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：此处只证实构建与自检/NSIS 生成，不代表安装器已安装或卸载验收。没有验证真实 Explorer 双击文件关联、真实设备出声、Windows IME，也未接通在线 Provider、账号/同步或 Electron 用户曲库迁移；完整 Rust 替代版仍未完成。
 
+### 4.32 批次 M83（Rust app 搜索框 Unicode 剪贴板粘贴）
+
+**起因**：M81 的 Rust 搜索框可以接收键盘字符并按退格编辑，但无法使用 Windows 标准 Ctrl+V 粘贴文本，长查询需要逐字输入。
+
+**实现**：`crates/aurora-app/Cargo.toml` 增加 Win32 DataExchange、Memory 与 OLE API feature flags。搜索框有焦点时，Win32 `WM_KEYDOWN` 的 Ctrl+V 分支从 `CF_UNICODETEXT` 读取剪贴板文本。剪贴板打开与全局内存锁分别由 RAII guard 负责释放；先用 `GlobalSize` 校验可读范围，输入最多读取 16K UTF-16 code units，并以 NUL terminator 截断。CR/LF/TAB 转为空格，其他控制字符过滤；UTF-16 转换采用 lossy malformed handling。清洗后内容追加到查询末尾，粘贴操作只触发一次 SQLite 搜索。新增 `scripts/m83-rust-search-paste-tests.mjs` 10 项并接入 `test:safety`。
+
+**验证**：代码提交 `208ae0f`。`cargo test --manifest-path crates/aurora-app/Cargo.toml` 40 个库测试 + 3 个入口测试通过；app clippy（`-D warnings`）、Windows MSVC target `cargo check`、完整 `npm run verify` 均通过；M83 守卫 10/10。NC-107 在临时 fixture 将 Ctrl+V 的键码匹配从 `0x56` 变为 `0x57`，守卫 9/10、`EXIT=1`，失败于 Ctrl+V 按键分派断言；fixture 已移除。重新运行 Rust NSIS 打包并通过二进制版本、自检与安装器构建，生成 `dist/kunyin-rust-1.1.0-setup.exe`，2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`。
+
+**边界**：没有执行真实桌面 Ctrl+V UI 测试；适用桌面操作技能要求的用户确认仍待完成。因此当前证据只覆盖源码守卫、编译、自动化回归与安装包构建，不表示真实 Windows 剪贴板交互已验收。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -828,6 +841,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-104 | M80 | 在临时 fixture 中把 `app.open_audio_file(&path)` 替换为错误路径变量 | M80 守卫 8/9，`EXIT=1`；`main passes the received file path into app startup` 失败 | fixture 与临时脚本已清理；真实工作树未受变异 |
 | NC-105 | M81 | 在临时 fixture 把 Search 行点击从 `filtered_search_results()` 改为原始 `search_results` | M81 守卫 12/13，`EXIT=1`；绘制和点击共用过滤结果断言失败 | fixture 已清理；真实工作树未受变异 |
 | NC-106 | M82 | 对歌词状态清理相关代码执行九种独立的临时变异 | 九种变异均使 M82 守卫失败；守卫正向基线为 11/11 | 两个 fixture 临时目录仍存在于系统 Temp，未清理；真实工作树未受变异 |
+| NC-107 | M83 | 在临时 fixture 将 Ctrl+V 搜索框键分派 `0x56` 改为 `0x57` | M83 守卫 9/10，`EXIT=1`；Ctrl+V 按键分派断言失败 | fixture 已移除；真实工作树未受变异 |
 
 
 **必须如实记录的六条「第一次没红」**（没有掩盖）：
@@ -857,6 +871,7 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | 「最近播放」视图本身 | **未做（只把文案对齐到既有实现）** | 数据层已就绪：`src/main/store/playlog.ts:30` 的 `recordPlayEvent` 对每次播放都写，`src/main/store/recommendation.ts:45-72` 已 `LEFT JOIN play_events` 聚合出 `play_count / completion_rate / last_played_at` 并按 `COALESCE(stats.last_played_at, 0) DESC` 排序。缺的只是一个按时间倒序展示的视图——这是**新功能**，不是缺陷修复，是否要做属于产品决策，巡检不替所有者拍板。本轮做的是把 `README.md:32` 等四处的「最近播放」字样改成「试听列表」，让对外宣称与既有实现一致（见 §4.12 M-5）。**方向**：若要做，直接复用 `play_events` 按 `played_at DESC` 去重取最近 N 首，无需新表。 |
 | 干净机器验收 / 用耳朵确认出声 | **未做** | 本机装-启-卸-重装全通（§2.2），但 `%APPDATA%\kunyin-desktop` 与注册表键都是这台机上既有的；换成一台从没装过的机器，首启路径、`data/kunyin_music.db` 建库、`settings.json` 兜底都会走一遍没走过的分支，本轮没条件验。声音只证到「解码器在输出非静音样本」（CDP `captureStream()` + `AnalyserNode` 采到 RMS 0.0998…0.5477 非全零非常数），**不证扬声器里确有声音**——本会话无法监听系统输出。 |
 | Rust NSIS 安装包安装验收 / Rust app Explorer 双击 / 真实设备出声 | **未做** | M82 已构建 Rust 安装器并验证 release exe `--version` 与 `--self-check`，但没有实际安装、启动、卸载 Rust 安装器，也没有通过 Explorer 双击关联文件或确认设备真实出声；这些不能由编译和源码守卫替代。 |
+| Rust 搜索框真实桌面 Ctrl+V UI 测试 | **未做** | M83 的源码守卫、`cargo test`、Windows MSVC check 和 `npm run verify` 均通过，但没有实际操作 Windows 桌面搜索框粘贴文本。按适用桌面操作技能的要求，该 UI 测试仍需用户确认；确认未完成前不以自动化守卫替代 UI 验收。 |
 | 批次 N 的 `sync/listBridge.ts` 整表覆盖语义（N-6） | **改了但无脚本级断言** | 这条需要 mock 一整套远端拉取与会话（`replacePlaylist` 的输入来自 `sync/client.ts` 的真实远端列表），且 `songToJson` 对 local/joox 恒返回 `{}` 这个前提是契约而非可注入参数。本轮只用 `npm run typecheck` + `npm run verify` 兜住，**没有**写「只要源码里出现 songToJson 就通过」那种假断言——宁可写明没覆盖。 |
 | `PROJECT_STATUS.md` | **未动** | `DEVELOPMENT_HANDOFF.md` 的提交纪律明确要求不改。补一句事实澄清：**该文件在仓库里并不存在**（`ls PROJECT_STATUS.md` 报 No such file，`git log --all -- PROJECT_STATUS.md` 无任何输出），所以这一条是「遵守纪律条目」而非「改动了又被还原」——`DEVELOPMENT_HANDOFF.md:101` 把它写成禁令，本报告照录。 |
 
@@ -956,6 +971,11 @@ npm run test:m82
 npm run rust:package:win
 node scripts/m82-rust-local-lyrics-tests.mjs
 
+# 批次 M83：Rust 搜索框剪贴板粘贴守卫
+npm run test:m83
+node scripts/m83-rust-search-paste-tests.mjs
+npm run rust:package:win
+
 # 批次 M77：Rust app 本地播放纵切
 cargo test --manifest-path crates/aurora-app/Cargo.toml --locked
 cargo test --manifest-path crates/aurora-library/Cargo.toml --locked
@@ -1048,6 +1068,8 @@ git status --porcelain
 **追加批 M78（Rust app 本地音乐目录扫描导入）**：4 个 Rust 文件（`crates/aurora-app/Cargo.toml`、`state.rs`、`window.rs`、`crates/aurora-library/src/lib.rs`），代码提交 `cb0bb21`。复用 `aurora_core::scan::scan_dir`，Win32 COM 文件夹选择器、后台扫描线程与自定义窗口消息、SQLite 批量事务 upsert、导入统计/错误提示和曲库滚轮偏移接线。app 28/28、library 6/6、`clippy -D warnings`、自检、Windows MSVC check 和 diff check 通过；临时磁盘库测试覆盖解析回退、非音频跳过、幂等重扫与重启可见，library rollback test 通过。未执行 NC；未验证真实 Win32 点击、大目录性能或真实设备出声，未接通在线音源。
 
 **追加批 M82（Rust app 本地歌词与 Windows 安装包）**：代码提交 `9ac7c56`；歌词源码为 `crates/aurora-app/src/{components/lyric_view.rs,state.rs,window.rs}`，新增守卫 `scripts/m82-rust-local-lyrics-tests.mjs` 并更新 `package.json`；新增构建脚本 `scripts/build-rust-installer.mjs`，调整 `crates/aurora-app/installer/kunyin-rust-setup.nsi`。守卫 11/11、NC-106 九种隔离变异均失败、`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 verify 均通过；Rust NSIS 安装包 2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`。系统 Temp 中仍有两个负向测试 fixture 目录未清理；本批未做 Rust 安装、Explorer 或设备出声验收。
+
+**追加批 M83（Rust app 搜索框 Unicode 剪贴板粘贴）**：代码提交 `208ae0f`；修改 `crates/aurora-app/Cargo.toml`（Win32 API feature flags）、`crates/aurora-app/src/window.rs` 与 `state.rs`，新增 `scripts/m83-rust-search-paste-tests.mjs` 并更新 `package.json`。守卫 10/10；NC-107 将 Ctrl+V `0x56` dispatch 临时变为 `0x57` 后 9/10、退出码 1，fixture 已移除。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 verify 通过；重建 Rust NSIS 安装包 2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`。未执行真实桌面 Ctrl+V UI 测试，技能要求的用户确认仍待完成。
 
 **追加批 M71（均衡器文本解析边界与小数往返）**：3 个工程文件 = `src/common/domain/equalizerText.ts`（73 插入 / 24 删除）+ 新增 167 行 `scripts/equalizer-text-boundary-tests.mjs` + `package.json`（`test:safety` 加一段）。代码提交 `a8cf8f6` 共 241 插入 / 25 删除；另在本报告、`MEMORY.md`（v5.72）、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md` 四处记档，并同步 `CODEX_HANDOFF.md` 的当前状态、守卫链与 NC 上限，避免下次接手仍读到旧 tip。
 

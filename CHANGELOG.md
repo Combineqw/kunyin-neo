@@ -183,6 +183,11 @@
 - 新增 M82 歌词回归守卫并接入安全测试链。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC 检查和 `npm run verify` 均通过；M82 守卫 11/11。NC-106 对歌词清理路径的九种临时变异均使守卫失败；两个 fixture 临时目录仍存在于系统 Temp，未清理。
 - 增加 Windows Rust NSIS 打包命令并实际生成 `dist/kunyin-rust-1.1.0-setup.exe`（2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`）。安装器尚未安装验证；真实 Explorer 双击和设备出声也未验收。
 
+## 2026-11-01 Rust app 搜索框 Unicode 剪贴板粘贴（M83）
+- `208ae0f`：搜索框焦点下支持 Ctrl+V，从 Windows `CF_UNICODETEXT` 安全读取并将最多 16K UTF-16 单元追加到末尾；过滤控制字符，处理 malformed UTF-16，并在粘贴后只执行一次搜索。
+- 新增 `scripts/m83-rust-search-paste-tests.mjs` 10 项并接入 `test:safety`。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 均通过。NC-107 把按键分派 `0x56` 变为 `0x57` 后守卫 9/10、退出码 1，fixture 已移除。
+- Rust NSIS 包重建成功：`dist/kunyin-rust-1.1.0-setup.exe`，2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`；release 版本检查、自检与 NSIS 构建通过。真实桌面 Ctrl+V UI 测试未执行，所需用户确认尚待完成。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
