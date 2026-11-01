@@ -24,6 +24,11 @@ const searchWorker = between(window, 'unsafe fn start_kg_search(', 'unsafe fn fi
 const finishSearch = between(window, 'unsafe fn finish_kg_search(', 'unsafe fn open_local_audio(')
 const kgPaint = between(window, 'unsafe fn paint_kg_search_rows(', 'unsafe fn paint_window(')
 const searchClick = between(window, 'AppRoute::Search => {', 'AppRoute::')
+const kgClickBranch = between(
+  searchClick,
+  'if app.state.search_source_tab == SearchSourceTab::Kg {',
+  'if app.state.search_source_tab == SearchSourceTab::Kw {',
+)
 
 const checks = [
   [
@@ -74,8 +79,8 @@ const checks = [
   ],
   [
     'KG row clicks cannot reach the AppTrack simulated-playback queue',
-    searchClick.includes('SearchSourceTab::Kg') &&
-      /SearchSourceTab::Kg[\s\S]{0,260}return;/.test(searchClick) &&
+    kgClickBranch.includes('begin_kg_playback(') &&
+      /return;/.test(kgClickBranch) &&
       !/kg_search_results[\s\S]{0,240}play_queue_at/.test(window),
   ],
 ]

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::provider_search::{KgSearchResponse, KgSearchResult};
+use crate::provider_search::{KgSearchResponse, KgSearchResult, KwSearchResponse, KwSearchResult};
 use aurora_audio::{
     DspPipelineConfig, NativeAudioSink, NativePlaybackEngine, NativePlaybackSnapshot,
     NativePlaybackStatus, NativeSinkStatus,
@@ -56,6 +56,15 @@ pub struct LocalDirectoryImportSummary {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KgSearchStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum KwSearchStatus {
     #[default]
     Idle,
     Loading,
@@ -211,6 +220,12 @@ pub struct AppState {
     pub kg_search_error: Option<String>,
     pub kg_search_total: usize,
     pub kg_search_has_next: bool,
+    pub kw_search_results: Vec<KwSearchResult>,
+    pub kw_search_generation: u64,
+    pub kw_search_status: KwSearchStatus,
+    pub kw_search_error: Option<String>,
+    pub kw_search_total: usize,
+    pub kw_search_has_next: bool,
     pub kg_playback_generation: u64,
     pub kg_playback_loading: bool,
     pub kg_playback_error: Option<String>,
@@ -268,6 +283,12 @@ impl AppState {
             kg_search_error: None,
             kg_search_total: 0,
             kg_search_has_next: false,
+            kw_search_results: Vec::new(),
+            kw_search_generation: 0,
+            kw_search_status: KwSearchStatus::Idle,
+            kw_search_error: None,
+            kw_search_total: 0,
+            kw_search_has_next: false,
             kg_playback_generation: 0,
             kg_playback_loading: false,
             kg_playback_error: None,
@@ -870,6 +891,7 @@ impl AppState {
     pub fn search(&mut self, query: &str) {
         self.search_query = query.to_string();
         self.invalidate_kg_search();
+        self.invalidate_kw_search();
         self.search_results.clear();
         self.search_error = None;
         if query.trim().is_empty() {
@@ -906,6 +928,15 @@ impl AppState {
         self.kg_search_total = 0;
         self.kg_search_has_next = false;
         self.kg_search_results.clear();
+    }
+
+    fn invalidate_kw_search(&mut self) {
+        self.kw_search_generation = self.kw_search_generation.wrapping_add(1);
+        self.kw_search_status = KwSearchStatus::Idle;
+        self.kw_search_error = None;
+        self.kw_search_total = 0;
+        self.kw_search_has_next = false;
+        self.kw_search_results.clear();
     }
 
     pub fn begin_kg_search(&mut self) -> Option<(u64, String)> {
@@ -946,6 +977,48 @@ impl AppState {
                 self.kg_search_results.clear();
                 self.kg_search_error = Some(error);
                 self.kg_search_status = KgSearchStatus::Error;
+            }
+        }
+        true
+    }
+
+    pub fn begin_kw_search(&mut self) -> Option<(u64, String)> {
+        if self.search_source_tab != crate::components::SearchSourceTab::Kw {
+            return None;
+        }
+        let query = self.search_query.trim().to_string();
+        self.invalidate_kw_search();
+        if query.is_empty() {
+            return None;
+        }
+        self.kw_search_status = KwSearchStatus::Loading;
+        Some((self.kw_search_generation, query))
+    }
+
+    pub fn apply_kw_search_result(
+        &mut self,
+        generation: u64,
+        query: &str,
+        result: Result<KwSearchResponse, String>,
+    ) -> bool {
+        if generation != self.kw_search_generation
+            || query != self.search_query.trim()
+            || self.search_source_tab != crate::components::SearchSourceTab::Kw
+        {
+            return false;
+        }
+        match result {
+            Ok(response) => {
+                self.kw_search_results = response.results;
+                self.kw_search_total = response.total;
+                self.kw_search_has_next = response.has_next;
+                self.kw_search_status = KwSearchStatus::Ready;
+                self.kw_search_error = None;
+            }
+            Err(error) => {
+                self.kw_search_results.clear();
+                self.kw_search_error = Some(error);
+                self.kw_search_status = KwSearchStatus::Error;
             }
         }
         true
@@ -1031,6 +1104,20 @@ impl AppState {
                 }
                 KgSearchStatus::Ready => None,
                 KgSearchStatus::Error => self.kg_search_error.clone(),
+            };
+        }
+        if self.search_source_tab == crate::components::SearchSourceTab::Kw {
+            if self.search_query.trim().is_empty() {
+                return Some("输入关键词搜索酷我音乐".to_string());
+            }
+            return match self.kw_search_status {
+                KwSearchStatus::Idle => Some("等待酷我搜索".to_string()),
+                KwSearchStatus::Loading => Some("正在搜索酷我音乐…".to_string()),
+                KwSearchStatus::Ready if self.kw_search_results.is_empty() => {
+                    Some("没有找到酷我歌曲".to_string())
+                }
+                KwSearchStatus::Ready => None,
+                KwSearchStatus::Error => self.kw_search_error.clone(),
             };
         }
         if let Some(error) = &self.search_error {
@@ -1252,7 +1339,7 @@ impl AppState {
     pub fn set_search_tab(&mut self, tab: crate::components::SearchSourceTab) {
         if self.search_source_tab != tab {
             self.invalidate_kg_search();
-            self.kg_search_results.clear();
+            self.invalidate_kw_search();
         }
         self.search_source_tab = tab;
     }
@@ -1598,6 +1685,83 @@ mod tests {
         assert!(state.kg_search_has_next);
         assert!(state.filtered_search_results().is_empty());
         assert_eq!(state.search_empty_state(), None);
+    }
+
+    #[test]
+    fn kw_search_results_are_separate_and_stale_responses_are_ignored() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kw);
+        state.search("旧关键词");
+        let (old_generation, old_query) = state.begin_kw_search().expect("old KW request");
+
+        state.search("新关键词");
+        let (generation, query) = state.begin_kw_search().expect("new KW request");
+        let old_response = KwSearchResponse {
+            results: vec![KwSearchResult {
+                id: "123".to_string(),
+                title: "过期结果".to_string(),
+                artist: "歌手".to_string(),
+                album: "专辑".to_string(),
+                duration_ms: 180_000,
+                quality: "标准".to_string(),
+                quality_ids: vec!["128k".to_string()],
+            }],
+            page: 0,
+            size: 30,
+            total: 1,
+            has_next: false,
+        };
+        assert!(!state.apply_kw_search_result(old_generation, &old_query, Ok(old_response)));
+        assert!(state.kw_search_results.is_empty());
+        assert_eq!(state.kw_search_status, KwSearchStatus::Loading);
+
+        let response = KwSearchResponse {
+            results: vec![KwSearchResult {
+                id: "456".to_string(),
+                title: "新结果".to_string(),
+                artist: "歌手".to_string(),
+                album: "专辑".to_string(),
+                duration_ms: 181_000,
+                quality: "无损音质 FLAC".to_string(),
+                quality_ids: vec!["flac".to_string(), "320k".to_string()],
+            }],
+            page: 0,
+            size: 30,
+            total: 41,
+            has_next: true,
+        };
+        assert!(state.apply_kw_search_result(generation, &query, Ok(response)));
+        assert_eq!(state.kw_search_results[0].id, "456");
+        assert_eq!(state.kw_search_total, 41);
+        assert!(state.kw_search_has_next);
+        assert_eq!(state.search_empty_state(), None);
+        assert!(state.filtered_search_results().is_empty());
+
+        state.set_search_tab(crate::components::SearchSourceTab::Kg);
+        assert!(!state.apply_kw_search_result(
+            generation,
+            &query,
+            Err("旧标签结果".to_string())
+        ));
+        assert!(state.kw_search_results.is_empty());
+    }
+
+    #[test]
+    fn kw_search_errors_are_shown_in_the_provider_tab() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kw);
+        state.search("查询");
+        let (generation, query) = state.begin_kw_search().expect("KW request");
+        assert!(state.apply_kw_search_result(
+            generation,
+            &query,
+            Err("酷我搜索结果暂不可用，请稍后重试".to_string())
+        ));
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("酷我搜索结果暂不可用，请稍后重试")
+        );
+        assert_eq!(state.kw_search_status, KwSearchStatus::Error);
     }
 
     #[test]
