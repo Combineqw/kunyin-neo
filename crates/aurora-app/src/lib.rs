@@ -14,6 +14,7 @@ pub mod window;
 pub mod desktop_lyric_window;
 pub mod provider_search;
 pub mod remote_audio;
+pub mod credential_store;
 
 pub use theme::{AppleTheme, ThemeMode, AppleColors, AppleMetrics};
 pub use state::{AppState, AppRoute, AppTrack, DspSettings};
@@ -71,6 +72,10 @@ impl KunyinApp {
     pub fn try_new() -> Result<Self, String> {
         let mut app = Self::new();
         app.state = AppState::with_persistent_library()?;
+        app.state.authst_configured = matches!(
+            credential_store::load_authst(),
+            Ok(Some(_))
+        );
         Ok(app)
     }
 

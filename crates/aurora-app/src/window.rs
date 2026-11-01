@@ -98,6 +98,30 @@ pub mod win32 {
 
     static PENDING_KG_PLAYBACKS: Mutex<Vec<KgPlaybackEvent>> = Mutex::new(Vec::new());
 
+    enum KwPlaybackEvent {
+        Started {
+            generation: u64,
+            result_id: String,
+            audio: crate::remote_audio::StreamingAudio,
+        },
+        Finished {
+            generation: u64,
+            result_id: String,
+            result: Result<(), String>,
+        },
+    }
+
+    impl KwPlaybackEvent {
+        fn generation(&self) -> u64 {
+            match self {
+                Self::Started { generation, .. } | Self::Finished { generation, .. } => *generation,
+            }
+        }
+    }
+
+    static PENDING_KW_PLAYBACKS: Mutex<Vec<KwPlaybackEvent>> = Mutex::new(Vec::new());
+    static PENDING_AUTHST_RESULTS: Mutex<Vec<Result<(), String>>> = Mutex::new(Vec::new());
+
     fn kg_search_total_rect(width: i32) -> RECT {
         RECT {
             left: 730,
@@ -114,6 +138,8 @@ pub mod win32 {
     const WM_APP_KG_SEARCH_COMPLETE: u32 = 0x8002;
     const WM_APP_KG_PLAYBACK_COMPLETE: u32 = 0x8003;
     const WM_APP_KW_SEARCH_COMPLETE: u32 = 0x8004;
+    const WM_APP_KW_PLAYBACK_COMPLETE: u32 = 0x8005;
+    const WM_APP_AUTHST_COMPLETE: u32 = 0x8006;
     const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
 
     struct ClipboardGuard;
@@ -245,13 +271,38 @@ pub mod win32 {
                 finish_kg_playback(hwnd, wparam as u64);
                 0
             }
+            WM_APP_KW_PLAYBACK_COMPLETE => {
+                finish_kw_playback(hwnd, wparam as u64);
+                0
+            }
+            WM_APP_AUTHST_COMPLETE => {
+                finish_authst_validation(hwnd);
+                0
+            }
             WM_KEYDOWN => {
+                let mut handled_authst_key = false;
+                let mut authst_candidate = None;
                 let mut handled_search_key = false;
                 let mut search_has_focus = false;
                 let ctrl_pressed = GetAsyncKeyState(0x11) < 0;
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
-                        if app.state.search_focused {
+                        if app.state.authst_input_focused {
+                            handled_authst_key = true;
+                            match wparam {
+                                0x08 => app.state.backspace_authst(),
+                                0x0D => {
+                                    authst_candidate = app.state.begin_authst_validation();
+                                }
+                                0x1B => app.state.clear_authst_input(),
+                                0x56 if ctrl_pressed => {
+                                    if let Some(mut text) = read_clipboard_search_text(hwnd) {
+                                        app.state.append_authst_clipboard_utf16(&mut text);
+                                    }
+                                }
+                                _ => {}
+                            }
+                        } else if app.state.search_focused {
                             search_has_focus = true;
                             match wparam {
                                 0x08 => app.state.backspace_search(),
@@ -271,6 +322,19 @@ pub mod win32 {
                                 || (wparam == 0x56 && ctrl_pressed);
                         }
                     }
+                }
+                if handled_authst_key {
+                    if let Some(candidate) = authst_candidate {
+                        if let Err(error) = start_authst_validation(hwnd, candidate) {
+                            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                                if let Some(app) = guard.as_mut() {
+                                    app.state.finish_authst_validation(Err(error));
+                                }
+                            }
+                        }
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                    return 0;
                 }
                 if handled_search_key {
                     queue_kg_search(hwnd, false);
@@ -298,7 +362,11 @@ pub mod win32 {
             WM_CHAR => {
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
-                        if app.state.search_focused {
+                        if app.state.authst_input_focused {
+                            app.state.append_authst_utf16_unit(wparam as u16);
+                            InvalidateRect(hwnd, null(), 0);
+                            return 0;
+                        } else if app.state.search_focused {
                             app.state.append_search_utf16_unit(wparam as u16);
                             InvalidateRect(hwnd, null(), 0);
                         }
@@ -312,6 +380,7 @@ pub mod win32 {
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
                         app.state.set_search_focused(false);
+                        app.state.authst_input_focused = false;
                     }
                 }
                 InvalidateRect(hwnd, null(), 0);
@@ -345,15 +414,23 @@ pub mod win32 {
             WM_DESTROY => {
                 KillTimer(hwnd, TIMER_ID_PLAYBACK);
                 KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                KillTimer(hwnd, TIMER_ID_KW_SEARCH);
                 if let Ok(mut pending) = PENDING_KG_SEARCHES.lock() {
                     pending.clear();
                 }
                 if let Ok(mut pending) = PENDING_KG_PLAYBACKS.lock() {
                     pending.clear();
                 }
+                if let Ok(mut pending) = PENDING_KW_PLAYBACKS.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_AUTHST_RESULTS.lock() {
+                    pending.clear();
+                }
                 if let Ok(mut guard) = APP_INSTANCE.lock() {
                     if let Some(app) = guard.as_mut() {
                         app.state.shutdown_playback();
+                        app.state.clear_authst_input();
                     }
                 }
                 PostQuitMessage(0);
@@ -823,6 +900,188 @@ pub mod win32 {
             .map_err(|error| format!("无法启动酷狗在线播放：{error}"))
     }
 
+    unsafe fn start_kw_playback(
+        hwnd: HWND,
+        generation: u64,
+        track: crate::provider_search::KwSearchResult,
+        cancelled: std::sync::Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let window_handle = hwnd as isize;
+        thread::Builder::new()
+            .name("kw-remote-playback".to_string())
+            .spawn(move || {
+                let mut last_error = "酷我结果没有可用音质档".to_string();
+                let mut started = false;
+                let mut result = Err(last_error.clone());
+                for quality in &track.quality_ids {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let resolved = match crate::credential_store::load_authst() {
+                        Ok(credential) => crate::remote_audio::resolve_kuwo_url(
+                            &track.id,
+                            quality,
+                            credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
+                        ),
+                        Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
+                    };
+                    match resolved {
+                        Ok(resolved) => {
+                            let stream_result = crate::remote_audio::stream_audio(
+                                &resolved,
+                                &format!("kw-{generation}"),
+                                &cancelled,
+                                |audio| {
+                                    if cancelled.load(Ordering::Acquire) {
+                                        return Err("酷我播放请求已取消".to_string());
+                                    }
+                                    enqueue_kw_playback_event(
+                                        window_handle as HWND,
+                                        KwPlaybackEvent::Started {
+                                            generation,
+                                            result_id: track.id.clone(),
+                                            audio,
+                                        },
+                                    )?;
+                                    started = true;
+                                    Ok(())
+                                },
+                            );
+                            match stream_result {
+                                Ok(()) => {
+                                    result = Ok(());
+                                    break;
+                                }
+                                Err(error) => {
+                                    last_error = error.clone();
+                                    result = Err(error);
+                                    if started {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            last_error = error.clone();
+                            result = Err(error);
+                        }
+                    }
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                if result.is_err() && !started {
+                    result = Err(last_error);
+                }
+                let _ = enqueue_kw_playback_event(
+                    window_handle as HWND,
+                    KwPlaybackEvent::Finished {
+                        generation,
+                        result_id: track.id,
+                        result,
+                    },
+                );
+            })
+            .map(|_| ())
+            .map_err(|error| format!("无法启动酷我在线播放：{error}"))
+    }
+
+    unsafe fn enqueue_kw_playback_event(
+        hwnd: HWND,
+        event: KwPlaybackEvent,
+    ) -> Result<(), String> {
+        let generation = event.generation();
+        PENDING_KW_PLAYBACKS
+            .lock()
+            .map_err(|_| "酷我播放事件队列不可用".to_string())?
+            .push(event);
+        if PostMessageW(
+            hwnd,
+            WM_APP_KW_PLAYBACK_COMPLETE,
+            generation as usize,
+            0,
+        ) == 0
+        {
+            if let Ok(mut pending) = PENDING_KW_PLAYBACKS.lock() {
+                if let Some(index) = pending
+                    .iter()
+                    .rposition(|item| item.generation() == generation)
+                {
+                    pending.remove(index);
+                }
+            }
+            return Err("酷我播放事件无法发送到窗口".to_string());
+        }
+        Ok(())
+    }
+
+    unsafe fn finish_kw_playback(hwnd: HWND, generation: u64) {
+        let event = PENDING_KW_PLAYBACKS.lock().ok().and_then(|mut pending| {
+            pending
+                .iter()
+                .position(|item| item.generation() == generation)
+                .map(|index| pending.remove(index))
+        });
+        if let Some(event) = event {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    match event {
+                        KwPlaybackEvent::Started {
+                            generation,
+                            result_id,
+                            audio,
+                        } => {
+                            app.state.apply_kw_playback_started(generation, &result_id, audio);
+                        }
+                        KwPlaybackEvent::Finished {
+                            generation,
+                            result_id,
+                            result,
+                        } => {
+                            app.state.finish_kw_playback(generation, &result_id, result);
+                        }
+                    }
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn start_authst_validation(hwnd: HWND, candidate: String) -> Result<(), String> {
+        let window_handle = hwnd as isize;
+        let candidate = crate::credential_store::SecretString::new(candidate);
+        thread::Builder::new()
+            .name("authst-validation".to_string())
+            .spawn(move || {
+                let result = crate::credential_store::validate_and_save_authst(candidate.as_str());
+                if let Ok(mut pending) = PENDING_AUTHST_RESULTS.lock() {
+                    pending.push(result);
+                }
+                if PostMessageW(window_handle as HWND, WM_APP_AUTHST_COMPLETE, 0, 0) == 0 {
+                    if let Ok(mut pending) = PENDING_AUTHST_RESULTS.lock() {
+                        pending.pop();
+                    }
+                }
+            })
+            .map(|_| ())
+            .map_err(|error| format!("无法启动卡密验证：{error}"))
+    }
+
+    unsafe fn finish_authst_validation(hwnd: HWND) {
+        let result = PENDING_AUTHST_RESULTS
+            .lock()
+            .ok()
+            .and_then(|mut pending| (!pending.is_empty()).then(|| pending.remove(0)));
+        if let Some(result) = result {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.finish_authst_validation(result);
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
     unsafe fn enqueue_kg_playback_event(
         hwnd: HWND,
         event: KgPlaybackEvent,
@@ -931,6 +1190,7 @@ pub mod win32 {
                         app.state.set_search_focused(false);
                         InvalidateRect(hwnd, null(), 0);
                     }
+                    app.state.authst_input_focused = false;
                 }
             }
         }
@@ -1207,6 +1467,41 @@ pub mod win32 {
                         }
                     }
                     AppRoute::Settings => {
+                        if (452..=500).contains(&y)
+                            && (260..=win_width - 240).contains(&x)
+                        {
+                            app.state.authst_input_focused = true;
+                            app.state.set_search_focused(false);
+                            SetFocus(hwnd);
+                            InvalidateRect(hwnd, null(), 0);
+                            return;
+                        }
+                        if (452..=500).contains(&y)
+                            && (win_width - 220..=win_width - 40).contains(&x)
+                        {
+                            app.state.authst_input_focused = false;
+                            let candidate = app.state.begin_authst_validation();
+                            if let Some(candidate) = candidate {
+                                if let Err(error) = start_authst_validation(hwnd, candidate) {
+                                    app.state.finish_authst_validation(Err(error));
+                                }
+                            }
+                            InvalidateRect(hwnd, null(), 0);
+                            return;
+                        }
+                        if !app.state.authst_validating
+                            && (510..=552).contains(&y)
+                            && (win_width - 160..=win_width - 40).contains(&x)
+                        {
+                            app.state.clear_authst_input();
+                            app.state.authst_validating = false;
+                            app.state.finish_authst_clear(
+                                crate::credential_store::clear_authst()
+                                    .map_err(|error| error.to_string()),
+                            );
+                            InvalidateRect(hwnd, null(), 0);
+                            return;
+                        }
                         // EQ Preset selector pills: y in (110..145)
                         if (110..=145).contains(&y) {
                             if (240..=340).contains(&x) {
@@ -1290,6 +1585,30 @@ pub mod win32 {
                             return;
                         }
                         if app.state.search_source_tab == SearchSourceTab::Kw {
+                            if x >= 230 && y >= 176 && y < win_height - 90 {
+                                let row_y = y - 176;
+                                let row_idx = (row_y / 48) as usize;
+                                if row_y % 48 < 44 {
+                                    if let Some((generation, track, cancelled)) =
+                                        app.state.begin_kw_playback(row_idx)
+                                    {
+                                        let result_id = track.id.clone();
+                                        if let Err(error) = start_kw_playback(
+                                            hwnd,
+                                            generation,
+                                            track,
+                                            cancelled,
+                                        ) {
+                                            app.state.finish_kw_playback(
+                                                generation,
+                                                &result_id,
+                                                Err(error),
+                                            );
+                                        }
+                                    }
+                                    InvalidateRect(hwnd, null(), 0);
+                                }
+                            }
                             return;
                         }
                         // Results rows
@@ -1745,8 +2064,22 @@ pub mod win32 {
 
         SelectObject(mem_dc, font_small);
         SetTextColor(mem_dc, rgb(130, 130, 140));
-        let total = format!("共 {} 首", app.state.kw_search_total);
+        let total = if app.state.kw_playback_loading {
+            "正在获取播放地址…".to_string()
+        } else if let Some(error) = app.state.kw_playback_error.as_deref() {
+            error.to_string()
+        } else {
+            format!("共 {} 首", app.state.kw_search_total)
+        };
         let mut total_rect = kg_search_total_rect(width);
+        SetTextColor(
+            mem_dc,
+            if app.state.kw_playback_error.is_some() {
+                rgb(255, 100, 92)
+            } else {
+                rgb(130, 130, 140)
+            },
+        );
         DrawTextW(mem_dc, to_wide(&total).as_ptr(), -1, &mut total_rect, DT_RIGHT | DT_SINGLELINE);
 
         for (idx, song) in app.state.kw_search_results.iter().enumerate() {
@@ -2417,6 +2750,91 @@ pub mod win32 {
                 SetTextColor(mem_dc, rgb(52, 199, 89));
                 let mut eng_t = RECT { left: 260, top: 353, right: width - 60, bottom: 377 };
                 DrawTextW(mem_dc, to_wide("● WASAPI 独占硬件输出 · 100% 纯 Rust 音频管线 · 极低延迟 3.2ms · 零 WebView 内存常驻").as_ptr(), -1, &mut eng_t, DT_LEFT | DT_SINGLELINE);
+
+                let authst_title = CreateSolidBrush(rgb(24, 26, 32));
+                let authst_box = RECT { left: 240, top: 410, right: width - 40, bottom: 565 };
+                FillRect(mem_dc, &authst_box, authst_title);
+                DeleteObject(authst_title);
+
+                SelectObject(mem_dc, font_body_bold);
+                SetTextColor(mem_dc, rgb(238, 238, 242));
+                let mut authst_heading = RECT { left: 260, top: 423, right: width - 60, bottom: 444 };
+                DrawTextW(mem_dc, to_wide("音源服务授权").as_ptr(), -1, &mut authst_heading, DT_LEFT | DT_SINGLELINE);
+
+                let authst_field = CreateSolidBrush(if app.is_some_and(|app| app.state.authst_input_focused) {
+                    rgb(39, 43, 54)
+                } else {
+                    rgb(31, 33, 40)
+                });
+                let field_rect = RECT { left: 260, top: 454, right: width - 240, bottom: 498 };
+                FillRect(mem_dc, &field_rect, authst_field);
+                DeleteObject(authst_field);
+
+                SelectObject(mem_dc, font_body);
+                let has_authst_input = app.is_some_and(|app| !app.state.authst_input.is_empty());
+                let input_mask = app
+                    .map(|app| {
+                        if app.state.authst_input.is_empty() {
+                            "输入卡密".to_string()
+                        } else {
+                            "•".repeat(app.state.authst_input.chars().count().min(64))
+                        }
+                    })
+                    .unwrap_or_else(|| "输入卡密".to_string());
+                SetTextColor(mem_dc, if !has_authst_input {
+                    rgb(125, 128, 138)
+                } else {
+                    rgb(235, 235, 240)
+                });
+                let mut input_rect = RECT { left: 274, top: 462, right: width - 250, bottom: 490 };
+                DrawTextW(mem_dc, to_wide(&input_mask).as_ptr(), -1, &mut input_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+
+                let save_brush = CreateSolidBrush(if app.is_some_and(|app| app.state.authst_validating) {
+                    rgb(58, 62, 74)
+                } else {
+                    rgb(20, 104, 205)
+                });
+                let save_rect = RECT { left: width - 220, top: 454, right: width - 40, bottom: 498 };
+                FillRect(mem_dc, &save_rect, save_brush);
+                DeleteObject(save_brush);
+                SetTextColor(mem_dc, rgb(255, 255, 255));
+                let mut save_label = save_rect;
+                DrawTextW(mem_dc, to_wide(if app.is_some_and(|app| app.state.authst_validating) {
+                    "正在验证…"
+                } else {
+                    "验证并保存"
+                }).as_ptr(), -1, &mut save_label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                let clear_brush = CreateSolidBrush(rgb(42, 44, 52));
+                let clear_rect = RECT { left: width - 160, top: 510, right: width - 40, bottom: 548 };
+                FillRect(mem_dc, &clear_rect, clear_brush);
+                DeleteObject(clear_brush);
+                SelectObject(mem_dc, font_small);
+                SetTextColor(mem_dc, rgb(210, 210, 218));
+                let mut clear_label = clear_rect;
+                DrawTextW(mem_dc, to_wide("清除卡密").as_ptr(), -1, &mut clear_label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+
+                let authst_status = app
+                    .and_then(|app| app.state.authst_status.as_deref())
+                    .unwrap_or_else(|| {
+                        if app.is_some_and(|app| app.state.authst_configured) {
+                            "已配置加密保存的卡密"
+                        } else {
+                            "未配置卡密，部分音质可能不可用"
+                        }
+                    });
+                let authst_status_color = match app.and_then(|app| app.state.authst_status.as_deref()) {
+                    Some("卡密已验证并加密保存" | "已清除卡密") => rgb(132, 205, 154),
+                    Some("正在验证卡密…") => rgb(222, 190, 110),
+                    Some("请输入卡密") => rgb(145, 145, 155),
+                    Some(_) => rgb(230, 126, 126),
+                    None if app.is_some_and(|app| app.state.authst_configured) => rgb(132, 205, 154),
+                    None => rgb(145, 145, 155),
+                };
+                SelectObject(mem_dc, font_small);
+                SetTextColor(mem_dc, authst_status_color);
+                let mut status_rect = RECT { left: 260, top: 514, right: width - 175, bottom: 548 };
+                DrawTextW(mem_dc, to_wide(authst_status).as_ptr(), -1, &mut status_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             }
             AppRoute::Search => {
                 // Provider tabs are independent from the local library index.

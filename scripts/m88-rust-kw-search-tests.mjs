@@ -28,6 +28,10 @@ const searchWorker = between(window, 'unsafe fn start_kw_search(', 'unsafe fn fi
 const finishSearch = between(window, 'unsafe fn finish_kw_search(', 'unsafe fn start_kg_playback(')
 const kwPaint = between(window, 'unsafe fn paint_kw_search_rows(', 'unsafe fn paint_window(')
 const searchClick = between(window, 'AppRoute::Search => {', 'AppRoute::Library => {')
+const kwPlaybackMarker = 'if app.state.search_source_tab == SearchSourceTab::Kw {'
+const kwPlaybackStart = searchClick.indexOf(kwPlaybackMarker)
+const kwPlaybackBranch = between(searchClick, kwPlaybackMarker, '// Results rows')
+const localQueueFallback = searchClick.indexOf('app.state.play_queue_at(songs, row_idx)', kwPlaybackStart)
 
 const checks = [
   [
@@ -96,10 +100,14 @@ const checks = [
       window.includes('SearchSourceTab::Kw'),
   ],
   [
-    'KW result rows cannot fall through to local AppTrack queue playback',
-    searchClick.includes('SearchSourceTab::Kw') &&
-      /search_source_tab\s*==\s*SearchSourceTab::Kw[\s\S]{0,240}return;/.test(searchClick) &&
-      !/kw_search_results[\s\S]{0,240}play_queue_at/.test(window),
+    'KuWo result rows enter remote playback and return before the local queue fallback',
+    kwPlaybackStart >= 0 &&
+      localQueueFallback > kwPlaybackStart &&
+      kwPlaybackBranch.includes('begin_kw_playback(row_idx)') &&
+      kwPlaybackBranch.includes('start_kw_playback(') &&
+      kwPlaybackBranch.includes('finish_kw_playback(') &&
+      /return;\s*\}$/.test(kwPlaybackBranch.trim()) &&
+      !kwPlaybackBranch.includes('play_queue_at('),
   ],
 ]
 
@@ -153,6 +161,30 @@ try {
   assert.equal(child.status, 1, 'negative control must fail after removing the KW worker search call')
   assert.match(child.stdout, /FAIL KuWo HTTP work runs off the UI thread/)
   console.log('  ok   negative control rejects a KW worker without the network search call')
+  pass += 1
+
+  const fixtureKwBranchRemoved = window.replace(kwPlaybackBranch, '')
+  assert.notEqual(fixtureKwBranchRemoved, window, 'negative control must remove the KuWo playback branch')
+  fs.writeFileSync(path.join(fixtureApp, 'window.rs'), fixtureKwBranchRemoved)
+  const playbackChild = spawnSync(
+    process.execPath,
+    [path.resolve('scripts/m88-rust-kw-search-tests.mjs')],
+    {
+      cwd: root,
+      encoding: 'utf8',
+      env: {
+        ...process.env,
+        M88_FIXTURE_ROOT: tempRoot,
+        M88_NEGATIVE_CONTROL_CHILD: '1',
+      },
+    },
+  )
+  assert.equal(playbackChild.status, 1, 'negative control must fail after removing the KuWo playback branch')
+  assert.match(
+    playbackChild.stdout,
+    /FAIL KuWo result rows enter remote playback and return before the local queue fallback/,
+  )
+  console.log('  ok   negative control rejects KuWo rows without their remote playback branch')
   pass += 1
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true })

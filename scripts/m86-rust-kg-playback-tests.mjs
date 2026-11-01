@@ -23,6 +23,8 @@ const applyPlayback = between(state, 'pub fn apply_kg_playback_started(', 'pub f
 const playbackWorker = between(window, 'unsafe fn start_kg_playback(', 'unsafe fn finish_kg_playback(')
 const finishPlayback = between(window, 'unsafe fn finish_kg_playback(', 'unsafe fn open_local_audio(')
 const searchClick = between(window, 'AppRoute::Search => {', 'AppRoute::')
+const kgResolver = between(remote, 'pub fn resolve_kugou_url(', 'pub fn resolve_kuwo_url(')
+const sharedResolver = between(remote, 'fn resolve_backend_url(', 'pub fn download_audio(')
 
 const checks = [
   [
@@ -32,10 +34,15 @@ const checks = [
   [
     'resolver follows the getUrl Kugou contract and rejects unsupported encrypted URLs',
     remote.includes('https://c.wwwweb.top/app/getUrl') &&
-      remote.includes('"platform": "kugou"') &&
-      remote.includes('extract_backend_music_id') &&
-      remote.includes('"authst": ""') &&
-      remote.includes('parse_media_info_response') &&
+      kgResolver.includes('resolve_backend_url(') &&
+      kgResolver.includes('extract_backend_music_id') &&
+      kgResolver.includes('"kugou"') &&
+      kgResolver.includes('""') &&
+      sharedResolver.includes('platform:') &&
+      sharedResolver.includes('music_id:') &&
+      sharedResolver.includes('quality:') &&
+      sharedResolver.includes('authst:') &&
+      sharedResolver.includes('parse_remote_resolve_response') &&
       remote.includes('validate_http_url') &&
       remote.includes('加密流'),
   ],
@@ -77,7 +84,7 @@ const checks = [
       applyPlayback.includes('self.current_kg_track = Some(track.clone())') &&
       applyPlayback.includes('self.queue.clear()') &&
       !/kg_search_results[\s\S]{0,260}play_queue_at/.test(window) &&
-      /if self\.current_kg_track\.is_some\(\)\s*\{[\s\S]{0,180}酷狗远程曲目不属于本地播放队列/.test(state),
+      /if self\.current_kg_track\.is_some\(\)\s*\|\|\s*self\.current_kw_track\.is_some\(\)\s*\{[\s\S]{0,180}在线曲目不属于本地播放队列/.test(state),
   ],
 ]
 

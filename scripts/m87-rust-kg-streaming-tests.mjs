@@ -18,7 +18,7 @@ function between(source, startMarker, endMarker) {
   return start >= 0 && end > start ? source.slice(start, end) : ''
 }
 
-const playbackWorker = between(window, 'unsafe fn start_kg_playback(', 'unsafe fn finish_kg_playback(')
+const playbackWorker = between(window, 'unsafe fn start_kg_playback(', 'unsafe fn start_kw_playback(')
 const startPlayback = between(state, 'pub fn apply_kg_playback_started(', 'pub fn finish_kg_playback(')
 const finishPlayback = between(state, 'pub fn finish_kg_playback(', 'pub fn play_queue_at(')
 const currentPlayback = between(state, 'fn is_current_kg_playback(', 'pub fn apply_kg_playback_started(')
@@ -32,7 +32,7 @@ const checks = [
     playbackWorker.includes('thread::Builder') &&
       playbackWorker.includes('crate::remote_audio::stream_audio(') &&
       playbackWorker.includes('KgPlaybackEvent::Started') &&
-      playbackWorker.includes('WM_APP_KG_PLAYBACK_COMPLETE') &&
+      window.includes('WM_APP_KG_PLAYBACK_COMPLETE') &&
       eventHandling.includes('apply_kg_playback_started('),
   ],
   [
@@ -71,7 +71,7 @@ const checks = [
     startPlayback.includes('self.current_kg_track = Some(track.clone())') &&
       startPlayback.includes('self.queue.clear()') &&
       !/kg_search_results[\s\S]{0,260}play_queue_at/.test(window) &&
-      /if self\.current_kg_track\.is_some\(\)\s*\{[\s\S]{0,180}酷狗远程曲目不属于本地播放队列/.test(state),
+      /if self\.current_kg_track\.is_some\(\)\s*\|\|\s*self\.current_kw_track\.is_some\(\)\s*\{[\s\S]{0,180}在线曲目不属于本地播放队列/.test(state),
   ],
   [
     'HTTP fixture holds the response tail until the virtual sink has queued PCM',
@@ -113,10 +113,15 @@ const negativeControls = [
   },
   {
     name: 'failed notification removing the earliest queued event',
-    mutateWindow: (source) => source.replace(
-      '.rposition(|item| item.generation() == generation)',
-      '.position(|item| item.generation() == generation)',
-    ),
+    mutateWindow: (source) => {
+      const marker = 'unsafe fn enqueue_kg_playback_event('
+      const index = source.indexOf(marker)
+      if (index < 0) return source
+      return source.slice(0, index) + source.slice(index).replace(
+        '.rposition(|item| item.generation() == generation)',
+        '.position(|item| item.generation() == generation)',
+      )
+    },
     expectedFailure: /FAIL failed window notification removes only the newest queued event/,
   },
 ]

@@ -232,6 +232,18 @@ pub struct AppState {
     pub current_kg_track: Option<KgSearchResult>,
     kg_playback_pending_id: Option<String>,
     kg_playback_cancel: Option<Arc<AtomicBool>>,
+    pub kw_playback_generation: u64,
+    pub kw_playback_loading: bool,
+    pub kw_playback_error: Option<String>,
+    pub current_kw_track: Option<KwSearchResult>,
+    kw_playback_pending_id: Option<String>,
+    kw_playback_cancel: Option<Arc<AtomicBool>>,
+    pub authst_input: String,
+    pub authst_input_focused: bool,
+    pub authst_configured: bool,
+    pub authst_validating: bool,
+    pub authst_status: Option<String>,
+    authst_pending_high_surrogate: Option<u16>,
     pub search_focused: bool,
     search_pending_high_surrogate: Option<u16>,
     pub library_offset: usize,
@@ -295,6 +307,18 @@ impl AppState {
             current_kg_track: None,
             kg_playback_pending_id: None,
             kg_playback_cancel: None,
+            kw_playback_generation: 0,
+            kw_playback_loading: false,
+            kw_playback_error: None,
+            current_kw_track: None,
+            kw_playback_pending_id: None,
+            kw_playback_cancel: None,
+            authst_input: String::new(),
+            authst_input_focused: false,
+            authst_configured: false,
+            authst_validating: false,
+            authst_status: None,
+            authst_pending_high_surrogate: None,
             search_focused: false,
             search_pending_high_surrogate: None,
             library_offset: 0,
@@ -522,8 +546,9 @@ impl AppState {
         let Some(track) = queue.get(queue_index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
-        self.invalidate_kg_playback_request();
+        self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
+        self.current_kw_track = None;
         drop(self.local_playback.take());
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
@@ -556,12 +581,28 @@ impl AppState {
         self.kg_playback_pending_id = None;
     }
 
+    fn invalidate_kw_playback_request(&mut self) {
+        if let Some(cancel) = self.kw_playback_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.kw_playback_generation = self.kw_playback_generation.wrapping_add(1);
+        self.kw_playback_loading = false;
+        self.kw_playback_pending_id = None;
+    }
+
+    fn invalidate_remote_playback_requests(&mut self) {
+        self.invalidate_kg_playback_request();
+        self.invalidate_kw_playback_request();
+    }
+
     pub fn begin_kg_playback(
         &mut self,
         index: usize,
     ) -> Option<(u64, KgSearchResult, Arc<AtomicBool>)> {
-        self.invalidate_kg_playback_request();
-        if self.current_kg_track.take().is_some() {
+        self.invalidate_remote_playback_requests();
+        let had_remote_track = self.current_kg_track.take().is_some();
+        let had_kw_track = self.current_kw_track.take().is_some();
+        if had_remote_track || had_kw_track {
             drop(self.local_playback.take());
             self.current_track = None;
             self.queue.clear();
@@ -587,6 +628,42 @@ impl AppState {
         self.kg_playback_loading = true;
         self.kg_playback_error = None;
         Some((self.kg_playback_generation, track, cancel))
+    }
+
+    pub fn begin_kw_playback(
+        &mut self,
+        index: usize,
+    ) -> Option<(u64, KwSearchResult, Arc<AtomicBool>)> {
+        self.invalidate_remote_playback_requests();
+        let had_kw_track = self.current_kw_track.take().is_some();
+        let had_kg_track = self.current_kg_track.take().is_some();
+        if had_kw_track || had_kg_track {
+            drop(self.local_playback.take());
+            self.current_track = None;
+            self.queue.clear();
+            self.queue_index = 0;
+            self.player_session.stop();
+        }
+        let Some(track) = self.kw_search_results.get(index).cloned() else {
+            self.kw_playback_error = Some("酷我搜索结果已失效".to_string());
+            return None;
+        };
+        if track.id.trim().parse::<u64>().is_err() {
+            self.kw_playback_error = Some("酷我曲目缺少有效的数字 ID".to_string());
+            return None;
+        }
+        if track.quality_ids.is_empty() {
+            self.kw_playback_error = Some("该酷我曲目没有可用的播放音质".to_string());
+            return None;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.kw_playback_pending_id = Some(track.id.clone());
+        self.kw_playback_cancel = Some(Arc::clone(&cancel));
+        self.kw_playback_loading = true;
+        self.kw_playback_error = None;
+        self.kg_playback_error = None;
+        Some((self.kw_playback_generation, track, cancel))
     }
 
     fn is_current_kg_playback(&self, generation: u64, result_id: &str) -> bool {
@@ -653,13 +730,14 @@ impl AppState {
         if let Err(error) = backend.play() {
             self.kg_playback_error = Some(error.clone());
             self.playback_error = Some(error);
-            self.invalidate_kg_playback_request();
+            self.invalidate_remote_playback_requests();
             return true;
         }
 
         let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
         self.current_track = Some(app_track);
         self.current_kg_track = Some(track.clone());
+        self.current_kw_track = None;
         self.queue.clear();
         self.queue_index = 0;
         self.auto_advance_failure_index = None;
@@ -670,6 +748,223 @@ impl AppState {
         self.playback_error = None;
         self.set_lyric_lines(Vec::new());
         true
+    }
+
+    fn is_current_kw_playback(&self, generation: u64, result_id: &str) -> bool {
+        generation == self.kw_playback_generation
+            && self.kw_playback_pending_id.as_deref() == Some(result_id)
+            && self
+                .kw_playback_cancel
+                .as_ref()
+                .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
+    }
+
+    pub fn apply_kw_playback_started(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        audio: crate::remote_audio::StreamingAudio,
+    ) -> bool {
+        if !self.is_current_kw_playback(generation, result_id) {
+            return false;
+        }
+        self.kw_playback_loading = false;
+        let track = self
+            .kw_search_results
+            .iter()
+            .find(|track| track.id == result_id)
+            .cloned();
+        let Some(track) = track else {
+            self.kw_playback_error = Some("酷我搜索结果已失效".to_string());
+            return false;
+        };
+
+        let app_track = AppTrack {
+            id: stable_kw_track_id(&track.id),
+            source: "kw".to_string(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_ms: track.duration_ms,
+            cover_url: None,
+            file_path: None,
+        };
+        let dsp_config = DspPipelineConfig {
+            eq_enabled: self.dsp.enabled,
+            eq_gains_db: self.dsp.bands.map(f64::from),
+            replay_gain_db: Some(f64::from(self.dsp.replay_gain_db)),
+            volume: self.volume,
+            muted: self.muted,
+            limiter_enabled: true,
+        };
+        let sink = NativeAudioSink::new(
+            format!("kw-{}", track.id),
+            audio.cache,
+            audio.container_hint,
+            audio.mime_hint,
+            Some(dsp_config),
+            false,
+        );
+        drop(self.local_playback.take());
+        self.player_session.pause();
+        let mut backend: Box<dyn LocalPlaybackBackend> = Box::new(sink);
+        backend.set_volume(self.volume, self.muted);
+        backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        if let Err(error) = backend.play() {
+            self.kw_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            self.invalidate_remote_playback_requests();
+            return true;
+        }
+
+        let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
+        self.current_track = Some(app_track);
+        self.current_kw_track = Some(track.clone());
+        self.current_kg_track = None;
+        self.queue.clear();
+        self.queue_index = 0;
+        self.auto_advance_failure_index = None;
+        self.player_session
+            .load(format!("kw:{}", track.id), duration_ms);
+        self.player_session.play();
+        self.local_playback = Some(backend);
+        self.playback_error = None;
+        self.set_lyric_lines(Vec::new());
+        true
+    }
+
+    pub fn finish_kw_playback(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        result: Result<(), String>,
+    ) -> bool {
+        if !self.is_current_kw_playback(generation, result_id) {
+            return false;
+        }
+        self.kw_playback_loading = false;
+        if let Err(error) = result {
+            if self
+                .current_kw_track
+                .as_ref()
+                .is_some_and(|track| track.id == result_id)
+            {
+                if let Some(backend) = self.local_playback.as_mut() {
+                    let _ = backend.stop();
+                }
+                self.player_session.pause();
+            }
+            self.kw_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            if let Some(cancel) = self.kw_playback_cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+        } else {
+            self.kw_playback_cancel = None;
+        }
+        self.kw_playback_pending_id = None;
+        true
+    }
+
+    pub fn append_authst_utf16_unit(&mut self, unit: u16) {
+        let code = u32::from(unit);
+        let character = if (0xD800..=0xDBFF).contains(&unit) {
+            self.authst_pending_high_surrogate = Some(unit);
+            return;
+        } else if (0xDC00..=0xDFFF).contains(&unit) {
+            let Some(high) = self.authst_pending_high_surrogate.take() else {
+                return;
+            };
+            let high = u32::from(high) - 0xD800;
+            let low = code - 0xDC00;
+            char::from_u32(0x10000 + (high << 10) + low)
+        } else {
+            self.authst_pending_high_surrogate = None;
+            char::from_u32(code)
+        };
+        if let Some(character) = character.filter(|character| !character.is_control()) {
+            if self.authst_input.len() + character.len_utf8()
+                <= crate::credential_store::MAX_CREDENTIAL_BYTES
+            {
+                self.authst_input.push(character);
+                self.authst_status = None;
+            }
+        }
+    }
+
+    pub fn append_authst_clipboard_utf16(&mut self, units: &mut [u16]) {
+        self.authst_pending_high_surrogate = None;
+        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        let mut pasted = String::from_utf16_lossy(&units[..end]);
+        for character in pasted.chars().filter(|character| !character.is_control()) {
+            if self.authst_input.len() + character.len_utf8()
+                > crate::credential_store::MAX_CREDENTIAL_BYTES
+            {
+                break;
+            }
+            self.authst_input.push(character);
+        }
+        crate::credential_store::wipe_authst(&mut pasted);
+        for unit in units {
+            unsafe { std::ptr::write_volatile(unit, 0) };
+        }
+        std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        self.authst_status = None;
+    }
+
+    pub fn backspace_authst(&mut self) {
+        self.authst_pending_high_surrogate = None;
+        if let Some(character) = self.authst_input.chars().next_back() {
+            let new_len = self.authst_input.len() - character.len_utf8();
+            for byte in unsafe { &mut self.authst_input.as_bytes_mut()[new_len..] } {
+                unsafe { std::ptr::write_volatile(byte, 0) };
+            }
+            self.authst_input.truncate(new_len);
+            std::sync::atomic::compiler_fence(Ordering::SeqCst);
+        }
+        self.authst_status = None;
+    }
+
+    pub fn clear_authst_input(&mut self) {
+        self.authst_pending_high_surrogate = None;
+        wipe_secret_string(&mut self.authst_input);
+        self.authst_input_focused = false;
+    }
+
+    pub fn begin_authst_validation(&mut self) -> Option<String> {
+        if self.authst_validating {
+            return None;
+        }
+        let candidate = self.authst_input.trim().to_string();
+        wipe_secret_string(&mut self.authst_input);
+        if candidate.is_empty() {
+            self.authst_status = Some("请输入卡密".to_string());
+            return None;
+        }
+        self.authst_validating = true;
+        self.authst_status = Some("正在验证卡密…".to_string());
+        Some(candidate)
+    }
+
+    pub fn finish_authst_validation(&mut self, result: Result<(), String>) {
+        self.authst_validating = false;
+        match result {
+            Ok(()) => {
+                self.authst_configured = true;
+                self.authst_status = Some("卡密已验证并加密保存".to_string());
+            }
+            Err(error) => self.authst_status = Some(error),
+        }
+    }
+
+    pub fn finish_authst_clear(&mut self, result: Result<(), String>) {
+        match result {
+            Ok(()) => {
+                self.authst_configured = false;
+                self.authst_status = Some("已清除卡密".to_string());
+            }
+            Err(error) => self.authst_status = Some(error),
+        }
     }
 
     pub fn finish_kg_playback(
@@ -707,8 +1002,9 @@ impl AppState {
     }
 
     pub fn play_queue_at(&mut self, queue: Vec<AppTrack>, index: usize) -> Result<(), String> {
-        self.invalidate_kg_playback_request();
+        self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
+        self.current_kw_track = None;
         let Some(track) = queue.get(index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
@@ -733,8 +1029,9 @@ impl AppState {
         queue_index: usize,
         track: AppTrack,
     ) {
-        self.invalidate_kg_playback_request();
+        self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
+        self.current_kw_track = None;
         drop(self.local_playback.take());
         self.playback_error = None;
         self.queue = queue;
@@ -748,8 +1045,8 @@ impl AppState {
     }
 
     fn play_queue_index(&mut self, index: usize) -> Result<(), String> {
-        if self.current_kg_track.is_some() {
-            return Err("酷狗远程曲目不属于本地播放队列".to_string());
+        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
+            return Err("在线曲目不属于本地播放队列".to_string());
         }
         let Some(track) = self.queue.get(index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
@@ -771,7 +1068,7 @@ impl AppState {
     }
 
     pub fn next_track(&mut self) -> Result<bool, String> {
-        if self.current_kg_track.is_some() {
+        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
             return Ok(false);
         }
         let Some(next_index) = self.queue_index.checked_add(1) else {
@@ -790,7 +1087,7 @@ impl AppState {
     }
 
     pub fn previous_track(&mut self) -> Result<bool, String> {
-        if self.current_kg_track.is_some() {
+        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
             let position_ms = self
                 .local_playback
                 .as_ref()
@@ -931,6 +1228,9 @@ impl AppState {
     }
 
     fn invalidate_kw_search(&mut self) {
+        if self.kw_playback_loading {
+            self.invalidate_kw_playback_request();
+        }
         self.kw_search_generation = self.kw_search_generation.wrapping_add(1);
         self.kw_search_status = KwSearchStatus::Idle;
         self.kw_search_error = None;
@@ -1145,7 +1445,7 @@ impl AppState {
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
         if let Some(backend) = self.local_playback.as_mut() {
             let status = backend.snapshot().status;
-            let remote_ended = self.current_kg_track.is_some()
+            let remote_ended = (self.current_kg_track.is_some() || self.current_kw_track.is_some())
                 && status == NativePlaybackStatus::Ended;
             let action = if remote_ended {
                 backend.seek(0).and_then(|()| backend.play())
@@ -1297,10 +1597,10 @@ impl AppState {
     }
 
     pub fn stop_playback(&mut self) -> Result<(), String> {
-        self.invalidate_kg_playback_request();
+        self.invalidate_remote_playback_requests();
         if let Some(backend) = self.local_playback.as_mut() {
             backend.stop()?;
-            if self.current_kg_track.is_some() {
+            if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
                 backend.seek(0)?;
             }
         }
@@ -1310,7 +1610,7 @@ impl AppState {
     }
 
     pub fn shutdown_playback(&mut self) {
-        self.invalidate_kg_playback_request();
+        self.invalidate_remote_playback_requests();
         drop(self.local_playback.take());
         self.player_session.pause();
     }
@@ -1461,6 +1761,19 @@ fn stable_kg_track_id(id: &str, hash: &str) -> i64 {
     (value & i64::MAX as u64).max(1) as i64
 }
 
+fn stable_kw_track_id(id: &str) -> i64 {
+    let mut value = 0xcbf29ce484222325u64;
+    for byte in id.bytes() {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(0x100000001b3);
+    }
+    (value & i64::MAX as u64).max(1) as i64
+}
+
+fn wipe_secret_string(value: &mut String) {
+    crate::credential_store::wipe_authst(value);
+}
+
 fn native_sink_snapshot_to_playback(
     snapshot: aurora_audio::NativeSinkSnapshot,
 ) -> NativePlaybackSnapshot {
@@ -1564,6 +1877,18 @@ mod tests {
             duration_ms: 180_000,
             quality: "320K".to_string(),
             quality_ids: vec!["320k".to_string(), "128k".to_string()],
+        }
+    }
+
+    fn test_kw_track(id: &str) -> KwSearchResult {
+        KwSearchResult {
+            id: id.to_string(),
+            title: format!("KW {id}"),
+            artist: "KW Artist".to_string(),
+            album: "KW Album".to_string(),
+            duration_ms: 180_000,
+            quality: "无损".to_string(),
+            quality_ids: vec!["2000".to_string(), "320".to_string()],
         }
     }
 
@@ -1762,6 +2087,86 @@ mod tests {
             Some("酷我搜索结果暂不可用，请稍后重试")
         );
         assert_eq!(state.kw_search_status, KwSearchStatus::Error);
+    }
+
+    #[test]
+    fn kw_playback_uses_provider_results_and_cancels_stale_intent() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kw);
+        state.kw_search_results.push(test_kw_track("12345"));
+
+        let (generation, track, cancel) = state.begin_kw_playback(0).unwrap();
+        assert_eq!(track.id, "12345");
+        assert!(state.kw_playback_loading);
+        assert!(state.queue.is_empty());
+
+        state.search("new result set");
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(!state.finish_kw_playback(generation, &track.id, Err("stale".to_string())));
+        assert!(!state.kw_playback_loading);
+        assert!(state.kw_playback_error.is_none());
+    }
+
+    #[test]
+    fn changing_search_after_kw_playback_starts_keeps_the_active_stream() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kw);
+        state.kw_search_results.push(test_kw_track("12345"));
+        let (_, _, cancel) = state.begin_kw_playback(0).unwrap();
+
+        state.kw_playback_loading = false;
+        state.current_kw_track = Some(test_kw_track("12345"));
+        state.search("different search");
+
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_eq!(state.current_kw_track.as_ref().unwrap().id, "12345");
+    }
+
+    #[test]
+    fn kw_playback_rejects_non_numeric_ids_and_missing_quality() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Kw);
+        let mut track = test_kw_track("not-numeric");
+        track.quality_ids.clear();
+        state.kw_search_results.push(track);
+
+        assert!(state.begin_kw_playback(0).is_none());
+        assert!(!state.kw_playback_loading);
+        assert!(state.kw_playback_error.as_deref().unwrap().contains("数字 ID"));
+    }
+
+    #[test]
+    fn authst_input_is_cleared_when_validation_starts() {
+        let mut state = AppState::new();
+        for unit in "  KUNYIN-SECRET-123  ".encode_utf16() {
+            state.append_authst_utf16_unit(unit);
+        }
+
+        let candidate = state.begin_authst_validation().expect("credential submitted");
+        assert_eq!(candidate, "KUNYIN-SECRET-123");
+        assert!(state.authst_input.is_empty());
+        assert!(state.authst_validating);
+
+        state.finish_authst_validation(Ok(()));
+        assert!(state.authst_configured);
+        assert!(!state.authst_validating);
+        assert_eq!(state.authst_status.as_deref(), Some("卡密已验证并加密保存"));
+    }
+
+    #[test]
+    fn authst_backspace_and_clipboard_scrub_removed_buffers() {
+        let mut state = AppState::new();
+        let mut clipboard = "secret✓".encode_utf16().collect::<Vec<_>>();
+        state.append_authst_clipboard_utf16(&mut clipboard);
+        assert_eq!(state.authst_input, "secret✓");
+        assert!(clipboard.iter().all(|unit| *unit == 0));
+
+        let input_len = state.authst_input.len();
+        let input_ptr = state.authst_input.as_mut_ptr();
+        state.backspace_authst();
+        assert_eq!(state.authst_input, "secret");
+        let removed = unsafe { std::slice::from_raw_parts(input_ptr.add(input_len - 3), 3) };
+        assert_eq!(removed, &[0, 0, 0]);
     }
 
     #[test]
