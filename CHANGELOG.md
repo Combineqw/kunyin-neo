@@ -203,6 +203,12 @@
 - M86 守卫 7/7，NC-110 隔离 fixture 移除播放 worker 的 URL 解析调用后按预期 `EXIT=1`；`aurora-app` 62 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、自检和完整 `npm run verify` 均通过。Rust NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
 - 取消标记不能中断已阻塞的同步网络调用；未安装验收、未做真实 Rust 窗口点击/视觉验收或设备出声确认；采用整首下载后播放，不含 Range 边下边播。
 
+## 2026-11-01 Rust app 酷我单曲渐进播放与卡密存取（M89）
+- 在 M88 酷我搜索结果上接通 KuWo 单曲播放：数字 music_id 与质量档进入共享 getUrl 后端，关闭自动重定向，复用统一 authst 长度上限，并对未知加密 ekey fail-closed。
+- 沿用 64 KiB 首段缓冲、StreamCache 与 NativeAudioSink；新增 Windows DPAPI 按用户加密的 authst 存取、设置页验证/保存/清除、generation/cancel 过期事件保护与错误脱敏。
+- M89 守卫 8/8，NC-114 移除 KuWo resolver 调用后按预期失败；M88 守卫 9/9。`npm run verify`、Rust 86 个库测试 + 3 个入口测试、Clippy、Windows MSVC target check 与 `git diff --check` 均通过。代码提交 `fbeb5e7`。
+- 限制：未做真实酷我服务、Rust 窗口/安装器/设备出声验收；完整 Rust 替代版、账号/同步、Electron 曲库与设置迁移仍未完成。
+
 ## 2026-11-01 Rust app 酷狗首段缓冲渐进播放（M87）
 - M87 在收到 64 KiB 初始缓冲后即启动 `NativeAudioSink`，后台 feeder 继续填充 `StreamCache`，并通过 Started / Finished 事件处理完成与失败清理。
 - M87 守卫 9/9；NC-111 移除 `stream_audio` 接线、NC-112 将失败清理从 `rposition` 退回 `position`，均按预期失败并恢复。`aurora-app` 65 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、`x86_64-pc-windows-msvc` target check、完整 `npm run verify`、Rust NSIS 构建与 `--self-check` 均通过。包 3,719,656 B，SHA-256 `c8604213fad2cebcf68d905c70b6e54b44289efc8932dc7e6d4f8b15bb0b8a86`。
@@ -210,8 +216,8 @@
 
 ## 2026-11-01 Rust app 酷我在线搜索（M88）
 - Rust 搜索页酷我 tab 接入 `search.kuwo.cn/r.s`，复用 `parse_kw_track`，展示独立结果与音质；请求有超时和 2 MiB 响应上限，后台执行，风控与错误可见，过期响应不会覆盖新查询。结果行不进入本地模拟播放队列；当前只展示第一页最多 30 首，不含在线播放。
-- M88 守卫 8/8，NC-113 移除 worker 搜索调用后按预期失败；M85 点击隔离守卫也已稳固。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、完整 `npm run verify` 与 `git diff --check` 通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，`--self-check` 通过。
-- 未做真实酷我联网/窗口/安装/设备验收。下一步接酷我播放前需处理 Electron `authst` 凭证到 Rust 的安全接入，并确认 getUrl 返回的 `ekey` 格式；当前 Rust 只对 QQ QMC2 有已知解密支持。
+- M88 守卫 9/9，NC-113 移除 worker 搜索调用后按预期失败，并补充了酷我结果行远程播放分支的隔离断言；M85 点击隔离守卫也已稳固。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、完整 `npm run verify` 与 `git diff --check` 通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，`--self-check` 通过。
+- 未做真实酷我联网/窗口/安装/设备验收；M89 已在后续批次接通播放与 authst 安全存取。
 
 ## 后续
 
