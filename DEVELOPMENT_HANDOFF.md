@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87 共 37 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88 共 38 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -28,7 +28,7 @@ M50 落地 100% 纯 Rust 独立桌面应用宿主 `crates/aurora-app`，直接�
 - `crates/aurora-audio`：本地解码、PCM 队列、Windows WASAPI shared 输出边界、QMC2 解密、ReplayGain DSP 参数边界、远程播放格式协商与缓冲水位 shadow session。
 - `crates/aurora-library`：SQLite 曲库 schema、歌单和曲目 CRUD、FTS5 搜索。
 - `crates/aurora-player`：播放会话状态机。
-- `crates/aurora-app/src/remote_audio.rs`：酷狗单曲 getUrl 解析、HTTPS 逐跳重定向校验、256 MiB 上限、64 KiB 首段缓冲后渐进写入 `StreamCache` 并接入远程 `NativeAudioSink`（M86/M87）。
+- `crates/aurora-app/src/remote_audio.rs`：酷狗单曲 getUrl 解析、HTTPS 逐跳重定向校验、256 MiB 上限、64 KiB 首段缓冲后渐进写入 `StreamCache` 并接入远程 `NativeAudioSink`（M86/M87）。M88 已接酷我在线搜索，但尚未接播放。
 - `crates/aurora-native`：Electron N-API 适配层。
 - `src-tauri`：独立 Rust/Tauri 验证壳。
 
@@ -352,11 +352,17 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - M87 守卫 9/9。NC-111 移除 `stream_audio` 接线后守卫按预期失败；NC-112 将失败清理的 `rposition` 退回 `position` 后守卫按预期失败；两条变异都已恢复。`aurora-app` 65 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、`x86_64-pc-windows-msvc` target check、完整 `npm run verify`、Rust NSIS 构建与 `--self-check` 均通过。包 3,719,656 B，SHA-256 `c8604213fad2cebcf68d905c70b6e54b44289efc8932dc7e6d4f8b15bb0b8a86`。
 - 边界：未安装验收、未做真实窗口点击或设备听音。取消不能打断同步 ureq 阻塞读；`timeout_read` 为 20 秒，持续滴流可能延长等待。当前只有酷狗在线；未知密钥加密流拒绝；不支持 Range 快速 seek；账号/同步与 Electron 曲库迁移未完成。
 
+## 2026-11-01 Rust app 酷我在线搜索批（事实记录，M88）
+
+- M88 将搜索页酷我 tab 接到 `search.kuwo.cn/r.s`，以 `parse_kw_track` 解析结果和音质，限制 2 MiB 响应，设置网络超时并展示风控/错误状态；请求在后台线程执行，generation/query/tab 检查丢弃过期结果。酷我搜索 DTO 独立于本地播放队列，结果点击不会误进模拟播放。当前展示第一页最多 30 条，没有翻页和在线播放。
+- M88 守卫 8/8，NC-113 移除隔离 worker 的 `search_kw` 调用后按预期失败；同时稳固 M85 酷狗播放隔离守卫。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy（`--all-targets --locked -- -D warnings`）、Windows MSVC target check、完整 `npm run verify` 与 `git diff --check` 均通过。NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，版本检查和 `--self-check` 通过。
+- 边界：没有对真实酷我服务做联网探测，未启动窗口做点击/视觉验收，未安装 M88 包或确认设备出声。M89 播放要接自建 getUrl 后端；Rust 当前 `authst` 为空，而 Electron 会带凭证。后端 `ekey` 的实际格式尚未确认，不应仅凭字段名使用现有 QQ QMC2 解密器。
+
 ## 下一步建议
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 37 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 38 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗在线搜索展示；M86 接通酷狗单曲播放；M87 完成首段缓冲后渐进播放。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与安装器安装验收、Electron 曲库迁移、其他在线 Provider、账号/同步仍未完成或验收。当前顺序下载不支持 Range 快速 seek，未知密钥加密流拒绝播放；完整 Rust 替代版尚未完成。取消不能打断同步 ureq 阻塞读，20 秒 `timeout_read` 在持续滴流时可能延长等待；完整证据与验证见报告 §4.22-§4.36。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗搜索展示；M86 接通酷狗单曲播放；M87 完成酷狗首段缓冲后渐进播放；M88 接通酷我搜索结果展示。下一纵切为 M89 酷我单曲播放：Electron 使用自建 getUrl 后端和 authst 凭证，Rust 当前 resolver 的 authst 为空；响应 ekey 也须先确认格式，不能默认视作 QMC2。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与 Rust 安装器安装验收、Electron 曲库/设置迁移、QQ/网易云等 Provider、账号/同步仍未完成或验收。当前远程顺序流不支持 Range 快速 seek，未知密钥加密流拒绝播放；完整 Rust 替代版尚未完成。取消不能打断同步 ureq 阻塞读，20 秒 `timeout_read` 在持续滴流时可能延长等待；完整证据与验证见报告 §4.22-§4.37。
 
 ### 1. 批次 U：
 

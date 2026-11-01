@@ -208,6 +208,11 @@
 - M87 守卫 9/9；NC-111 移除 `stream_audio` 接线、NC-112 将失败清理从 `rposition` 退回 `position`，均按预期失败并恢复。`aurora-app` 65 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、`x86_64-pc-windows-msvc` target check、完整 `npm run verify`、Rust NSIS 构建与 `--self-check` 均通过。包 3,719,656 B，SHA-256 `c8604213fad2cebcf68d905c70b6e54b44289efc8932dc7e6d4f8b15bb0b8a86`。
 - 未安装验收、未真实窗口点击或设备听音。取消不能打断同步 ureq 阻塞读，`timeout_read` 为 20 秒但持续滴流可能延长等待；仅酷狗在线，未知密钥加密流拒绝，不支持 Range 快速 seek，账号/同步与 Electron 曲库迁移未完成。
 
+## 2026-11-01 Rust app 酷我在线搜索（M88）
+- Rust 搜索页酷我 tab 接入 `search.kuwo.cn/r.s`，复用 `parse_kw_track`，展示独立结果与音质；请求有超时和 2 MiB 响应上限，后台执行，风控与错误可见，过期响应不会覆盖新查询。结果行不进入本地模拟播放队列；当前只展示第一页最多 30 首，不含在线播放。
+- M88 守卫 8/8，NC-113 移除 worker 搜索调用后按预期失败；M85 点击隔离守卫也已稳固。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、完整 `npm run verify` 与 `git diff --check` 通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，`--self-check` 通过。
+- 未做真实酷我联网/窗口/安装/设备验收。下一步接酷我播放前需处理 Electron `authst` 凭证到 Rust 的安全接入，并确认 getUrl 返回的 `ekey` 格式；当前 Rust 只对 QQ QMC2 有已知解密支持。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

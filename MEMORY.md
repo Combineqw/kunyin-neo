@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.88 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.89 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -121,6 +121,12 @@
 - 验证：代码提交 `1a005bc`；M86 守卫 7/7，`aurora-app` 62 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、Windows MSVC target check、`--self-check` 与完整 `npm run verify` 均通过。NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
 - 负向对照：NC-110 在守卫创建的隔离 fixture 中替换 `resolve_kugou_url(` 调用，子进程按预期退出 1；fixture 自动清理，真实工作树没有被变异。
 - 边界：未做真实窗口点击/视觉验收、未安装 NSIS 包、未确认真实设备出声；整首下载完成后才播放。其他 Provider、账号/同步和 Electron 曲库迁移仍未完成，完整 Rust 替代版尚未完成。
+
+◆ M88 Rust app 酷我在线搜索 (KuWo Online Search in Rust App)（2026-11-01，事实与回执）
+- 起因：Rust 搜索页虽有酷我来源标签，但此前切换后没有酷我在线请求，只有酷狗搜索接入在线结果。
+- 修法：调用 `search.kuwo.cn/r.s` 并复用 `parse_kw_track`，加连接/读/写超时和 2 MiB 响应限制；独立 DTO 与状态，后台线程回投完成事件，通过 generation/query/tab 丢弃过期结果；风控空结果、HTTP/JSON 错误可见，酷我行点击不会进本地模拟播放队列。只展示第一页最多 30 条，未加翻页或播放。
+- 验证：M88 守卫 8/8；NC-113 在隔离 fixture 移除 `search_kw` 调用后按预期失败。稳固 M85 守卫的酷狗播放分支断言。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy（`--all-targets --locked -- -D warnings`）、Windows MSVC target check、完整 `npm run verify`、`git diff --check` 均通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，版本检查与 `--self-check` 通过。
+- 边界：未对酷我服务做真实网络探测、未启动窗口验证绘制/点击、未安装或确认设备出声。下一步 M89 酷我播放需要接自建 getUrl 后端并安全处理 Electron `authst`；返回 `ekey` 格式待确认，不能因字段名直接套用仅确认用于 QQ QMC2 的解密器。
 
 ◆ M87 Rust app 酷狗首段缓冲渐进播放 (Progressive KuGou Playback After Initial Buffer in Rust App)（2026-11-01，事实与回执）
 - 起因：M86 必须等单曲完整下载后才创建 sink，首播等待时间会随文件长度增加。
