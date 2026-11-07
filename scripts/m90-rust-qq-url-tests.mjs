@@ -15,7 +15,8 @@ function between(source, startMarker, endMarker) {
 }
 
 // 文档注释在函数之上，切片必须从注释起，才能一并校验限制说明。
-const resolver = between(remote, '/// QQ 音乐高音质普遍返回 ekey 加密流', 'fn resolve_backend_url(')
+const resolver = between(remote, '/// QQ 音乐高音质普遍返回 ekey 加密流', 'fn resolve_qq_url_at_endpoint(')
+const resolverImpl = between(remote, 'fn resolve_qq_url_at_endpoint(', 'fn resolve_backend_url(')
 const backend = between(remote, 'fn resolve_backend_url(', 'pub fn download_audio(')
 // 定义在调用点之后，所以锚定行首，避免命中 resolve_backend_url 里的调用。
 const parser = between(remote, '\nfn parse_remote_resolve_response(', '\nfn validate_http_url(')
@@ -32,33 +33,34 @@ const checks = [
   ],
   [
     'QQ resolver accepts alphanumeric mids but rejects empty, short, long, and punctuated ones',
-    resolver.includes('music_id.len() < 8') &&
-      resolver.includes('music_id.len() > 32') &&
-      resolver.includes('byte.is_ascii_alphanumeric()') &&
-      !resolver.includes('byte.is_ascii_digit()') &&
-      resolver.includes('QQ 音乐歌曲 ID 无效'),
+    // 校验体在 at_endpoint 里，包装函数只有转发——断言必须打在实际实现上。
+    resolverImpl.includes('music_id.len() < 8') &&
+      resolverImpl.includes('music_id.len() > 32') &&
+      resolverImpl.includes('byte.is_ascii_alphanumeric()') &&
+      !resolverImpl.includes('byte.is_ascii_digit()') &&
+      resolverImpl.includes('QQ 音乐歌曲 ID 无效'),
   ],
   [
     'QQ resolver rejects an empty quality and enforces the shared authst size limit',
-    resolver.includes('QQ 音乐音质档不能为空') &&
-      resolver.includes('crate::credential_store::MAX_CREDENTIAL_BYTES') &&
-      resolver.includes('QQ 音乐凭证长度超出限制'),
+    resolverImpl.includes('QQ 音乐音质档不能为空') &&
+      resolverImpl.includes('crate::credential_store::MAX_CREDENTIAL_BYTES') &&
+      resolverImpl.includes('QQ 音乐凭证长度超出限制'),
   ],
   [
     'QQ resolver dispatches to the shared getUrl backend with platform "qq" and label "QQ音乐"',
-    resolver.includes('resolve_backend_url(endpoint, "qq", music_id, quality_id, authst, "qq", "QQ音乐")') &&
-      !resolver.includes('"qqc"') &&
-      !resolver.includes('"wyy"') &&
-      !resolver.includes('"kuwo"') &&
+    resolverImpl.includes('resolve_backend_url(endpoint, "qq", music_id, quality_id, authst, "qq", "QQ音乐")') &&
+      !resolverImpl.includes('"qqc"') &&
+      !resolverImpl.includes('"wyy"') &&
+      !resolverImpl.includes('"kuwo"') &&
       backend.includes('.redirects(0)') &&
       backend.includes('.send_bytes(&body)') &&
       backend.includes('error.replace(authst, "[已隐藏]")'),
   ],
   [
     'QQ resolver documents the encrypted-stream limit instead of silently claiming full quality support',
-    resolver.includes('ekey') &&
-      resolver.includes('isEncrypt') &&
-      resolver.includes('parse_remote_resolve_response') &&
+    // 整句锚定：只有这几个词同时出现在这句里才算文档还在，改词或改断行都会红。
+    resolver.includes('/// isEncrypt=true 或 ekey 非空一律拒绝') &&
+      resolver.includes('/// QQ 音乐高音质普遍返回 ekey 加密流') &&
       parser.includes('encryptionInfo') &&
       parser.includes('加密流'),
   ],
@@ -72,9 +74,9 @@ const checks = [
   ],
   [
     'No dead-code suppression or TODO left behind in the new resolver',
-    !resolver.includes('allow(dead_code)') &&
-      !resolver.includes('TODO') &&
-      !resolver.includes('FIXME'),
+    !(resolver + resolverImpl).includes('allow(dead_code)') &&
+      !(resolver + resolverImpl).includes('TODO') &&
+      !(resolver + resolverImpl).includes('FIXME'),
   ],
 ]
 

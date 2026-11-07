@@ -56,10 +56,12 @@ const wyResolver = between(
   'pub fn resolve_wy_url(',
   'fn resolve_wy_url_at_endpoint(',
 )
+// 终点必须收在 QQ resolver 之前：否则切片会顺带含进 resolve_qq_url 与它的
+// at_endpoint，酷我与 QQ 都能满足 MAX_CREDENTIAL_BYTES，删掉网易云那份仍绿。
 const wyResolverInner = between(
   remoteAudio,
   'fn resolve_wy_url_at_endpoint(',
-  'fn resolve_backend_url(',
+  'pub fn resolve_qq_url(',
 )
 
 const checks = [

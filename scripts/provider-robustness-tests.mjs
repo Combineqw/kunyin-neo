@@ -221,7 +221,8 @@ console.log('6. D-4：wy.getArtistSongs 不再把 json.more 当 hasNext...')
   const fn = src.slice(start, src.indexOf('supportsArtistAlbums', start))
 
   assert.equal(fn.indexOf('json.more'), -1, '不得再用 json.more 作为 hasNext')
-  assert.ok(fn.indexOf('hasNext: false') > 0, 'hasNext 必须恒定 false（该接口无法翻页）')
+  // 该函数里注释也写了「恒定 hasNext: false」，必须锚到真正的 return 语句。
+  assert.match(fn, /return \{ source: 'wy', hasNext: false,/, 'hasNext 必须恒定 false（该接口无法翻页）')
   assert.ok(fn.indexOf('/api/v1/artist/top/song') > 0, '接口路径应保持不变')
 }
 

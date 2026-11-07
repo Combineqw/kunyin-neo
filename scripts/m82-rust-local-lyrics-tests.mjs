@@ -95,7 +95,8 @@ check(
 check(
   'desktop lyric timer refreshes an empty frame when no line is active',
   playbackTimer.includes('active.map(|line| line.text.as_str()).unwrap_or_default()') &&
-    playbackTimer.includes('refresh_desktop_lyric(frame)'),
+    // 正则而非子串：既容忍 rustfmt 在调用处换行，也不会被 refresh_desktop_lyric_v2 蒙混。
+    /refresh_desktop_lyric\s*\(/.test(playbackTimer),
 )
 check(
   'lyric view empty-state helper is covered for empty and nonempty lines',

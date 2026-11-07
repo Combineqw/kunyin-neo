@@ -109,7 +109,8 @@ const paintWindow = slice(window, 'unsafe fn paint_window(', 'paint_window')
 const playerBar = between(
   window,
   'let curr_track = app.and_then(',
-  'DrawTextW(mem_dc, to_wide(&artist_or_error).as_ptr(), -1, &mut a_name_rect,',
+  // 不能拿整行 DrawTextW 当终点：该行 123 列，rustfmt 一拆行整段切片就变空。
+  'to_wide(&artist_or_error).as_ptr()',
   'player_bar',
 )
 
@@ -398,7 +399,9 @@ const checks = [
       wyProvider.includes('pub fn search_wy(') &&
       remote.includes('pub fn resolve_qq_url(') &&
       remote.includes('pub fn resolve_wy_url(') &&
-      !production.split('#[cfg(test)]')[0].includes('unwrap()'),
+      // state.rs 的 #[cfg(test)] 在文件末尾，切成两段分别检查；window.rs 没有该标记，必须整份检查。
+      !state.split('#[cfg(test)]')[0].includes('unwrap()') &&
+      !window.includes('unwrap()'),
   ],
 ]
 

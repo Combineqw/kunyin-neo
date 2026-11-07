@@ -81,7 +81,9 @@ const kgClickBranch = clickBranch(
 const kwClickBranch = clickBranch(
   handleClick,
   'if app.state.search_source_tab == SearchSourceTab::Kw {',
-  '// Results rows',
+  // 终点必须收在 QQ 分支之前：'// Results rows' 在 QQ/WY 分支之后 23816 字符处，
+  // 会让 KW 切片同时含进 QQ 与 WY 两段（各带一个 return; 与 begin_*_playback）。
+  'if app.state.search_source_tab == SearchSourceTab::Qq {',
   'begin_kw_playback(row_idx)',
   'kw_click_branch',
 )

@@ -13,7 +13,9 @@ function between(source, startMarker, endMarker) {
 }
 
 const playbackTrait = between(state, 'pub trait LocalPlaybackBackend: Send {', 'impl LocalPlaybackBackend for NativePlaybackEngine')
-const playbackImpl = between(state, 'impl LocalPlaybackBackend for NativePlaybackEngine {', '\n}\n\n#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]')
+// 终点收在本文件下一个 impl 处：否则 NativeAudioSink 的 set_equalizer 也会被吞进来，
+// 删掉 NativePlaybackEngine 那份仍绿。
+const playbackImpl = between(state, 'impl LocalPlaybackBackend for NativePlaybackEngine {', 'impl LocalPlaybackBackend for NativeAudioSink')
 const playbackStart = between(state, 'fn start_local_playback_in_queue_with_lyrics(', 'fn invalidate_kg_playback_request(')
 const preset = between(state, 'pub fn apply_eq_preset(', 'pub fn set_search_tab(')
 const engineImpl = between(audio, 'impl NativePlaybackEngine {', '\n}\n\nimpl Drop for NativePlaybackEngine')
@@ -52,6 +54,7 @@ check(
 check(
   'decoded PCM is equalized before resampling and reaches the output queue',
   worker.includes('equalizer.process_interleaved(&mut samples[start..])') &&
+    worker.indexOf('equalizer.process_interleaved(&mut samples[start..])') > -1 &&
     worker.indexOf('equalizer.process_interleaved(&mut samples[start..])') < worker.indexOf('resample_interleaved(') &&
     worker.includes('queue.push_interleaved(&converted)'),
 )
@@ -64,6 +67,7 @@ check(
 check(
   'new local playback receives the current equalizer settings before playback starts',
   playbackStart.includes('backend.set_equalizer(self.dsp.enabled, self.dsp.bands)') &&
+    playbackStart.indexOf('backend.set_equalizer(') > -1 &&
     playbackStart.indexOf('backend.set_equalizer(') < playbackStart.indexOf('backend.play()'),
 )
 check(

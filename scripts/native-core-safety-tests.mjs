@@ -221,7 +221,12 @@ check('commit / abort 从摘走的句柄里 take 出会话', () => {
 check('id 回绕跳过已占用 id，不再 checked_add 直接回 1', () => {
   assert.match(nativeRs, /let occupied: Vec<u64> = downloads\(\)/)
   assert.match(nativeRs, /if !occupied\.contains\(&candidate\) \{/)
-  const downloadIdFn = nativeRs.slice(nativeRs.indexOf('fn next_download_id'), nativeRs.indexOf('fn next_qmc2_stream_id'))
+  const downloadIdStart = nativeRs.indexOf('fn next_download_id')
+  assert.ok(downloadIdStart > 0, '应能定位 next_download_id')
+  const downloadIdFn = nativeRs.slice(downloadIdStart, nativeRs.indexOf('fn next_qmc2_stream_id'))
+  // 正向断言必须在函数体内：只断言「没有 checked_add(1)」的话，改成直接回绕到 1 也能过。
+  assert.match(downloadIdFn, /if !occupied\.contains\(&candidate\) \{/, '回绕必须在 next_download_id 内查占用')
+  assert.match(downloadIdFn, /Err\(napi::Error::from_reason\(/, '占用满了必须报错而不是撞号')
   assert.doesNotMatch(downloadIdFn, /checked_add\(1\)/, '下载 id 回绕必须查占用，不能直接回绕到 1')
 })
 check('桌面歌词帧不再写死字重/阴影/描边', () => {

@@ -59,7 +59,15 @@ check('Read 只在已知 total_length 且游标到达时才返回 Ok(0)', () => 
     2,
     '只有「空缓冲区」与「已知终点」两处可以返回 Ok(0)'
   )
-  assert.ok(readImpl.indexOf('buf.is_empty()') < readImpl.indexOf('Ok(0)'))
+  // 顺序断言必须先证明左侧存在，否则 needle 消失时 -1 < n 恒真。
+  const emptyCheck = readImpl.indexOf('buf.is_empty()')
+  assert.ok(emptyCheck > -1, 'Read 必须先处理空缓冲区')
+  assert.ok(emptyCheck < readImpl.indexOf('Ok(0)'), '空缓冲区分支必须先于终点分支')
+  assert.match(
+    readImpl.slice(emptyCheck, emptyCheck + 80),
+    /return Ok\(0\);/,
+    '空缓冲区分支自己就要返回 Ok(0)，不能顺手把未知 total_length 也算成 EOF'
+  )
 })
 
 check('未缓冲的空洞返回 WouldBlock 而不是 Ok(0)', () => {
