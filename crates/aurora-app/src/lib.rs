@@ -13,6 +13,8 @@ pub mod components;
 pub mod window;
 pub mod desktop_lyric_window;
 pub mod provider_search;
+pub mod provider_qq;
+pub mod provider_wy;
 pub mod remote_audio;
 pub mod credential_store;
 

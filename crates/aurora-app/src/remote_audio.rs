@@ -88,6 +88,35 @@ fn resolve_kuwo_url_at_endpoint(
     resolve_backend_url(endpoint, "kuwo", music_id, quality_id, authst, "kw", "酷我")
 }
 
+pub fn resolve_wy_url(
+    music_id: &str,
+    quality_id: &str,
+    authst: &str,
+) -> Result<ResolvedKugouUrl, String> {
+    resolve_wy_url_at_endpoint(GET_URL_ENDPOINT, music_id, quality_id, authst)
+}
+
+fn resolve_wy_url_at_endpoint(
+    endpoint: &str,
+    music_id: &str,
+    quality_id: &str,
+    authst: &str,
+) -> Result<ResolvedKugouUrl, String> {
+    let music_id = music_id.trim();
+    let quality_id = quality_id.trim();
+    if music_id.is_empty() || !music_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("网易云歌曲 ID 无效".to_string());
+    }
+    if quality_id.is_empty() {
+        return Err("网易云音质档不能为空".to_string());
+    }
+    if authst.len() > crate::credential_store::MAX_CREDENTIAL_BYTES {
+        return Err("网易云凭证长度超出限制".to_string());
+    }
+
+    resolve_backend_url(endpoint, "wyy", music_id, quality_id, authst, "wy", "网易云")
+}
+
 fn resolve_backend_url(
     endpoint: &str,
     platform: &str,
@@ -651,6 +680,43 @@ mod tests {
         let error =
             resolve_kuwo_url_at_endpoint("not a URL", "123", "flac", &max_length).unwrap_err();
         assert!(!error.contains("凭证长度超出限制"));
+    }
+
+    #[test]
+    fn wy_resolver_rejects_invalid_ids_and_oversized_authst() {
+        assert!(resolve_wy_url("", "flac", "").is_err());
+        assert!(resolve_wy_url("509781655x", "flac", "").is_err());
+        assert!(resolve_wy_url("50978165 5", "flac", "").is_err());
+        assert!(resolve_wy_url("509781655", " ", "").is_err());
+
+        let too_long = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES + 1);
+        let error = resolve_wy_url_at_endpoint("not a URL", "509781655", "flac", &too_long)
+            .unwrap_err();
+        assert!(error.contains("凭证长度超出限制"));
+
+        let max_length = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES);
+        let error =
+            resolve_wy_url_at_endpoint("not a URL", "509781655", "flac", &max_length).unwrap_err();
+        assert!(!error.contains("凭证长度超出限制"));
+    }
+
+    #[test]
+    fn wy_resolver_sends_platform_id_quality_and_authst_without_logging_them() {
+        let (endpoint, request_rx, server) =
+            serve_get_url_response(r#"{"code":200,"url":"https://cdn.example/wy.flac"}"#);
+        let resolved =
+            resolve_wy_url_at_endpoint(&endpoint, "509781655", "flac", "test-authst-secret")
+                .unwrap();
+        assert_eq!(resolved.url.as_str(), "https://cdn.example/wy.flac");
+        assert_eq!(resolved.quality_id, "flac");
+        assert_eq!(resolved.provider_label, "网易云");
+
+        let request: Value = serde_json::from_slice(&request_rx.recv().unwrap()).unwrap();
+        assert_eq!(request["platform"], "wyy");
+        assert_eq!(request["musicId"], "509781655");
+        assert_eq!(request["quality"], "flac");
+        assert_eq!(request["authst"], "test-authst-secret");
+        server.join().unwrap();
     }
 
     #[test]

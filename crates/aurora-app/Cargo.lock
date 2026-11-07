@@ -50,6 +50,8 @@ dependencies = [
  "aurora-core",
  "aurora-library",
  "aurora-player",
+ "base64",
+ "ring",
  "rusqlite",
  "serde",
  "serde_json",
