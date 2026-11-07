@@ -9,7 +9,7 @@
 - 分支：`master`
 - M50 工作内容：100% 纯 Rust 原生 GUI 与独立宿主架构（Pure Rust Native GUI Architecture & Native Audio Session Takeover）
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89 共 39 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90（含 provider 与接线两段，见 §4.39），共 39 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 技术栈：100% 纯 Rust 独立桌面应用（`crates/aurora-app`）、Symphonia 音频解码、WASAPI 独占/共享输出、10 段 Biquad IIR 均衡器、SQLite WAL + FTS5、Lofty 音频标签、Apple HIG 规范系统
 - 终极形态战略决策：彻底弃用 Web / WebView 运行时（不采用 Tauri，走向 100% 纯 Rust 原生 GUI 与音频引擎，发布形态采用 NSIS 现代化安装程序，杜绝单文件版）
@@ -366,19 +366,21 @@ cargo check --manifest-path src-tauri/Cargo.toml
 - 代码提交 `fbeb5e7`。当前验证：`npm run verify` 退出 0；`cargo test --locked --manifest-path crates/aurora-app/Cargo.toml` 为 86 个库测试 + 3 个入口测试通过；Clippy（`--all-targets --locked -- -D warnings`）、`x86_64-pc-windows-msvc` target check、M88 9/9、M89 8/8、`git diff --check` 均通过。`cargo` 通过显式 `C:\Users\Administrator\.cargo\bin\cargo.exe` 调用，本机 PATH 未提供 `cargo` 命令。
 - 边界：没有真实酷我服务、authst/getUrl 契约、Rust 窗口点击/视觉、Rust 安装器安装或设备听音验收；未知加密流拒播，顺序流不支持 HTTP Range 快速 seek。完整 Rust 替代版、账号/同步、Electron 曲库与设置迁移、QQ/网易云等其它在线 Provider 仍未完成。
 
-## 2026-11-01 Rust app QQ 音乐与网易云搜索 provider（事实记录，M90）
+## 2026-11-01 Rust app QQ 音乐与网易云搜索与播放接线（事实记录，M90）
 
 - M90 把 Electron 侧已有的 QQ 音乐与网易云搜索能力落到 Rust：`provider_qq.rs` 用 TS 同源 zzc 签名（SHA1 → 索引表取位 → 异或扰码 → 去 `/+= ` 的 base64 → 整体小写）请求 `u6.y.qq.com/cgi-bin/musics.fcg`，载荷为 `DoSearchForQQMusicDesktop` 并带 37 字符 searchid；`provider_wy.rs` 走免加密端点 `music.163.com/api/search/get`（eapiPost 需要 AES-128-ECB + MD5 + 持久 deviceId，本轮未实现），查询串交给 `url` crate 编码。
 - 两个 provider 都复用 `aurora_core` 的 provider 解析器，设 5s 连接 / 15s 读取 / 5s 写入超时、2 MiB 响应上限与 1..=100 页大小前置守卫；`has_next` 按各自响应形状判定（QQ 响应没有 total，用页满；网易云用 `songCount`）。`remote_audio.rs` 新增 `resolve_wy_url`，校验纯数字歌曲 ID、非空质量档与 authst 长度上限后固定 `platform=wyy`。
 - `scripts/m90-rust-qq-sign-tests.mjs` 14/14 与 `scripts/m90-rust-wy-search-tests.mjs` 19/19 均接入 `test:safety`；负向对照 NC-115（去掉请求签名）、NC-116（把索引 40 改成 39）、NC-117（`platform` 写成 `wy`）、NC-118（改用 eapi 端点）、NC-119（回退成 QQ 页满分页）全部在隔离 fixture 中按预期变红并自动清理。
 - 代码提交 `1090ad8`。当前验证：`npm run verify` 退出 0；`cargo test --locked --manifest-path crates/aurora-app/Cargo.toml` 为 105 个库测试 + 3 个入口测试通过；Clippy（`--all-targets --locked -- -D warnings`）、M88 9/9、M89 8/8、M90 14/14 + 19/19、`git diff --check` 均通过。`cargo` 通过显式 `C:\Users\Administrator\.cargo\bin\cargo.exe` 调用，本机 PATH 未提供 `cargo` 命令。
-- 边界：两个 provider 刻意不接入 UI，搜索页仍只有酷狗/酷我；网易云 resolver 只到 `resolve_wy_url`，未接窗口播放；未重建 NSIS 包，未做真实窗口点击/视觉或设备出声验收；eapi 加密与登录态接口仍未实现。
+- 接线（M90 后半）：`state.rs` 增加 qq_/wy_ 各六个播放槽位、`invalidate_qq/wy_playback_request`（并接进 `invalidate_remote_playback_requests`）、四路 `has_remote_track()`、`clear_remote_playback_errors()`、`begin/apply/finish_qq|wy_playback`、独立哈希域的 `stable_qq|wy_track_id`（FNV-1a 分别预混 `"qq"`/`"wy"`，避免与酷我纯数字 ID 撞号）；`play_queue_index`、`next_track`、`previous_track`、`toggle_play_pause` 的 `remote_ended` 与 `stop_playback` 统一改走 `has_remote_track()`（前两者为借用检查把判定提到 `local_playback.as_mut()` 之前）；`search()` 补两家搜索失效，写法和酷我一致（仅 loading 时取消），保证已起播的流不被搜索打断。`window.rs` 增加 `QqPlaybackEvent`/`WyPlaybackEvent`、`PENDING_QQ/WY_PLAYBACKS`、`WM_APP_QQ/WY_PLAYBACK_COMPLETE = 0x8009/0x800A` 与 wnd_proc 分派、`WM_DESTROY` 补 `KillTimer` 两个搜索定时器并清空四个新增队列、`start_qq|wy_playback` 后台 worker（逐档 `load_authst` → resolver → `stream_audio`）、`enqueue_*`（`PostMessageW` 失败用 `rposition` 撤销）与 `finish_*`；`handle_click` 补搜索框聚焦与标签切换的 50ms 定时器（四家互 `KillTimer`）并插入 QQ/网易云结果行分支，修掉「点结果行毫无反应」（原先落进本地兜底 `play_queue_at(filtered_search_results())`，本地曲库 `source` 恒为 `local`，过滤后长度为 0）；两个 painter 的总数行改成与酷我一致的三态，`paint_player_bar` 的错误链与 loading 文案扩到四家。
+- 接线验证：新增 `scripts/m90-rust-qq-wy-ui-playback-tests.mjs`（19 条断言 + 6 条内置隔离负向对照 = 25 项）与 `scripts/m90-rust-qq-url-tests.mjs`（9 项），分别接入 `test:m90:ui` / `test:m90:qq-url` 与 `test:safety` 链；`cargo test --locked` 133 个库测试 + 3 个入口测试、`cargo clippy --all-targets --locked -- -D warnings`（修掉 `state.rs` 两处 `assert_eq!(…, false)` 的 `clippy::bool-assert-comparison`）、`npm run verify` 退出 0 与 `git diff --check` 均通过；手动负向对照 NC-120…NC-126 全部先记录 `sha256`、注入退化、截取原始报错、逐字节还原后再核对哈希一致（NC-126 把单行 painter 调用拆回多行，复现了 M88 那两条 FAIL，证明根因就是字面 needle 被拆行）。
+- 边界：未重建 NSIS 包，未做真实窗口点击/视觉或设备出声验收；两家仍只展示第一页 30 条（`has_next` 只写不读、未接「加载更多」）；QQ 高音质多为 ekey 加密流被 `parse_remote_resolve_response` 一律拒播，可播档位受限；网易云仍走免加密端点，档位天花板为 hires/flac/320k/128k，无 master/atmos；eapi 加密与登录态接口仍未实现。
 
 ## 下一步建议
 
 基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 39 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
-M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗搜索展示；M86 接通酷狗单曲播放；M87 完成酷狗首段缓冲后渐进播放；M88 接通酷我搜索结果展示；M89 接通酷我单曲渐进播放和 authst 安全存取；M90 接通 QQ 音乐 zzc 签名搜索与网易云免加密搜索两个 provider（仅模块层，未接 UI）。下一步应优先做真实酷我/QQ/网易云服务与 Rust 窗口/安装器验收，再决定这两个新 provider 的搜索页接线、播放接线、账号同步、Electron 曲库与设置迁移和完整 Rust 替代版的切片顺序。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与 Rust 安装器安装验收、Electron 曲库/设置迁移、账号/同步仍未完成或验收。当前远程顺序流不支持 Range 快速 seek，未知密钥加密流拒绝播放；完整 Rust 替代版尚未完成。取消不能打断同步 ureq 阻塞读，20 秒 `timeout_read` 在持续滴流时可能延长等待；完整证据与验证见报告 §4.22-§4.38。
+M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗搜索展示；M86 接通酷狗单曲播放；M87 完成酷狗首段缓冲后渐进播放；M88 接通酷我搜索结果展示；M89 接通酷我单曲渐进播放和 authst 安全存取；M90 先接通 QQ 音乐 zzc 签名搜索与网易云免加密搜索两个 provider，随后完成这两个来源的搜索页接线与单曲播放接线（点击结果行即解析并渐进播放，失败落账可见）。下一步应优先做真实酷我/QQ/网易云服务与 Rust 窗口/安装器验收，再决定翻页（`has_next` 已有数据但没有入口）、账号同步、Electron 曲库与设置迁移和完整 Rust 替代版的切片顺序。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与 Rust 安装器安装验收、Electron 曲库/设置迁移、账号/同步仍未完成或验收。当前远程顺序流不支持 Range 快速 seek，未知密钥加密流拒绝播放；完整 Rust 替代版尚未完成。取消不能打断同步 ureq 阻塞读，20 秒 `timeout_read` 在持续滴流时可能延长等待；完整证据与验证见报告 §4.22-§4.38。
 
 ### 1. 批次 U：
 

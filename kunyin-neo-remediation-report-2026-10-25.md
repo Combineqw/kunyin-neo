@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89，共 39 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M89 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ、酷狗与酷我搜索、酷狗/酷我播放守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-114**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90（provider 与接线两段，见 §4.39），共 39 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M89 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ、酷狗与酷我搜索、酷狗/酷我播放守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-114**；M77、M78 未执行 NC。
 
 ---
 
@@ -826,6 +826,18 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：没有真实酷我服务、authst/checkAuth/getUrl 契约、Rust 窗口点击/视觉、Rust 安装器安装或设备听音验收；未知加密流拒播，顺序流不支持 HTTP Range 快速 seek。完整 Rust 替代版、账号/同步、Electron 曲库与设置迁移、QQ/网易云等其它在线 Provider 仍未完成。
 
+### 4.39 批次 M90 续（Rust app QQ 音乐与网易云搜索与播放接线）
+
+**起因**：M90 前一提交（`1090ad8`）只把 `provider_qq.rs` / `provider_wy.rs` 与 `resolve_wy_url` 做到模块层，搜索页的 QQ 音乐与网易云两个标签虽然有 painter 和定时器，却没有播放链路：`resolve_qq_url` / `resolve_wy_url` 除单元测试外零调用点，`start_qq_playback` / `QqPlaybackEvent` 全不存在；点 QQ 或网易云结果行会掉进 `handle_click` 的本地兜底 `play_queue_at(filtered_search_results(), row_idx)`，而本地曲库记录的 source 恒为 `local`，过滤后长度为 0，点击完全无反应。
+
+**实现**：
+- `crates/aurora-app/src/state.rs`：新增 `qq_playback_generation/loading/error`、`current_qq_track`、`qq_playback_pending_id`、`qq_playback_cancel` 与 `wy_` 同构六项；新增 `invalidate_qq_playback_request` / `invalidate_wy_playback_request` 并接进 `invalidate_remote_playback_requests`；抽出 `fn has_remote_track(&self) -> bool`（四路 `is_some()`）与 `fn clear_remote_playback_errors(&mut self)`；新增 `begin_qq_playback` / `begin_wy_playback`（先 drop 上一路本地/远程播放、清 queue、`player_session.stop()`，再校验 mid 形状 / 数字 ID 与非空 `quality_ids`）、`apply_qq_playback_started` / `apply_wy_playback_started`、`finish_qq_playback` / `finish_wy_playback`、`stable_qq_track_id` / `stable_wy_track_id`（FNV-1a 分别以 `"qq"`/`"wy"` 字节预混，避免与酷我的纯数字 ID 撞号）；`play_queue_index` / `next_track` / `previous_track` / `toggle_play_pause` 的 `remote_ended` / `stop_playback` 全部改用 `has_remote_track()`（为了借用检查，前两者先把结果提到 `local_playback.as_mut()` 之前）；`search()` 补 `invalidate_qq_search` / `invalidate_wy_search`，两者按酷我的条件式「仅 loading 时取消」写法，保证已起播的流不被搜索打断。
+- `crates/aurora-app/src/window.rs`：新增 `QqPlaybackEvent` / `WyPlaybackEvent` 与 `PENDING_QQ_PLAYBACKS` / `PENDING_WY_PLAYBACKS`；新增 `WM_APP_QQ_PLAYBACK_COMPLETE = 0x8009` / `WM_APP_WY_PLAYBACK_COMPLETE = 0x800A` 与 `wnd_proc` 分派；`WM_DESTROY` 补 `KillTimer` 两个搜索定时器并清空四个新增队列；新增 `start_qq_playback` / `start_wy_playback` 后台 worker（逐档 `load_authst` → resolver → `stream_audio` → Started/Finished 事件）、`enqueue_qq/wy_playback_event`（`PostMessageW` 失败时用 `rposition` 撤销入队）、`finish_qq/wy_playback`；`handle_click` 补搜索框聚焦与标签切换的 QQ/网易云 50ms 定时器、四家互 KillTimer，并在 `// Results rows` 之前插入两个结果行分支（`begin_*_playback` → `start_*_playback`，失败立刻 `finish_*(..., Err(error))`）；`paint_qq_search_rows` / `paint_wy_search_rows` 的总数行改成与酷我一致的三态（「正在获取播放地址…」/ 错误红字 / 首数），`paint_player_bar` 的错误链与 loading 文案扩到四家；`paint_window` 里 Kw/Qq/Wy 三处 painter 调用压回单行，恢复 M88 守卫依赖的字面 needle。
+
+**验证**：`cargo test --locked` 133 个库测试 + 3 个入口测试（较 M90 前一提交的 126 增加 7 个 QQ/网易云播放用例）；`cargo clippy --all-targets --locked -- -D warnings` 与 `git diff --check` 通过；新增 `scripts/m90-rust-qq-wy-ui-playback-tests.mjs`（19 条正向断言 + 6 条内置隔离负向对照，共 25 项）与 `scripts/m90-rust-qq-url-tests.mjs`（9 条）一并接入 `package.json` 的 `test:m90:ui` / `test:m90:qq-url` 与 `test:safety` 链；`npm run verify` 退出 0。手动负向对照 NC-120…NC-126 全部先记录 `sha256`、注入退化、截取原始报错、逐字节还原后再核对哈希一致。
+
+**边界**：未重建 Rust NSIS 包，未在真实窗口点击 QQ/网易云结果行、未做设备出声验收；两家仍只展示第一页 30 条（`has_next` 只写不读，未接「加载更多」）；QQ 高音质普遍返回 ekey 加密流被 `parse_remote_resolve_response` 一律拒播，实际可播档位受限；网易云仍走免加密端点，档位天花板为 hires/flac/320k/128k，不出现 master/atmos。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -940,6 +952,13 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-112 | M87 | 将窗口通知失败时的队列清理从 `rposition` 退回 `position` | M87 守卫按预期失败，「failed window notification removes only the newest queued event」断言变红 | fixture 恢复；共享工作树未保留变异 |
 | NC-113 | M88 | 在隔离 fixture 移除酷我搜索 worker 的 `search_kw(` 调用 | M88 守卫子进程按预期 `EXIT=1`，后台请求接线断言失败 | fixture 自动清理；共享工作树未受变异 |
 | NC-114 | M89 | 在隔离 fixture 移除窗口 worker 的 `resolve_kuwo_url(` 调用 | M89 守卫子进程按预期 `EXIT=1`，KuWo resolver 接线断言失败 | fixture 自动清理；共享工作树未受变异 |
+| NC-120 | M90 续 | `window.rs` 把 `app.state.begin_qq_playback(row_idx)` 改名成 `begin_qq_playback_v2` | `FAIL QQ result rows enter remote playback instead of the local queue fallback` + `FAIL anchor drift: qq_click_branch <- begin_qq_playback(row_idx)` | sha256 一致（还原后 `90e0368e57dbbd7aabbb914129e411c38b63cdf35d8c0662291e63ba8f55276d`） |
+| NC-121 | M90 续 | `window.rs` 把 `WM_APP_QQ_PLAYBACK_COMPLETE` 的处理串到 `apply_wy_playback_started` | `FAIL a QQ or WY completion is delivered back through its own window message` | sha256 一致 |
+| NC-122 | M90 续 | `window.rs` 让网易云 worker 走 `resolve_qq_url(` | `FAIL QQ and WY playback workers resolve URLs and stream off the UI thread` + `FAIL slice marker missing: start_wy_playback does not contain resolve_wy_url` | sha256 一致 |
+| NC-123 | M90 续 | `state.rs` 的 `has_remote_track()` 去掉 `current_wy_track.is_some()` | `FAIL every remote source is cancelled before a new remote or local track starts` + `FAIL slice marker missing: has_remote_track does not contain self.current_wy_track.is_some()` | sha256 一致 |
+| NC-124 | M90 续 | `window.rs` 把 QQ/网易云标签切过去的 `SetTimer(hwnd, TIMER_ID_QQ_SEARCH, 50, None)` 改成 `TIMER_ID_KG_SEARCH` | `FAIL focusing the search box and switching tabs schedule the QQ and WY search timers` | sha256 一致 |
+| NC-125 | M90 续 | `window.rs` 把 `unsafe fn start_qq_playback(` 改名成 `start_qq_playback_v2` | `FAIL anchor drift: start_qq_playback <- unsafe fn start_qq_playback(` | sha256 一致 |
+| NC-126 | M90 续 | `window.rs` 把 `paint_kw_search_rows(mem_dc, width, …)` 单行调用拆回多行 | `FAIL slice marker missing: paint_window does not contain paint_kw_search_rows(mem_dc,` + `FAIL KW tab has a dedicated result painter and loading, empty, and error states`（M88 9 passed / 2 failed） | sha256 一致 |
 
 ## 6. 我没做的项与理由
 

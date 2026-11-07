@@ -178,7 +178,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 5.3 负向对照（NC）与那条假绿的教训
 
-负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-100**。
+负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-126**。
 
 **NC-93 的教训（务必记住）**：第一次做 NC 时是**假绿**。测试数据邻点是 0，而 `0 + (7.25 - 0) * 1` 在 IEEE754 下恰好精确等于 `7.25`，所以把「精确频点直取」删掉也不变红。换成邻点 7 / 目标 1.23 之后才红。
 
@@ -213,14 +213,14 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新代码批 `48aa27b`（M74） |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交代码批 `1090ad8`（M90 provider 段），M90 接线段在 `346cddc` 之后的未提交工作树 |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
-| 已落库批次 | A…T 加 M70、M71、M72、M73、M74，共 **24** 个主题批次 |
+| 已落库批次 | A…T 加 M70 … M90，共 **39** 个主题批次（M90 分 provider 与接线两段，见报告 §4.39） |
 | 版本 | 1.1.0 |
-| 最近三个批次 | M72 LX 试听列表稀疏位置追加 / M73 备份写入失败传播 / M74 心动模式过期请求失效 |
+| 最近三个批次 | M88 酷我在线搜索 / M89 酷我单曲渐进播放与 authst 安全存取 / M90 QQ 音乐与网易云搜索与播放接线 |
 
-最近完成的三个批次摘要：
+最近完成的批次摘要（只到 M74；M75–M90 见报告 §4.24-§4.39）：
 
 - **M69（`03d9eae`）**：请求头兜底的 TS 实现按 Rust 重写。
 - **M70（`781c505`）**：均衡器文本导出的静默数据丢失。`serializeEqualizerApoText` 只遍历 `filters` 从不输出 `bands`，而 GraphicEQ 导入产生的 profile 只有 `bands`、`filters` 为空 → 导出 .txt 只有标题和 Preamp 两行 → 再导入十个频段全 0，**全程无报错**。修法：`filters` 为空时改发一行 `GraphicEQ: ` 曲线；同时补 Preamp 解析、单位词过滤（`3.5 dB` 不再被拆成两个数）、精确频点直取。新增 19 条守卫脚本，3 条 NC（NC-91/92/93）。
@@ -322,7 +322,7 @@ git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 | `DEVELOPMENT_HANDOFF.md` | 逐批事实记录、Rust 迁移地图、技术债、提交纪律 | 要知道「为什么这么改」 |
 | `MEMORY.md` | 里程碑账本（M 编号），决策与事实 | 要查某个 M 编号 |
 | `CHANGELOG.md` | 版本变更 | 对外说明 |
-| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：23 个 `### 4.x` 小节、NC-1…NC-100 | 要查某条缺陷的证据链 |
+| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：39 个 `### 4.x` 小节、NC-1…NC-126 | 要查某条缺陷的证据链 |
 
 **读文档的顺序**：本文件 → `DEVELOPMENT_HANDOFF.md` 的「当前基线」和最近三段事实记录 → 需要细节时再查报告对应小节。
 
