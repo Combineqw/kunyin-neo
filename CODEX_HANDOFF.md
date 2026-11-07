@@ -213,14 +213,14 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M90 收口：`1090ad8`（provider 段）→ `11ad83d`（接线段）→ `c4c2eb5`（记档）→ `e65bb37`（守卫切片收窄）；随后重建 Rust release 与 NSIS 包。M91（守卫脚本假绿加固）改动在工作树，见报告 §4.40 |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M90 收口：`1090ad8`（provider 段）→ `11ad83d`（接线段）→ `c4c2eb5`（记档）→ `e65bb37`（守卫切片收窄）；随后重建 Rust release 与 NSIS 包；M91（守卫脚本假绿加固，提交 `fb6f202` + 记档 `c31e2f1`，见报告 §4.40） |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
 | 已落库批次 | A…T 加 M70 … M91，共 **40** 个主题批次（M90 分 provider 与接线两段见报告 §4.39；M91 守卫脚本假绿加固见 §4.40） |
 | 版本 | 1.1.0 |
 | 最近三个批次 | M88 酷我在线搜索 / M89 酷我单曲渐进播放与 authst 安全存取 / M90 QQ 音乐与网易云搜索与播放接线 |
 
-最近完成的批次摘要（只到 M74；M75–M90 见报告 §4.24-§4.39）：
+最近完成的批次摘要（只到 M74；M75–M91 见报告 §4.24-§4.40）：
 
 - **M69（`03d9eae`）**：请求头兜底的 TS 实现按 Rust 重写。
 - **M70（`781c505`）**：均衡器文本导出的静默数据丢失。`serializeEqualizerApoText` 只遍历 `filters` 从不输出 `bands`，而 GraphicEQ 导入产生的 profile 只有 `bands`、`filters` 为空 → 导出 .txt 只有标题和 Preamp 两行 → 再导入十个频段全 0，**全程无报错**。修法：`filters` 为空时改发一行 `GraphicEQ: ` 曲线；同时补 Preamp 解析、单位词过滤（`3.5 dB` 不再被拆成两个数）、精确频点直取。新增 19 条守卫脚本，3 条 NC（NC-91/92/93）。
