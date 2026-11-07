@@ -75,6 +75,18 @@ pub mod win32 {
         result: Result<crate::provider_search::KwSearchResponse, String>,
     }
     static PENDING_KW_SEARCHES: Mutex<Vec<KwSearchCompletion>> = Mutex::new(Vec::new());
+    struct QqSearchCompletion {
+        generation: u64,
+        query: String,
+        result: Result<crate::provider_qq::QqSearchResponse, String>,
+    }
+    static PENDING_QQ_SEARCHES: Mutex<Vec<QqSearchCompletion>> = Mutex::new(Vec::new());
+    struct WySearchCompletion {
+        generation: u64,
+        query: String,
+        result: Result<crate::provider_wy::WySearchResponse, String>,
+    }
+    static PENDING_WY_SEARCHES: Mutex<Vec<WySearchCompletion>> = Mutex::new(Vec::new());
     enum KgPlaybackEvent {
         Started {
             generation: u64,
@@ -120,6 +132,52 @@ pub mod win32 {
     }
 
     static PENDING_KW_PLAYBACKS: Mutex<Vec<KwPlaybackEvent>> = Mutex::new(Vec::new());
+
+    enum QqPlaybackEvent {
+        Started {
+            generation: u64,
+            result_id: String,
+            audio: crate::remote_audio::StreamingAudio,
+        },
+        Finished {
+            generation: u64,
+            result_id: String,
+            result: Result<(), String>,
+        },
+    }
+
+    impl QqPlaybackEvent {
+        fn generation(&self) -> u64 {
+            match self {
+                Self::Started { generation, .. } | Self::Finished { generation, .. } => *generation,
+            }
+        }
+    }
+
+    static PENDING_QQ_PLAYBACKS: Mutex<Vec<QqPlaybackEvent>> = Mutex::new(Vec::new());
+
+    enum WyPlaybackEvent {
+        Started {
+            generation: u64,
+            result_id: String,
+            audio: crate::remote_audio::StreamingAudio,
+        },
+        Finished {
+            generation: u64,
+            result_id: String,
+            result: Result<(), String>,
+        },
+    }
+
+    impl WyPlaybackEvent {
+        fn generation(&self) -> u64 {
+            match self {
+                Self::Started { generation, .. } | Self::Finished { generation, .. } => *generation,
+            }
+        }
+    }
+
+    static PENDING_WY_PLAYBACKS: Mutex<Vec<WyPlaybackEvent>> = Mutex::new(Vec::new());
     static PENDING_AUTHST_RESULTS: Mutex<Vec<Result<(), String>>> = Mutex::new(Vec::new());
 
     fn kg_search_total_rect(width: i32) -> RECT {
@@ -134,12 +192,18 @@ pub mod win32 {
     const TIMER_ID_PLAYBACK: usize = 1001;
     const TIMER_ID_KG_SEARCH: usize = 1002;
     const TIMER_ID_KW_SEARCH: usize = 1003;
+    const TIMER_ID_QQ_SEARCH: usize = 1004;
+    const TIMER_ID_WY_SEARCH: usize = 1005;
     const WM_APP_DIRECTORY_SCAN_COMPLETE: u32 = 0x8001;
     const WM_APP_KG_SEARCH_COMPLETE: u32 = 0x8002;
     const WM_APP_KG_PLAYBACK_COMPLETE: u32 = 0x8003;
     const WM_APP_KW_SEARCH_COMPLETE: u32 = 0x8004;
     const WM_APP_KW_PLAYBACK_COMPLETE: u32 = 0x8005;
     const WM_APP_AUTHST_COMPLETE: u32 = 0x8006;
+    const WM_APP_QQ_SEARCH_COMPLETE: u32 = 0x8007;
+    const WM_APP_WY_SEARCH_COMPLETE: u32 = 0x8008;
+    const WM_APP_QQ_PLAYBACK_COMPLETE: u32 = 0x8009;
+    const WM_APP_WY_PLAYBACK_COMPLETE: u32 = 0x800A;
     const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
 
     struct ClipboardGuard;
@@ -220,6 +284,16 @@ pub mod win32 {
                     start_kw_search(hwnd);
                     return 0;
                 }
+                if wparam == TIMER_ID_QQ_SEARCH {
+                    KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                    start_qq_search(hwnd);
+                    return 0;
+                }
+                if wparam == TIMER_ID_WY_SEARCH {
+                    KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+                    start_wy_search(hwnd);
+                    return 0;
+                }
                 if wparam == TIMER_ID_PLAYBACK {
                     if let Ok(mut guard) = APP_INSTANCE.lock() {
                         if let Some(app) = guard.as_mut() {
@@ -277,6 +351,22 @@ pub mod win32 {
             }
             WM_APP_AUTHST_COMPLETE => {
                 finish_authst_validation(hwnd);
+                0
+            }
+            WM_APP_QQ_SEARCH_COMPLETE => {
+                finish_qq_search(hwnd, wparam as u64);
+                0
+            }
+            WM_APP_WY_SEARCH_COMPLETE => {
+                finish_wy_search(hwnd, wparam as u64);
+                0
+            }
+            WM_APP_QQ_PLAYBACK_COMPLETE => {
+                finish_qq_playback(hwnd, wparam as u64);
+                0
+            }
+            WM_APP_WY_PLAYBACK_COMPLETE => {
+                finish_wy_playback(hwnd, wparam as u64);
                 0
             }
             WM_KEYDOWN => {
@@ -339,6 +429,8 @@ pub mod win32 {
                 if handled_search_key {
                     queue_kg_search(hwnd, false);
                     queue_kw_search(hwnd, false);
+                    queue_qq_search(hwnd, false);
+                    queue_wy_search(hwnd, false);
                     InvalidateRect(hwnd, null(), 0);
                     return 0;
                 }
@@ -374,6 +466,8 @@ pub mod win32 {
                 }
                 queue_kg_search(hwnd, false);
                 queue_kw_search(hwnd, false);
+                queue_qq_search(hwnd, false);
+                queue_wy_search(hwnd, false);
                 0
             }
             WM_KILLFOCUS => {
@@ -415,6 +509,8 @@ pub mod win32 {
                 KillTimer(hwnd, TIMER_ID_PLAYBACK);
                 KillTimer(hwnd, TIMER_ID_KG_SEARCH);
                 KillTimer(hwnd, TIMER_ID_KW_SEARCH);
+                KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                KillTimer(hwnd, TIMER_ID_WY_SEARCH);
                 if let Ok(mut pending) = PENDING_KG_SEARCHES.lock() {
                     pending.clear();
                 }
@@ -422,6 +518,18 @@ pub mod win32 {
                     pending.clear();
                 }
                 if let Ok(mut pending) = PENDING_KW_PLAYBACKS.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_QQ_SEARCHES.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_WY_SEARCHES.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_QQ_PLAYBACKS.lock() {
+                    pending.clear();
+                }
+                if let Ok(mut pending) = PENDING_WY_PLAYBACKS.lock() {
                     pending.clear();
                 }
                 if let Ok(mut pending) = PENDING_AUTHST_RESULTS.lock() {
@@ -649,6 +757,46 @@ pub mod win32 {
         }
     }
 
+    unsafe fn queue_qq_search(hwnd: HWND, allow_unfocused: bool) {
+        let should_queue = APP_INSTANCE
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().map(|app| {
+                    matches!(&app.state.current_route, AppRoute::Search)
+                        && app.state.search_source_tab == SearchSourceTab::Qq
+                        && (allow_unfocused || app.state.search_focused)
+                })
+            })
+            .unwrap_or(false);
+        if should_queue {
+            KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+            SetTimer(hwnd, TIMER_ID_QQ_SEARCH, 300, None);
+        } else if !allow_unfocused {
+            KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+        }
+    }
+
+    unsafe fn queue_wy_search(hwnd: HWND, allow_unfocused: bool) {
+        let should_queue = APP_INSTANCE
+            .lock()
+            .ok()
+            .and_then(|guard| {
+                guard.as_ref().map(|app| {
+                    matches!(&app.state.current_route, AppRoute::Search)
+                        && app.state.search_source_tab == SearchSourceTab::Wy
+                        && (allow_unfocused || app.state.search_focused)
+                })
+            })
+            .unwrap_or(false);
+        if should_queue {
+            KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+            SetTimer(hwnd, TIMER_ID_WY_SEARCH, 300, None);
+        } else if !allow_unfocused {
+            KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+        }
+    }
+
     unsafe fn start_kg_search(hwnd: HWND) {
         let request = APP_INSTANCE.lock().ok().and_then(|mut guard| {
             guard.as_mut().and_then(|app| {
@@ -811,6 +959,172 @@ pub mod win32 {
             if let Ok(mut guard) = APP_INSTANCE.lock() {
                 if let Some(app) = guard.as_mut() {
                     app.state.apply_kw_search_result(
+                        generation,
+                        &completion.query,
+                        completion.result,
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn start_qq_search(hwnd: HWND) {
+        let request = APP_INSTANCE.lock().ok().and_then(|mut guard| {
+            guard.as_mut().and_then(|app| {
+                if !matches!(&app.state.current_route, AppRoute::Search) {
+                    return None;
+                }
+                app.state.begin_qq_search()
+            })
+        });
+        let Some((generation, query)) = request else {
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        };
+        InvalidateRect(hwnd, null(), 0);
+
+        let window_handle = hwnd as isize;
+        let worker_query = query.clone();
+        let worker = thread::Builder::new()
+            .name("qq-provider-search".to_string())
+            .spawn(move || {
+                let result = crate::provider_qq::search_qq(&worker_query, 0, 30);
+                let stored = PENDING_QQ_SEARCHES
+                    .lock()
+                    .map(|mut pending| {
+                        pending.push(QqSearchCompletion {
+                            generation,
+                            query: worker_query,
+                            result,
+                        });
+                    })
+                    .is_ok();
+                if !stored {
+                    return;
+                }
+                if unsafe {
+                    PostMessageW(
+                        window_handle as HWND,
+                        WM_APP_QQ_SEARCH_COMPLETE,
+                        generation as usize,
+                        0,
+                    )
+                } == 0
+                {
+                    if let Ok(mut pending) = PENDING_QQ_SEARCHES.lock() {
+                        pending.retain(|item| item.generation != generation);
+                    }
+                }
+            });
+        if let Err(error) = worker {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_qq_search_result(
+                        generation,
+                        &query,
+                        Err(format!("无法启动 QQ 音乐搜索：{error}")),
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn finish_qq_search(hwnd: HWND, generation: u64) {
+        let response = PENDING_QQ_SEARCHES.lock().ok().and_then(|mut pending| {
+            pending
+                .iter()
+                .position(|item| item.generation == generation)
+                .map(|index| pending.remove(index))
+        });
+        if let Some(completion) = response {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_qq_search_result(
+                        generation,
+                        &completion.query,
+                        completion.result,
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn start_wy_search(hwnd: HWND) {
+        let request = APP_INSTANCE.lock().ok().and_then(|mut guard| {
+            guard.as_mut().and_then(|app| {
+                if !matches!(&app.state.current_route, AppRoute::Search) {
+                    return None;
+                }
+                app.state.begin_wy_search()
+            })
+        });
+        let Some((generation, query)) = request else {
+            InvalidateRect(hwnd, null(), 0);
+            return;
+        };
+        InvalidateRect(hwnd, null(), 0);
+
+        let window_handle = hwnd as isize;
+        let worker_query = query.clone();
+        let worker = thread::Builder::new()
+            .name("wy-provider-search".to_string())
+            .spawn(move || {
+                let result = crate::provider_wy::search_wy(&worker_query, 0, 30);
+                let stored = PENDING_WY_SEARCHES
+                    .lock()
+                    .map(|mut pending| {
+                        pending.push(WySearchCompletion {
+                            generation,
+                            query: worker_query,
+                            result,
+                        });
+                    })
+                    .is_ok();
+                if !stored {
+                    return;
+                }
+                if unsafe {
+                    PostMessageW(
+                        window_handle as HWND,
+                        WM_APP_WY_SEARCH_COMPLETE,
+                        generation as usize,
+                        0,
+                    )
+                } == 0
+                {
+                    if let Ok(mut pending) = PENDING_WY_SEARCHES.lock() {
+                        pending.retain(|item| item.generation != generation);
+                    }
+                }
+            });
+        if let Err(error) = worker {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_wy_search_result(
+                        generation,
+                        &query,
+                        Err(format!("无法启动网易云搜索：{error}")),
+                    );
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn finish_wy_search(hwnd: HWND, generation: u64) {
+        let response = PENDING_WY_SEARCHES.lock().ok().and_then(|mut pending| {
+            pending
+                .iter()
+                .position(|item| item.generation == generation)
+                .map(|index| pending.remove(index))
+        });
+        if let Some(completion) = response {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    app.state.apply_wy_search_result(
                         generation,
                         &completion.query,
                         completion.result,
@@ -1143,6 +1457,306 @@ pub mod win32 {
         }
     }
 
+    unsafe fn start_qq_playback(
+        hwnd: HWND,
+        generation: u64,
+        track: crate::provider_qq::QqSearchResult,
+        cancelled: std::sync::Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let window_handle = hwnd as isize;
+        thread::Builder::new()
+            .name("qq-remote-playback".to_string())
+            .spawn(move || {
+                let mut last_error = "QQ 音乐结果没有可用音质档".to_string();
+                let mut started = false;
+                let mut result = Err(last_error.clone());
+                for quality in &track.quality_ids {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let resolved = match crate::credential_store::load_authst() {
+                        Ok(credential) => crate::remote_audio::resolve_qq_url(
+                            &track.id,
+                            quality,
+                            credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
+                        ),
+                        Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
+                    };
+                    match resolved {
+                        Ok(resolved) => {
+                            let stream_result = crate::remote_audio::stream_audio(
+                                &resolved,
+                                &format!("qq-{generation}"),
+                                &cancelled,
+                                |audio| {
+                                    if cancelled.load(Ordering::Acquire) {
+                                        return Err("QQ 音乐播放请求已取消".to_string());
+                                    }
+                                    enqueue_qq_playback_event(
+                                        window_handle as HWND,
+                                        QqPlaybackEvent::Started {
+                                            generation,
+                                            result_id: track.id.clone(),
+                                            audio,
+                                        },
+                                    )?;
+                                    started = true;
+                                    Ok(())
+                                },
+                            );
+                            match stream_result {
+                                Ok(()) => {
+                                    result = Ok(());
+                                    break;
+                                }
+                                Err(error) => {
+                                    last_error = error.clone();
+                                    result = Err(error);
+                                    if started {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            last_error = error.clone();
+                            result = Err(error);
+                        }
+                    }
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                if result.is_err() && !started {
+                    result = Err(last_error);
+                }
+                let _ = enqueue_qq_playback_event(
+                    window_handle as HWND,
+                    QqPlaybackEvent::Finished {
+                        generation,
+                        result_id: track.id,
+                        result,
+                    },
+                );
+            })
+            .map(|_| ())
+            .map_err(|error| format!("无法启动 QQ 音乐在线播放：{error}"))
+    }
+
+    unsafe fn enqueue_qq_playback_event(
+        hwnd: HWND,
+        event: QqPlaybackEvent,
+    ) -> Result<(), String> {
+        let generation = event.generation();
+        PENDING_QQ_PLAYBACKS
+            .lock()
+            .map_err(|_| "QQ 音乐播放事件队列不可用".to_string())?
+            .push(event);
+        if PostMessageW(
+            hwnd,
+            WM_APP_QQ_PLAYBACK_COMPLETE,
+            generation as usize,
+            0,
+        ) == 0
+        {
+            if let Ok(mut pending) = PENDING_QQ_PLAYBACKS.lock() {
+                if let Some(index) = pending
+                    .iter()
+                    .rposition(|item| item.generation() == generation)
+                {
+                    pending.remove(index);
+                }
+            }
+            return Err("QQ 音乐播放事件无法发送到窗口".to_string());
+        }
+        Ok(())
+    }
+
+    unsafe fn finish_qq_playback(hwnd: HWND, generation: u64) {
+        let event = PENDING_QQ_PLAYBACKS
+            .lock()
+            .ok()
+            .and_then(|mut pending| {
+                pending
+                    .iter()
+                    .position(|item| item.generation() == generation)
+                    .map(|index| pending.remove(index))
+            });
+        if let Some(event) = event {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    match event {
+                        QqPlaybackEvent::Started {
+                            generation,
+                            result_id,
+                            audio,
+                        } => {
+                            app.state.apply_qq_playback_started(generation, &result_id, audio);
+                        }
+                        QqPlaybackEvent::Finished {
+                            generation,
+                            result_id,
+                            result,
+                        } => {
+                            app.state.finish_qq_playback(generation, &result_id, result);
+                        }
+                    }
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
+    unsafe fn start_wy_playback(
+        hwnd: HWND,
+        generation: u64,
+        track: crate::provider_wy::WySearchResult,
+        cancelled: std::sync::Arc<AtomicBool>,
+    ) -> Result<(), String> {
+        let window_handle = hwnd as isize;
+        thread::Builder::new()
+            .name("wy-remote-playback".to_string())
+            .spawn(move || {
+                let mut last_error = "网易云结果没有可用音质档".to_string();
+                let mut started = false;
+                let mut result = Err(last_error.clone());
+                for quality in &track.quality_ids {
+                    if cancelled.load(Ordering::Acquire) {
+                        return;
+                    }
+                    let resolved = match crate::credential_store::load_authst() {
+                        Ok(credential) => crate::remote_audio::resolve_wy_url(
+                            &track.id,
+                            quality,
+                            credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
+                        ),
+                        Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
+                    };
+                    match resolved {
+                        Ok(resolved) => {
+                            let stream_result = crate::remote_audio::stream_audio(
+                                &resolved,
+                                &format!("wy-{generation}"),
+                                &cancelled,
+                                |audio| {
+                                    if cancelled.load(Ordering::Acquire) {
+                                        return Err("网易云播放请求已取消".to_string());
+                                    }
+                                    enqueue_wy_playback_event(
+                                        window_handle as HWND,
+                                        WyPlaybackEvent::Started {
+                                            generation,
+                                            result_id: track.id.clone(),
+                                            audio,
+                                        },
+                                    )?;
+                                    started = true;
+                                    Ok(())
+                                },
+                            );
+                            match stream_result {
+                                Ok(()) => {
+                                    result = Ok(());
+                                    break;
+                                }
+                                Err(error) => {
+                                    last_error = error.clone();
+                                    result = Err(error);
+                                    if started {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            last_error = error.clone();
+                            result = Err(error);
+                        }
+                    }
+                }
+                if cancelled.load(Ordering::Acquire) {
+                    return;
+                }
+                if result.is_err() && !started {
+                    result = Err(last_error);
+                }
+                let _ = enqueue_wy_playback_event(
+                    window_handle as HWND,
+                    WyPlaybackEvent::Finished {
+                        generation,
+                        result_id: track.id,
+                        result,
+                    },
+                );
+            })
+            .map(|_| ())
+            .map_err(|error| format!("无法启动网易云在线播放：{error}"))
+    }
+
+    unsafe fn enqueue_wy_playback_event(
+        hwnd: HWND,
+        event: WyPlaybackEvent,
+    ) -> Result<(), String> {
+        let generation = event.generation();
+        PENDING_WY_PLAYBACKS
+            .lock()
+            .map_err(|_| "网易云播放事件队列不可用".to_string())?
+            .push(event);
+        if PostMessageW(
+            hwnd,
+            WM_APP_WY_PLAYBACK_COMPLETE,
+            generation as usize,
+            0,
+        ) == 0
+        {
+            if let Ok(mut pending) = PENDING_WY_PLAYBACKS.lock() {
+                if let Some(index) = pending
+                    .iter()
+                    .rposition(|item| item.generation() == generation)
+                {
+                    pending.remove(index);
+                }
+            }
+            return Err("网易云播放事件无法发送到窗口".to_string());
+        }
+        Ok(())
+    }
+
+    unsafe fn finish_wy_playback(hwnd: HWND, generation: u64) {
+        let event = PENDING_WY_PLAYBACKS
+            .lock()
+            .ok()
+            .and_then(|mut pending| {
+                pending
+                    .iter()
+                    .position(|item| item.generation() == generation)
+                    .map(|index| pending.remove(index))
+            });
+        if let Some(event) = event {
+            if let Ok(mut guard) = APP_INSTANCE.lock() {
+                if let Some(app) = guard.as_mut() {
+                    match event {
+                        WyPlaybackEvent::Started {
+                            generation,
+                            result_id,
+                            audio,
+                        } => {
+                            app.state.apply_wy_playback_started(generation, &result_id, audio);
+                        }
+                        WyPlaybackEvent::Finished {
+                            generation,
+                            result_id,
+                            result,
+                        } => {
+                            app.state.finish_wy_playback(generation, &result_id, result);
+                        }
+                    }
+                }
+            }
+            InvalidateRect(hwnd, null(), 0);
+        }
+    }
+
     unsafe fn open_local_audio(hwnd: HWND) {
         let filter = to_wide(
             "音频文件 (*.mp3;*.flac;*.wav;*.ogg;*.m4a)\0*.mp3;*.flac;*.wav;*.ogg;*.m4a\0所有文件 (*.*)\0*.*\0",
@@ -1258,6 +1872,12 @@ pub mod win32 {
                     } else if app.state.search_source_tab == SearchSourceTab::Kw {
                         KillTimer(hwnd, TIMER_ID_KW_SEARCH);
                         SetTimer(hwnd, TIMER_ID_KW_SEARCH, 50, None);
+                    } else if app.state.search_source_tab == SearchSourceTab::Qq {
+                        KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                        SetTimer(hwnd, TIMER_ID_QQ_SEARCH, 50, None);
+                    } else if app.state.search_source_tab == SearchSourceTab::Wy {
+                        KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+                        SetTimer(hwnd, TIMER_ID_WY_SEARCH, 50, None);
                     }
                     InvalidateRect(hwnd, null(), 0);
                     return;
@@ -1535,16 +2155,28 @@ pub mod win32 {
                                 return;
                             } else if (395..=470).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Qq);
+                                KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_KW_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                                SetTimer(hwnd, TIMER_ID_QQ_SEARCH, 50, None);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             } else if (475..=550).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Wy);
+                                KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_KW_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_WY_SEARCH);
+                                SetTimer(hwnd, TIMER_ID_WY_SEARCH, 50, None);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
                             } else if (555..=630).contains(&x) {
                                 app.state.set_search_tab(SearchSourceTab::Kg);
                                 KillTimer(hwnd, TIMER_ID_KW_SEARCH);
                                 KillTimer(hwnd, TIMER_ID_KG_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_WY_SEARCH);
                                 SetTimer(hwnd, TIMER_ID_KG_SEARCH, 50, None);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
@@ -1552,6 +2184,8 @@ pub mod win32 {
                                 app.state.set_search_tab(SearchSourceTab::Kw);
                                 KillTimer(hwnd, TIMER_ID_KG_SEARCH);
                                 KillTimer(hwnd, TIMER_ID_KW_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_QQ_SEARCH);
+                                KillTimer(hwnd, TIMER_ID_WY_SEARCH);
                                 SetTimer(hwnd, TIMER_ID_KW_SEARCH, 50, None);
                                 InvalidateRect(hwnd, null(), 0);
                                 return;
@@ -1600,6 +2234,60 @@ pub mod win32 {
                                             cancelled,
                                         ) {
                                             app.state.finish_kw_playback(
+                                                generation,
+                                                &result_id,
+                                                Err(error),
+                                            );
+                                        }
+                                    }
+                                    InvalidateRect(hwnd, null(), 0);
+                                }
+                            }
+                            return;
+                        }
+                        if app.state.search_source_tab == SearchSourceTab::Qq {
+                            if x >= 230 && y >= 176 && y < win_height - 90 {
+                                let row_y = y - 176;
+                                let row_idx = (row_y / 48) as usize;
+                                if row_y % 48 < 44 {
+                                    if let Some((generation, track, cancelled)) =
+                                        app.state.begin_qq_playback(row_idx)
+                                    {
+                                        let result_id = track.id.clone();
+                                        if let Err(error) = start_qq_playback(
+                                            hwnd,
+                                            generation,
+                                            track,
+                                            cancelled,
+                                        ) {
+                                            app.state.finish_qq_playback(
+                                                generation,
+                                                &result_id,
+                                                Err(error),
+                                            );
+                                        }
+                                    }
+                                    InvalidateRect(hwnd, null(), 0);
+                                }
+                            }
+                            return;
+                        }
+                        if app.state.search_source_tab == SearchSourceTab::Wy {
+                            if x >= 230 && y >= 176 && y < win_height - 90 {
+                                let row_y = y - 176;
+                                let row_idx = (row_y / 48) as usize;
+                                if row_y % 48 < 44 {
+                                    if let Some((generation, track, cancelled)) =
+                                        app.state.begin_wy_playback(row_idx)
+                                    {
+                                        let result_id = track.id.clone();
+                                        if let Err(error) = start_wy_playback(
+                                            hwnd,
+                                            generation,
+                                            track,
+                                            cancelled,
+                                        ) {
+                                            app.state.finish_wy_playback(
                                                 generation,
                                                 &result_id,
                                                 Err(error),
@@ -2003,7 +2691,13 @@ pub mod win32 {
         SetTextColor(mem_dc, rgb(130, 130, 140));
         let total = format!("共 {} 首", app.state.kg_search_total);
         let mut total_rect = kg_search_total_rect(width);
-        DrawTextW(mem_dc, to_wide(&total).as_ptr(), -1, &mut total_rect, DT_RIGHT | DT_SINGLELINE);
+        DrawTextW(
+            mem_dc,
+            to_wide(&total).as_ptr(),
+            -1,
+            &mut total_rect,
+            DT_RIGHT | DT_SINGLELINE,
+        );
 
         for (idx, song) in app.state.kg_search_results.iter().enumerate() {
             let row_top = col_y + 28 + idx as i32 * 48;
@@ -2112,6 +2806,393 @@ pub mod win32 {
             DrawTextW(mem_dc, to_wide(&album_quality).as_ptr(), -1, &mut album_rect, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
             let mut duration_rect = RECT { left: width - 100, top: row_top, right: width - 40, bottom: row_top + 44 };
             DrawTextW(mem_dc, to_wide(&PlayerBarView::format_duration(song.duration_ms)).as_ptr(), -1, &mut duration_rect, DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_qq_search_rows(
+        mem_dc: HDC,
+        width: i32,
+        height: i32,
+        font_small: HGDIOBJ,
+        font_body: HGDIOBJ,
+        font_body_bold: HGDIOBJ,
+        col_y: i32,
+        app: &KunyinApp,
+    ) {
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        let mut c1 = RECT {
+            left: 240,
+            top: col_y,
+            right: 270,
+            bottom: col_y + 20,
+        };
+        let mut c2 = RECT {
+            left: 270,
+            top: col_y,
+            right: 560,
+            bottom: col_y + 20,
+        };
+        let mut c3 = RECT {
+            left: 560,
+            top: col_y,
+            right: 740,
+            bottom: col_y + 20,
+        };
+        let mut c4 = RECT {
+            left: 740,
+            top: col_y,
+            right: 920,
+            bottom: col_y + 20,
+        };
+        let mut c5 = RECT {
+            left: width - 100,
+            top: col_y,
+            right: width - 40,
+            bottom: col_y + 20,
+        };
+        DrawTextW(
+            mem_dc,
+            to_wide("#").as_ptr(),
+            -1,
+            &mut c1,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("曲目标题").as_ptr(),
+            -1,
+            &mut c2,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("歌手").as_ptr(),
+            -1,
+            &mut c3,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("专辑 · 音质").as_ptr(),
+            -1,
+            &mut c4,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("时长").as_ptr(),
+            -1,
+            &mut c5,
+            DT_RIGHT | DT_SINGLELINE,
+        );
+
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        // QQ 搜索响应不含 total，只能用本页条数。
+        let total = if app.state.qq_playback_loading {
+            "正在获取播放地址…".to_string()
+        } else if let Some(error) = app.state.qq_playback_error.as_deref() {
+            error.to_string()
+        } else {
+            format!("已找到 {} 首", app.state.qq_search_results.len())
+        };
+        let mut total_rect = kg_search_total_rect(width);
+        SetTextColor(
+            mem_dc,
+            if app.state.qq_playback_error.is_some() {
+                rgb(255, 100, 92)
+            } else {
+                rgb(130, 130, 140)
+            },
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide(&total).as_ptr(),
+            -1,
+            &mut total_rect,
+            DT_RIGHT | DT_SINGLELINE,
+        );
+
+        for (idx, song) in app.state.qq_search_results.iter().enumerate() {
+            let row_top = col_y + 28 + idx as i32 * 48;
+            if row_top + 48 > height - 80 {
+                break;
+            }
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(120, 120, 130));
+            let mut index_rect = RECT {
+                left: 240,
+                top: row_top,
+                right: 265,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&format!("{:02}", idx + 1)).as_ptr(),
+                -1,
+                &mut index_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            SelectObject(mem_dc, font_body_bold);
+            SetTextColor(mem_dc, rgb(245, 245, 247));
+            let mut title_rect = RECT {
+                left: 270,
+                top: row_top,
+                right: 550,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&song.title).as_ptr(),
+                -1,
+                &mut title_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(160, 160, 170));
+            let mut artist_rect = RECT {
+                left: 560,
+                top: row_top,
+                right: 730,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&song.artist).as_ptr(),
+                -1,
+                &mut artist_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let mut album_rect = RECT {
+                left: 740,
+                top: row_top,
+                right: 920,
+                bottom: row_top + 44,
+            };
+            let album_quality = if song.quality.is_empty() {
+                song.album.clone()
+            } else if song.album.is_empty() {
+                song.quality.clone()
+            } else {
+                format!("{} · {}", song.album, song.quality)
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&album_quality).as_ptr(),
+                -1,
+                &mut album_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let mut duration_rect = RECT {
+                left: width - 100,
+                top: row_top,
+                right: width - 40,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&PlayerBarView::format_duration(song.duration_ms)).as_ptr(),
+                -1,
+                &mut duration_rect,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn paint_wy_search_rows(
+        mem_dc: HDC,
+        width: i32,
+        height: i32,
+        font_small: HGDIOBJ,
+        font_body: HGDIOBJ,
+        font_body_bold: HGDIOBJ,
+        col_y: i32,
+        app: &KunyinApp,
+    ) {
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        let mut c1 = RECT {
+            left: 240,
+            top: col_y,
+            right: 270,
+            bottom: col_y + 20,
+        };
+        let mut c2 = RECT {
+            left: 270,
+            top: col_y,
+            right: 560,
+            bottom: col_y + 20,
+        };
+        let mut c3 = RECT {
+            left: 560,
+            top: col_y,
+            right: 740,
+            bottom: col_y + 20,
+        };
+        let mut c4 = RECT {
+            left: 740,
+            top: col_y,
+            right: 920,
+            bottom: col_y + 20,
+        };
+        let mut c5 = RECT {
+            left: width - 100,
+            top: col_y,
+            right: width - 40,
+            bottom: col_y + 20,
+        };
+        DrawTextW(
+            mem_dc,
+            to_wide("#").as_ptr(),
+            -1,
+            &mut c1,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("曲目标题").as_ptr(),
+            -1,
+            &mut c2,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("歌手").as_ptr(),
+            -1,
+            &mut c3,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("专辑 · 音质").as_ptr(),
+            -1,
+            &mut c4,
+            DT_LEFT | DT_SINGLELINE,
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide("时长").as_ptr(),
+            -1,
+            &mut c5,
+            DT_RIGHT | DT_SINGLELINE,
+        );
+
+        SelectObject(mem_dc, font_small);
+        SetTextColor(mem_dc, rgb(130, 130, 140));
+        let total = if app.state.wy_playback_loading {
+            "正在获取播放地址…".to_string()
+        } else if let Some(error) = app.state.wy_playback_error.as_deref() {
+            error.to_string()
+        } else {
+            format!("共 {} 首", app.state.wy_search_total)
+        };
+        let mut total_rect = kg_search_total_rect(width);
+        SetTextColor(
+            mem_dc,
+            if app.state.wy_playback_error.is_some() {
+                rgb(255, 100, 92)
+            } else {
+                rgb(130, 130, 140)
+            },
+        );
+        DrawTextW(
+            mem_dc,
+            to_wide(&total).as_ptr(),
+            -1,
+            &mut total_rect,
+            DT_RIGHT | DT_SINGLELINE,
+        );
+
+        for (idx, song) in app.state.wy_search_results.iter().enumerate() {
+            let row_top = col_y + 28 + idx as i32 * 48;
+            if row_top + 48 > height - 80 {
+                break;
+            }
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(120, 120, 130));
+            let mut index_rect = RECT {
+                left: 240,
+                top: row_top,
+                right: 265,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&format!("{:02}", idx + 1)).as_ptr(),
+                -1,
+                &mut index_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE,
+            );
+
+            SelectObject(mem_dc, font_body_bold);
+            SetTextColor(mem_dc, rgb(245, 245, 247));
+            let mut title_rect = RECT {
+                left: 270,
+                top: row_top,
+                right: 550,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&song.title).as_ptr(),
+                -1,
+                &mut title_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+
+            SelectObject(mem_dc, font_body);
+            SetTextColor(mem_dc, rgb(160, 160, 170));
+            let mut artist_rect = RECT {
+                left: 560,
+                top: row_top,
+                right: 730,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&song.artist).as_ptr(),
+                -1,
+                &mut artist_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let mut album_rect = RECT {
+                left: 740,
+                top: row_top,
+                right: 920,
+                bottom: row_top + 44,
+            };
+            let album_quality = if song.quality.is_empty() {
+                song.album.clone()
+            } else if song.album.is_empty() {
+                song.quality.clone()
+            } else {
+                format!("{} · {}", song.album, song.quality)
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&album_quality).as_ptr(),
+                -1,
+                &mut album_rect,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            let mut duration_rect = RECT {
+                left: width - 100,
+                top: row_top,
+                right: width - 40,
+                bottom: row_top + 44,
+            };
+            DrawTextW(
+                mem_dc,
+                to_wide(&PlayerBarView::format_duration(song.duration_ms)).as_ptr(),
+                -1,
+                &mut duration_rect,
+                DT_RIGHT | DT_VCENTER | DT_SINGLELINE,
+            );
         }
     }
 
@@ -2869,6 +3950,14 @@ pub mod win32 {
                     if let Some(app) = app {
                         paint_kw_search_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
                     }
+                } else if cur_tab == SearchSourceTab::Qq {
+                    if let Some(app) = app {
+                        paint_qq_search_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                    }
+                } else if cur_tab == SearchSourceTab::Wy {
+                    if let Some(app) = app {
+                        paint_wy_search_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
+                    }
                 } else {
                     paint_sample_rows(mem_dc, width, height, font_small, font_body, font_body_bold, 148, app);
                 }
@@ -2879,6 +3968,10 @@ pub mod win32 {
                             app.state.kg_search_error.is_some()
                         } else if cur_tab == SearchSourceTab::Kw {
                             app.state.kw_search_error.is_some()
+                        } else if cur_tab == SearchSourceTab::Qq {
+                            app.state.qq_search_error.is_some()
+                        } else if cur_tab == SearchSourceTab::Wy {
+                            app.state.wy_search_error.is_some()
                         } else {
                             app.state.search_error.is_some()
                         }
@@ -3184,6 +4277,9 @@ pub mod win32 {
             app.state
                 .kg_playback_error
                 .as_deref()
+                .or(app.state.kw_playback_error.as_deref())
+                .or(app.state.qq_playback_error.as_deref())
+                .or(app.state.wy_playback_error.as_deref())
                 .or(app.state.playback_error.as_deref())
         });
         SetTextColor(
@@ -3203,8 +4299,20 @@ pub mod win32 {
         let artist_or_error = playback_error
             .map(|error| format!("播放错误: {}", error.chars().take(24).collect::<String>()))
             .or_else(|| {
-                app.filter(|app| app.state.kg_playback_loading)
-                    .map(|_| "正在解析并缓存酷狗音频".to_string())
+                app.and_then(|app| {
+                    if app.state.kg_playback_loading {
+                        Some("正在解析并缓存酷狗音频")
+                    } else if app.state.kw_playback_loading {
+                        Some("正在解析酷我音频")
+                    } else if app.state.qq_playback_loading {
+                        Some("正在解析 QQ 音乐音频")
+                    } else if app.state.wy_playback_loading {
+                        Some("正在解析网易云音频")
+                    } else {
+                        None
+                    }
+                })
+                .map(str::to_string)
             })
             .unwrap_or_else(|| current_artist.to_string());
         DrawTextW(mem_dc, to_wide(&artist_or_error).as_ptr(), -1, &mut a_name_rect, DT_LEFT | DT_SINGLELINE | DT_NOPREFIX);

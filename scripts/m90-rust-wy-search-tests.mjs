@@ -16,6 +16,11 @@ function between(source, startMarker, endMarker) {
   return start >= 0 && end > start ? source.slice(start, end) : ''
 }
 
+// rustfmt 会把长调用拆成多行，断言只关心实参顺序，故先归一化空白。
+function squeeze(source) {
+  return source.replace(/\s+/g, ' ')
+}
+
 function stripComments(source) {
   return source
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -34,11 +39,17 @@ const requestFn = between(production, 'fn search_wy_with_agent(', 'fn wy_search_
 const urlFn = between(production, 'fn wy_search_url(', 'fn read_bounded_text(')
 const parser = between(production, 'fn parse_wy_search_response(', 'fn wy_search_result(')
 const resultFn = between(production, 'fn wy_search_result(', 'fn wy_song_to_eapi_shape(')
-const shapeFn = between(production, 'fn wy_song_to_eapi_shape(', 'fn id_text(')
+const shapeFn = between(production, 'fn wy_song_to_eapi_shape(', 'fn apply_wy_detail(')
+const applyFn = between(production, 'fn apply_wy_detail(', 'fn id_text(')
+const detailFn = between(production, 'fn fetch_wy_detail(', 'fn parse_wy_detail_response(')
+const detailParserFn = between(production, 'fn parse_wy_detail_response(', 'fn wy_song_detail(')
+const detailShapeFn = between(production, 'fn wy_song_detail(', 'fn parse_wy_search_response(')
+const detailUrlFn = between(production, 'fn wy_detail_url(', 'fn fetch_wy_detail(')
 // 注释里会点名被禁止的写法（"不要手拼 format!(\"?s=" / 不要照抄 items.len() >= size），
 // 所以反面断言只看去掉注释后的代码。
 const urlFnCode = stripComments(urlFn)
 const parserCode = stripComments(parser)
+const detailFnCode = stripComments(detailFn)
 
 const wyResolver = between(
   remoteAudio,
@@ -114,9 +125,74 @@ const checks = [
   ],
   [
     'tracks are parsed by the shared aurora-core WY parser instead of a local copy',
-    resultFn.includes('aurora_core::provider::parse_wy_track(&wy_song_to_eapi_shape(item))') &&
+    resultFn.includes('aurora_core::provider::parse_wy_track(&shape)') &&
+      resultFn.includes('let mut shape = wy_song_to_eapi_shape(item);') &&
       !production.includes('fn parse_wy_track') &&
       !production.includes('fn add_quality'),
+  ],
+  [
+    'one song/detail hop is issued for the whole page instead of one request per track',
+    production.includes('const WY_DETAIL_ENDPOINT: &str = "https://music.163.com/api/song/detail";') &&
+      parser.includes('let details = match detail(&ids) {') &&
+      detailFn.includes('for chunk in ids.chunks(MAX_DETAIL_IDS) {') &&
+      production.includes('const MAX_DETAIL_IDS: usize = 100;') &&
+      !detailFnCode.includes('thread::spawn') &&
+      !detailFnCode.includes('join()'),
+  ],
+  [
+    'the detail hop reuses the same UA, referer, 2 MiB bound and timeouts as the search hop',
+    detailFn.includes('.set("User-Agent", WY_USER_AGENT)') &&
+      detailFn.includes('.set("Referer", WY_REFERER)') &&
+      detailFn.includes('read_bounded_text(response.into_reader())') &&
+      /\.get\(&url\)/.test(detailFn) &&
+      detailFn.includes('ureq::Error::Status(status, _) => format!("网易云歌曲详情返回 HTTP {status}")') &&
+      searchFn.includes('.timeout_connect(Duration::from_secs(5))') &&
+      searchFn.includes('.timeout_read(Duration::from_secs(15))') &&
+      searchFn.includes('.timeout_write(Duration::from_secs(5))'),
+  ],
+  [
+    'detail ids are a bare number array because the endpoint rejects quoted ids',
+    detailUrlFn.includes('format!("[{}]", ids.join(","))') &&
+      detailUrlFn.includes('url.query_pairs_mut().append_pair("ids", &ids)') &&
+      production.includes('id.bytes().all(|byte| byte.is_ascii_digit())') &&
+      !detailUrlFn.includes('serde_json::to_string'),
+  ],
+  [
+    'detail qualities are mapped from lMusic/mMusic/hMusic/sqMusic/hrMusic onto the eapi keys',
+    production.includes('const WY_DETAIL_QUALITY_KEYS: [(&str, &str); 5] = [') &&
+      production.includes('("l", "lMusic"),') &&
+      production.includes('("m", "mMusic"),') &&
+      production.includes('("h", "hMusic"),') &&
+      production.includes('("sq", "sqMusic"),') &&
+      production.includes('("hr", "hrMusic"),') &&
+      detailShapeFn.includes('.and_then(|quality| quality.get("size"))'),
+  ],
+  [
+    'a tier is only kept when detail reports a positive size, so lossless is never invented',
+    detailShapeFn.includes('(size > 0.0).then_some((*key, size))') &&
+      applyFn.includes('for (key, size) in &detail.sizes {') &&
+      applyFn.includes('quality.insert("size".to_string(), Value::from(*size));') &&
+      !applyFn.includes('"bitrate"') &&
+      production.includes('后端取址接口会把 flac/hires 静默降级成 320k'),
+  ],
+  [
+    'the search result DTO carries the cover the core parser read from al.picUrl',
+    production.includes('pub cover: String,') &&
+      resultFn.includes('cover: text_field(&track, "cover"),'),
+  ],
+  [
+    'the cover is carried from detail album.picUrl into the eapi al shape',
+    detailShapeFn.includes('.and_then(|album| album.get("picUrl"))') &&
+      applyFn.includes('album.insert("picUrl".to_string(), Value::String(detail.cover.clone()));') &&
+      applyFn.includes('if !detail.cover.is_empty()'),
+  ],
+  [
+    'a failed detail hop degrades to empty qualities and cover instead of failing the search',
+    parser.includes('eprintln!("网易云搜索音质与封面补强失败，已降级为无档位结果：{error}");') &&
+      parser.includes('HashMap::new()') &&
+      !parserCode.includes('Err(error) => return Err') &&
+      parserCode.includes('let details = match detail(&ids) {') &&
+      parser.includes('搜索结果本身有效'),
   ],
   [
     'the endpoint payload is only renamed into the eapi field shape before parsing',
@@ -159,10 +235,12 @@ const checks = [
   ],
   [
     'resolve_wy_url delegates to resolve_backend_url with platform wyy and source wy',
-    wyResolverInner.includes(
-      'resolve_backend_url(endpoint, "wyy", music_id, quality_id, authst, "wy", "网易云")',
+    squeeze(wyResolverInner).includes(
+      'resolve_backend_url( endpoint, "wyy", music_id, quality_id, authst, "wy", "网易云", )',
     ) &&
-      wyResolver.includes('resolve_wy_url_at_endpoint(GET_URL_ENDPOINT, music_id, quality_id, authst)') &&
+      squeeze(wyResolver).includes(
+        'resolve_wy_url_at_endpoint(GET_URL_ENDPOINT, music_id, quality_id, authst)',
+      ) &&
       !wyResolverInner.includes('"wy", music_id'),
   ],
 ]
@@ -207,10 +285,8 @@ try {
     })
   }
 
-  const platformRenamed = remoteAudio.replace(
-    'resolve_backend_url(endpoint, "wyy", music_id, quality_id, authst, "wy", "网易云")',
-    'resolve_backend_url(endpoint, "wy", music_id, quality_id, authst, "wy", "网易云")',
-  )
+  // rustfmt 会把这条调用拆成多行，所以只替换平台实参本身（"wyy", 全文件唯一）。
+  const platformRenamed = remoteAudio.replace('"wyy",', '"wy",')
   assert.notEqual(platformRenamed, remoteAudio, 'negative control must rename the platform to "wy"')
   const platformChild = runFixture('platform', {
     providerSource: provider,
@@ -233,6 +309,34 @@ try {
   assert.equal(endpointChild.status, 1, 'negative control must fail on an eapi endpoint')
   assert.match(endpointChild.stdout, /FAIL search endpoint is the unencrypted/)
   console.log('  ok   negative control rejects the eapi search endpoint')
+  pass += 1
+
+  // 音质必须真的来自 detail：去掉 lMusic 映射后，档位会退回「未知音质」而不会被搜索结果兜住。
+  const qualityUnmapped = provider.replace('    ("l", "lMusic"),\n', '')
+  assert.notEqual(qualityUnmapped, provider, 'negative control must drop the lMusic mapping')
+  const qualityChild = runFixture('quality', {
+    providerSource: qualityUnmapped,
+    remoteSource: remoteAudio,
+  })
+  assert.equal(qualityChild.status, 1, 'negative control must fail when lMusic is not mapped')
+  assert.match(qualityChild.stdout, /FAIL detail qualities are mapped from lMusic/)
+  console.log('  ok   negative control rejects dropping the lMusic quality mapping')
+  pass += 1
+
+  // 降级策略必须锁死：detail 失败改成整体 Err 后，搜索会连结果一起丢掉。
+  const degradeRemoved = provider.replace(
+    `            eprintln!("网易云搜索音质与封面补强失败，已降级为无档位结果：{error}");
+            HashMap::new()`,
+    '            return Err(format!("网易云搜索音质与封面补强失败：{error}"));',
+  )
+  assert.notEqual(degradeRemoved, provider, 'negative control must turn the degrade into a hard error')
+  const degradeChild = runFixture('degrade', {
+    providerSource: degradeRemoved,
+    remoteSource: remoteAudio,
+  })
+  assert.equal(degradeChild.status, 1, 'negative control must fail when a failed detail hop aborts the search')
+  assert.match(degradeChild.stdout, /FAIL a failed detail hop degrades to empty qualities/)
+  console.log('  ok   negative control rejects failing the search when the detail hop fails')
   pass += 1
 
   const pageFullness = provider.replace(

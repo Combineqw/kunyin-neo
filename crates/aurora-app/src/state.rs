@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::provider_qq::{QqSearchResponse, QqSearchResult};
 use crate::provider_search::{KgSearchResponse, KgSearchResult, KwSearchResponse, KwSearchResult};
+use crate::provider_wy::{WySearchResponse, WySearchResult};
 use aurora_audio::{
     DspPipelineConfig, NativeAudioSink, NativePlaybackEngine, NativePlaybackSnapshot,
     NativePlaybackStatus, NativeSinkStatus,
@@ -65,6 +67,24 @@ pub enum KgSearchStatus {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum KwSearchStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum QqSearchStatus {
+    #[default]
+    Idle,
+    Loading,
+    Ready,
+    Error,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WySearchStatus {
     #[default]
     Idle,
     Loading,
@@ -226,6 +246,18 @@ pub struct AppState {
     pub kw_search_error: Option<String>,
     pub kw_search_total: usize,
     pub kw_search_has_next: bool,
+    pub qq_search_results: Vec<QqSearchResult>,
+    pub qq_search_generation: u64,
+    pub qq_search_status: QqSearchStatus,
+    pub qq_search_error: Option<String>,
+    pub qq_search_total: usize,
+    pub qq_search_has_next: bool,
+    pub wy_search_results: Vec<WySearchResult>,
+    pub wy_search_generation: u64,
+    pub wy_search_status: WySearchStatus,
+    pub wy_search_error: Option<String>,
+    pub wy_search_total: usize,
+    pub wy_search_has_next: bool,
     pub kg_playback_generation: u64,
     pub kg_playback_loading: bool,
     pub kg_playback_error: Option<String>,
@@ -238,6 +270,18 @@ pub struct AppState {
     pub current_kw_track: Option<KwSearchResult>,
     kw_playback_pending_id: Option<String>,
     kw_playback_cancel: Option<Arc<AtomicBool>>,
+    pub qq_playback_generation: u64,
+    pub qq_playback_loading: bool,
+    pub qq_playback_error: Option<String>,
+    pub current_qq_track: Option<QqSearchResult>,
+    qq_playback_pending_id: Option<String>,
+    qq_playback_cancel: Option<Arc<AtomicBool>>,
+    pub wy_playback_generation: u64,
+    pub wy_playback_loading: bool,
+    pub wy_playback_error: Option<String>,
+    pub current_wy_track: Option<WySearchResult>,
+    wy_playback_pending_id: Option<String>,
+    wy_playback_cancel: Option<Arc<AtomicBool>>,
     pub authst_input: String,
     pub authst_input_focused: bool,
     pub authst_configured: bool,
@@ -301,6 +345,18 @@ impl AppState {
             kw_search_error: None,
             kw_search_total: 0,
             kw_search_has_next: false,
+            qq_search_results: Vec::new(),
+            qq_search_generation: 0,
+            qq_search_status: QqSearchStatus::Idle,
+            qq_search_error: None,
+            qq_search_total: 0,
+            qq_search_has_next: false,
+            wy_search_results: Vec::new(),
+            wy_search_generation: 0,
+            wy_search_status: WySearchStatus::Idle,
+            wy_search_error: None,
+            wy_search_total: 0,
+            wy_search_has_next: false,
             kg_playback_generation: 0,
             kg_playback_loading: false,
             kg_playback_error: None,
@@ -313,6 +369,18 @@ impl AppState {
             current_kw_track: None,
             kw_playback_pending_id: None,
             kw_playback_cancel: None,
+            qq_playback_generation: 0,
+            qq_playback_loading: false,
+            qq_playback_error: None,
+            current_qq_track: None,
+            qq_playback_pending_id: None,
+            qq_playback_cancel: None,
+            wy_playback_generation: 0,
+            wy_playback_loading: false,
+            wy_playback_error: None,
+            current_wy_track: None,
+            wy_playback_pending_id: None,
+            wy_playback_cancel: None,
             authst_input: String::new(),
             authst_input_focused: false,
             authst_configured: false,
@@ -549,6 +617,8 @@ impl AppState {
         self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
         self.current_kw_track = None;
+        self.current_qq_track = None;
+        self.current_wy_track = None;
         drop(self.local_playback.take());
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
@@ -590,9 +660,43 @@ impl AppState {
         self.kw_playback_pending_id = None;
     }
 
+    fn invalidate_qq_playback_request(&mut self) {
+        if let Some(cancel) = self.qq_playback_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.qq_playback_generation = self.qq_playback_generation.wrapping_add(1);
+        self.qq_playback_loading = false;
+        self.qq_playback_pending_id = None;
+    }
+
+    fn invalidate_wy_playback_request(&mut self) {
+        if let Some(cancel) = self.wy_playback_cancel.take() {
+            cancel.store(true, Ordering::Release);
+        }
+        self.wy_playback_generation = self.wy_playback_generation.wrapping_add(1);
+        self.wy_playback_loading = false;
+        self.wy_playback_pending_id = None;
+    }
+
     fn invalidate_remote_playback_requests(&mut self) {
         self.invalidate_kg_playback_request();
         self.invalidate_kw_playback_request();
+        self.invalidate_qq_playback_request();
+        self.invalidate_wy_playback_request();
+    }
+
+    fn clear_remote_playback_errors(&mut self) {
+        self.kg_playback_error = None;
+        self.kw_playback_error = None;
+        self.qq_playback_error = None;
+        self.wy_playback_error = None;
+    }
+
+    fn has_remote_track(&self) -> bool {
+        self.current_kg_track.is_some()
+            || self.current_kw_track.is_some()
+            || self.current_qq_track.is_some()
+            || self.current_wy_track.is_some()
     }
 
     pub fn begin_kg_playback(
@@ -600,9 +704,11 @@ impl AppState {
         index: usize,
     ) -> Option<(u64, KgSearchResult, Arc<AtomicBool>)> {
         self.invalidate_remote_playback_requests();
-        let had_remote_track = self.current_kg_track.take().is_some();
+        let had_kg_track = self.current_kg_track.take().is_some();
         let had_kw_track = self.current_kw_track.take().is_some();
-        if had_remote_track || had_kw_track {
+        let had_qq_track = self.current_qq_track.take().is_some();
+        let had_wy_track = self.current_wy_track.take().is_some();
+        if had_kg_track || had_kw_track || had_qq_track || had_wy_track {
             drop(self.local_playback.take());
             self.current_track = None;
             self.queue.clear();
@@ -626,7 +732,7 @@ impl AppState {
         self.kg_playback_pending_id = Some(track.id.clone());
         self.kg_playback_cancel = Some(Arc::clone(&cancel));
         self.kg_playback_loading = true;
-        self.kg_playback_error = None;
+        self.clear_remote_playback_errors();
         Some((self.kg_playback_generation, track, cancel))
     }
 
@@ -637,7 +743,9 @@ impl AppState {
         self.invalidate_remote_playback_requests();
         let had_kw_track = self.current_kw_track.take().is_some();
         let had_kg_track = self.current_kg_track.take().is_some();
-        if had_kw_track || had_kg_track {
+        let had_qq_track = self.current_qq_track.take().is_some();
+        let had_wy_track = self.current_wy_track.take().is_some();
+        if had_kw_track || had_kg_track || had_qq_track || had_wy_track {
             drop(self.local_playback.take());
             self.current_track = None;
             self.queue.clear();
@@ -661,9 +769,82 @@ impl AppState {
         self.kw_playback_pending_id = Some(track.id.clone());
         self.kw_playback_cancel = Some(Arc::clone(&cancel));
         self.kw_playback_loading = true;
-        self.kw_playback_error = None;
-        self.kg_playback_error = None;
+        self.clear_remote_playback_errors();
         Some((self.kw_playback_generation, track, cancel))
+    }
+
+    pub fn begin_qq_playback(
+        &mut self,
+        index: usize,
+    ) -> Option<(u64, QqSearchResult, Arc<AtomicBool>)> {
+        self.invalidate_remote_playback_requests();
+        let had_kg_track = self.current_kg_track.take().is_some();
+        let had_kw_track = self.current_kw_track.take().is_some();
+        let had_qq_track = self.current_qq_track.take().is_some();
+        let had_wy_track = self.current_wy_track.take().is_some();
+        if had_qq_track || had_kg_track || had_kw_track || had_wy_track {
+            drop(self.local_playback.take());
+            self.current_track = None;
+            self.queue.clear();
+            self.queue_index = 0;
+            self.player_session.stop();
+        }
+        let Some(track) = self.qq_search_results.get(index).cloned() else {
+            self.qq_playback_error = Some("QQ 音乐搜索结果已失效".to_string());
+            return None;
+        };
+        if track.id.trim().is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+            self.qq_playback_error = Some("QQ 音乐曲目缺少有效的播放标识".to_string());
+            return None;
+        }
+        if track.quality_ids.is_empty() {
+            self.qq_playback_error = Some("该 QQ 音乐曲目没有可用的播放音质".to_string());
+            return None;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.qq_playback_pending_id = Some(track.id.clone());
+        self.qq_playback_cancel = Some(Arc::clone(&cancel));
+        self.qq_playback_loading = true;
+        self.clear_remote_playback_errors();
+        Some((self.qq_playback_generation, track, cancel))
+    }
+
+    pub fn begin_wy_playback(
+        &mut self,
+        index: usize,
+    ) -> Option<(u64, WySearchResult, Arc<AtomicBool>)> {
+        self.invalidate_remote_playback_requests();
+        let had_kg_track = self.current_kg_track.take().is_some();
+        let had_kw_track = self.current_kw_track.take().is_some();
+        let had_qq_track = self.current_qq_track.take().is_some();
+        let had_wy_track = self.current_wy_track.take().is_some();
+        if had_wy_track || had_kg_track || had_kw_track || had_qq_track {
+            drop(self.local_playback.take());
+            self.current_track = None;
+            self.queue.clear();
+            self.queue_index = 0;
+            self.player_session.stop();
+        }
+        let Some(track) = self.wy_search_results.get(index).cloned() else {
+            self.wy_playback_error = Some("网易云搜索结果已失效".to_string());
+            return None;
+        };
+        if track.id.trim().is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_digit()) {
+            self.wy_playback_error = Some("网易云曲目缺少有效的数字 ID".to_string());
+            return None;
+        }
+        if track.quality_ids.is_empty() {
+            self.wy_playback_error = Some("该网易云曲目没有可用的播放音质".to_string());
+            return None;
+        }
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.wy_playback_pending_id = Some(track.id.clone());
+        self.wy_playback_cancel = Some(Arc::clone(&cancel));
+        self.wy_playback_loading = true;
+        self.clear_remote_playback_errors();
+        Some((self.wy_playback_generation, track, cancel))
     }
 
     fn is_current_kg_playback(&self, generation: u64, result_id: &str) -> bool {
@@ -821,11 +1002,183 @@ impl AppState {
         self.current_track = Some(app_track);
         self.current_kw_track = Some(track.clone());
         self.current_kg_track = None;
+        self.current_qq_track = None;
+        self.current_wy_track = None;
         self.queue.clear();
         self.queue_index = 0;
         self.auto_advance_failure_index = None;
         self.player_session
             .load(format!("kw:{}", track.id), duration_ms);
+        self.player_session.play();
+        self.local_playback = Some(backend);
+        self.playback_error = None;
+        self.set_lyric_lines(Vec::new());
+        true
+    }
+
+    fn is_current_qq_playback(&self, generation: u64, result_id: &str) -> bool {
+        generation == self.qq_playback_generation
+            && self.qq_playback_pending_id.as_deref() == Some(result_id)
+            && self
+                .qq_playback_cancel
+                .as_ref()
+                .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
+    }
+
+    pub fn apply_qq_playback_started(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        audio: crate::remote_audio::StreamingAudio,
+    ) -> bool {
+        if !self.is_current_qq_playback(generation, result_id) {
+            return false;
+        }
+        self.qq_playback_loading = false;
+        let track = self
+            .qq_search_results
+            .iter()
+            .find(|track| track.id == result_id)
+            .cloned();
+        let Some(track) = track else {
+            self.qq_playback_error = Some("QQ 音乐搜索结果已失效".to_string());
+            return false;
+        };
+
+        let app_track = AppTrack {
+            id: stable_qq_track_id(&track.id),
+            source: "qq".to_string(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_ms: track.duration_ms,
+            cover_url: Some(track.cover.clone()).filter(|cover| !cover.is_empty()),
+            file_path: None,
+        };
+        let dsp_config = DspPipelineConfig {
+            eq_enabled: self.dsp.enabled,
+            eq_gains_db: self.dsp.bands.map(f64::from),
+            replay_gain_db: Some(f64::from(self.dsp.replay_gain_db)),
+            volume: self.volume,
+            muted: self.muted,
+            limiter_enabled: true,
+        };
+        let sink = NativeAudioSink::new(
+            format!("qq-{}", track.media_mid),
+            audio.cache,
+            audio.container_hint,
+            audio.mime_hint,
+            Some(dsp_config),
+            false,
+        );
+        drop(self.local_playback.take());
+        self.player_session.pause();
+        let mut backend: Box<dyn LocalPlaybackBackend> = Box::new(sink);
+        backend.set_volume(self.volume, self.muted);
+        backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        if let Err(error) = backend.play() {
+            self.qq_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            self.invalidate_remote_playback_requests();
+            return true;
+        }
+
+        let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
+        self.current_track = Some(app_track);
+        self.current_qq_track = Some(track.clone());
+        self.current_kg_track = None;
+        self.current_kw_track = None;
+        self.current_wy_track = None;
+        self.queue.clear();
+        self.queue_index = 0;
+        self.auto_advance_failure_index = None;
+        self.player_session
+            .load(format!("qq:{}", track.id), duration_ms);
+        self.player_session.play();
+        self.local_playback = Some(backend);
+        self.playback_error = None;
+        self.set_lyric_lines(Vec::new());
+        true
+    }
+
+    fn is_current_wy_playback(&self, generation: u64, result_id: &str) -> bool {
+        generation == self.wy_playback_generation
+            && self.wy_playback_pending_id.as_deref() == Some(result_id)
+            && self
+                .wy_playback_cancel
+                .as_ref()
+                .is_some_and(|cancel| !cancel.load(Ordering::Acquire))
+    }
+
+    pub fn apply_wy_playback_started(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        audio: crate::remote_audio::StreamingAudio,
+    ) -> bool {
+        if !self.is_current_wy_playback(generation, result_id) {
+            return false;
+        }
+        self.wy_playback_loading = false;
+        let track = self
+            .wy_search_results
+            .iter()
+            .find(|track| track.id == result_id)
+            .cloned();
+        let Some(track) = track else {
+            self.wy_playback_error = Some("网易云搜索结果已失效".to_string());
+            return false;
+        };
+
+        let app_track = AppTrack {
+            id: stable_wy_track_id(&track.id),
+            source: "wy".to_string(),
+            title: track.title.clone(),
+            artist: track.artist.clone(),
+            album: track.album.clone(),
+            duration_ms: track.duration_ms,
+            cover_url: Some(track.cover.clone()).filter(|cover| !cover.is_empty()),
+            file_path: None,
+        };
+        let dsp_config = DspPipelineConfig {
+            eq_enabled: self.dsp.enabled,
+            eq_gains_db: self.dsp.bands.map(f64::from),
+            replay_gain_db: Some(f64::from(self.dsp.replay_gain_db)),
+            volume: self.volume,
+            muted: self.muted,
+            limiter_enabled: true,
+        };
+        let sink = NativeAudioSink::new(
+            format!("wy-{}", track.id),
+            audio.cache,
+            audio.container_hint,
+            audio.mime_hint,
+            Some(dsp_config),
+            false,
+        );
+        drop(self.local_playback.take());
+        self.player_session.pause();
+        let mut backend: Box<dyn LocalPlaybackBackend> = Box::new(sink);
+        backend.set_volume(self.volume, self.muted);
+        backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        if let Err(error) = backend.play() {
+            self.wy_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            self.invalidate_remote_playback_requests();
+            return true;
+        }
+
+        let duration_ms = backend.snapshot().duration_ms.unwrap_or(track.duration_ms);
+        self.current_track = Some(app_track);
+        self.current_wy_track = Some(track.clone());
+        self.current_kg_track = None;
+        self.current_kw_track = None;
+        self.current_qq_track = None;
+        self.queue.clear();
+        self.queue_index = 0;
+        self.auto_advance_failure_index = None;
+        self.player_session
+            .load(format!("wy:{}", track.id), duration_ms);
         self.player_session.play();
         self.local_playback = Some(backend);
         self.playback_error = None;
@@ -863,6 +1216,72 @@ impl AppState {
             self.kw_playback_cancel = None;
         }
         self.kw_playback_pending_id = None;
+        true
+    }
+
+    pub fn finish_qq_playback(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        result: Result<(), String>,
+    ) -> bool {
+        if !self.is_current_qq_playback(generation, result_id) {
+            return false;
+        }
+        self.qq_playback_loading = false;
+        if let Err(error) = result {
+            if self
+                .current_qq_track
+                .as_ref()
+                .is_some_and(|track| track.id == result_id)
+            {
+                if let Some(backend) = self.local_playback.as_mut() {
+                    let _ = backend.stop();
+                }
+                self.player_session.pause();
+            }
+            self.qq_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            if let Some(cancel) = self.qq_playback_cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+        } else {
+            self.qq_playback_cancel = None;
+        }
+        self.qq_playback_pending_id = None;
+        true
+    }
+
+    pub fn finish_wy_playback(
+        &mut self,
+        generation: u64,
+        result_id: &str,
+        result: Result<(), String>,
+    ) -> bool {
+        if !self.is_current_wy_playback(generation, result_id) {
+            return false;
+        }
+        self.wy_playback_loading = false;
+        if let Err(error) = result {
+            if self
+                .current_wy_track
+                .as_ref()
+                .is_some_and(|track| track.id == result_id)
+            {
+                if let Some(backend) = self.local_playback.as_mut() {
+                    let _ = backend.stop();
+                }
+                self.player_session.pause();
+            }
+            self.wy_playback_error = Some(error.clone());
+            self.playback_error = Some(error);
+            if let Some(cancel) = self.wy_playback_cancel.take() {
+                cancel.store(true, Ordering::Release);
+            }
+        } else {
+            self.wy_playback_cancel = None;
+        }
+        self.wy_playback_pending_id = None;
         true
     }
 
@@ -1005,6 +1424,8 @@ impl AppState {
         self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
         self.current_kw_track = None;
+        self.current_qq_track = None;
+        self.current_wy_track = None;
         let Some(track) = queue.get(index).cloned() else {
             return Err("播放队列为空或索引超出范围".to_string());
         };
@@ -1032,6 +1453,8 @@ impl AppState {
         self.invalidate_remote_playback_requests();
         self.current_kg_track = None;
         self.current_kw_track = None;
+        self.current_qq_track = None;
+        self.current_wy_track = None;
         drop(self.local_playback.take());
         self.playback_error = None;
         self.queue = queue;
@@ -1045,7 +1468,7 @@ impl AppState {
     }
 
     fn play_queue_index(&mut self, index: usize) -> Result<(), String> {
-        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
+        if self.has_remote_track() {
             return Err("在线曲目不属于本地播放队列".to_string());
         }
         let Some(track) = self.queue.get(index).cloned() else {
@@ -1068,7 +1491,7 @@ impl AppState {
     }
 
     pub fn next_track(&mut self) -> Result<bool, String> {
-        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
+        if self.has_remote_track() {
             return Ok(false);
         }
         let Some(next_index) = self.queue_index.checked_add(1) else {
@@ -1087,7 +1510,7 @@ impl AppState {
     }
 
     pub fn previous_track(&mut self) -> Result<bool, String> {
-        if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
+        if self.has_remote_track() {
             let position_ms = self
                 .local_playback
                 .as_ref()
@@ -1189,6 +1612,8 @@ impl AppState {
         self.search_query = query.to_string();
         self.invalidate_kg_search();
         self.invalidate_kw_search();
+        self.invalidate_qq_search();
+        self.invalidate_wy_search();
         self.search_results.clear();
         self.search_error = None;
         if query.trim().is_empty() {
@@ -1324,6 +1749,117 @@ impl AppState {
         true
     }
 
+    fn invalidate_qq_search(&mut self) {
+        if self.qq_playback_loading {
+            self.invalidate_qq_playback_request();
+        }
+        self.qq_search_generation = self.qq_search_generation.wrapping_add(1);
+        self.qq_search_status = QqSearchStatus::Idle;
+        self.qq_search_error = None;
+        self.qq_search_total = 0;
+        self.qq_search_has_next = false;
+        self.qq_search_results.clear();
+    }
+
+    fn invalidate_wy_search(&mut self) {
+        if self.wy_playback_loading {
+            self.invalidate_wy_playback_request();
+        }
+        self.wy_search_generation = self.wy_search_generation.wrapping_add(1);
+        self.wy_search_status = WySearchStatus::Idle;
+        self.wy_search_error = None;
+        self.wy_search_total = 0;
+        self.wy_search_has_next = false;
+        self.wy_search_results.clear();
+    }
+
+    pub fn begin_qq_search(&mut self) -> Option<(u64, String)> {
+        if self.search_source_tab != crate::components::SearchSourceTab::Qq {
+            return None;
+        }
+        let query = self.search_query.trim().to_string();
+        self.invalidate_qq_search();
+        self.qq_search_results.clear();
+        if query.is_empty() {
+            return None;
+        }
+        self.qq_search_status = QqSearchStatus::Loading;
+        Some((self.qq_search_generation, query))
+    }
+
+    pub fn apply_qq_search_result(
+        &mut self,
+        generation: u64,
+        query: &str,
+        result: Result<QqSearchResponse, String>,
+    ) -> bool {
+        if generation != self.qq_search_generation
+            || query != self.search_query.trim()
+            || self.search_source_tab != crate::components::SearchSourceTab::Qq
+        {
+            return false;
+        }
+        match result {
+            Ok(response) => {
+                self.qq_search_results = response.results;
+                // QQ 搜索响应不含 total，只能用本页条数，这里恒置 0。
+                self.qq_search_total = 0;
+                self.qq_search_has_next = response.has_next;
+                self.qq_search_status = QqSearchStatus::Ready;
+                self.qq_search_error = None;
+            }
+            Err(error) => {
+                self.qq_search_results.clear();
+                self.qq_search_error = Some(error);
+                self.qq_search_status = QqSearchStatus::Error;
+            }
+        }
+        true
+    }
+
+    pub fn begin_wy_search(&mut self) -> Option<(u64, String)> {
+        if self.search_source_tab != crate::components::SearchSourceTab::Wy {
+            return None;
+        }
+        let query = self.search_query.trim().to_string();
+        self.invalidate_wy_search();
+        self.wy_search_results.clear();
+        if query.is_empty() {
+            return None;
+        }
+        self.wy_search_status = WySearchStatus::Loading;
+        Some((self.wy_search_generation, query))
+    }
+
+    pub fn apply_wy_search_result(
+        &mut self,
+        generation: u64,
+        query: &str,
+        result: Result<WySearchResponse, String>,
+    ) -> bool {
+        if generation != self.wy_search_generation
+            || query != self.search_query.trim()
+            || self.search_source_tab != crate::components::SearchSourceTab::Wy
+        {
+            return false;
+        }
+        match result {
+            Ok(response) => {
+                self.wy_search_results = response.results;
+                self.wy_search_total = response.total as usize;
+                self.wy_search_has_next = response.has_next;
+                self.wy_search_status = WySearchStatus::Ready;
+                self.wy_search_error = None;
+            }
+            Err(error) => {
+                self.wy_search_results.clear();
+                self.wy_search_error = Some(error);
+                self.wy_search_status = WySearchStatus::Error;
+            }
+        }
+        true
+    }
+
     pub fn append_search_utf16_unit(&mut self, unit: u16) {
         let code = u32::from(unit);
         let character = if (0xD800..=0xDBFF).contains(&unit) {
@@ -1420,6 +1956,34 @@ impl AppState {
                 KwSearchStatus::Error => self.kw_search_error.clone(),
             };
         }
+        if self.search_source_tab == crate::components::SearchSourceTab::Qq {
+            if self.search_query.trim().is_empty() {
+                return Some("输入关键词搜索 QQ 音乐".to_string());
+            }
+            return match self.qq_search_status {
+                QqSearchStatus::Idle => Some("等待 QQ 音乐搜索".to_string()),
+                QqSearchStatus::Loading => Some("正在搜索 QQ 音乐…".to_string()),
+                QqSearchStatus::Ready if self.qq_search_results.is_empty() => {
+                    Some("没有找到 QQ 音乐歌曲".to_string())
+                }
+                QqSearchStatus::Ready => None,
+                QqSearchStatus::Error => self.qq_search_error.clone(),
+            };
+        }
+        if self.search_source_tab == crate::components::SearchSourceTab::Wy {
+            if self.search_query.trim().is_empty() {
+                return Some("输入关键词搜索网易云音乐".to_string());
+            }
+            return match self.wy_search_status {
+                WySearchStatus::Idle => Some("等待网易云搜索".to_string()),
+                WySearchStatus::Loading => Some("正在搜索网易云音乐…".to_string()),
+                WySearchStatus::Ready if self.wy_search_results.is_empty() => {
+                    Some("没有找到网易云歌曲".to_string())
+                }
+                WySearchStatus::Ready => None,
+                WySearchStatus::Error => self.wy_search_error.clone(),
+            };
+        }
         if let Some(error) = &self.search_error {
             return Some(error.clone());
         }
@@ -1443,10 +2007,10 @@ impl AppState {
     }
 
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
+        let has_remote_track = self.has_remote_track();
         if let Some(backend) = self.local_playback.as_mut() {
             let status = backend.snapshot().status;
-            let remote_ended = (self.current_kg_track.is_some() || self.current_kw_track.is_some())
-                && status == NativePlaybackStatus::Ended;
+            let remote_ended = has_remote_track && status == NativePlaybackStatus::Ended;
             let action = if remote_ended {
                 backend.seek(0).and_then(|()| backend.play())
             } else {
@@ -1598,9 +2162,10 @@ impl AppState {
 
     pub fn stop_playback(&mut self) -> Result<(), String> {
         self.invalidate_remote_playback_requests();
+        let has_remote_track = self.has_remote_track();
         if let Some(backend) = self.local_playback.as_mut() {
             backend.stop()?;
-            if self.current_kg_track.is_some() || self.current_kw_track.is_some() {
+            if has_remote_track {
                 backend.seek(0)?;
             }
         }
@@ -1640,6 +2205,8 @@ impl AppState {
         if self.search_source_tab != tab {
             self.invalidate_kg_search();
             self.invalidate_kw_search();
+            self.invalidate_qq_search();
+            self.invalidate_wy_search();
         }
         self.search_source_tab = tab;
     }
@@ -1770,6 +2337,24 @@ fn stable_kw_track_id(id: &str) -> i64 {
     (value & i64::MAX as u64).max(1) as i64
 }
 
+fn stable_qq_track_id(id: &str) -> i64 {
+    let mut value = 0xcbf29ce484222325u64;
+    for byte in "qq".bytes().chain(id.bytes()) {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(0x100000001b3);
+    }
+    (value & i64::MAX as u64).max(1) as i64
+}
+
+fn stable_wy_track_id(id: &str) -> i64 {
+    let mut value = 0xcbf29ce484222325u64;
+    for byte in "wy".bytes().chain(id.bytes()) {
+        value ^= u64::from(byte);
+        value = value.wrapping_mul(0x100000001b3);
+    }
+    (value & i64::MAX as u64).max(1) as i64
+}
+
 fn wipe_secret_string(value: &mut String) {
     crate::credential_store::wipe_authst(value);
 }
@@ -1892,6 +2477,37 @@ mod tests {
         }
     }
 
+    fn test_qq_track(id: &str) -> QqSearchResult {
+        QqSearchResult {
+            id: id.to_string(),
+            title: format!("QQ {id}"),
+            artist: "QQ Artist".to_string(),
+            album: "QQ Album".to_string(),
+            album_mid: format!("{id}-album"),
+            cover: "https://example.invalid/qq.jpg".to_string(),
+            media_mid: format!("{id}-media"),
+            duration_ms: 200_000,
+            quality: "SQ".to_string(),
+            quality_ids: vec!["sq".to_string()],
+            size_new: vec![0],
+            mvid: None,
+        }
+    }
+
+    fn test_wy_track(id: &str) -> WySearchResult {
+        WySearchResult {
+            id: id.to_string(),
+            title: format!("WY {id}"),
+            artist: "WY Artist".to_string(),
+            album: "WY Album".to_string(),
+            album_id: format!("{id}-album"),
+            cover: "https://example.invalid/wy.jpg".to_string(),
+            duration_ms: 210_000,
+            quality: "无损".to_string(),
+            quality_ids: vec!["sq".to_string()],
+        }
+    }
+
     #[test]
     fn local_index_search_filters_sources_and_reports_empty_and_error_states() {
         let mut state = AppState::with_in_memory_library();
@@ -1932,6 +2548,8 @@ mod tests {
         assert_eq!(provider_results.len(), 1);
         assert_eq!(provider_results[0].source, "qq");
 
+        // 回到本地来源：QQ / 网易云标签有自己的搜索空态文案，不再走导入曲目文案。
+        state.set_search_tab(crate::components::SearchSourceTab::Local);
         state.search("没有这首歌");
         assert!(state.search_results.is_empty());
         assert_eq!(
@@ -2090,6 +2708,235 @@ mod tests {
     }
 
     #[test]
+    fn qq_search_discards_stale_responses_and_accepts_the_current_generation() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.search("旧关键词");
+        let (old_generation, old_query) = state.begin_qq_search().expect("old QQ request");
+
+        state.search("新关键词");
+        let (generation, query) = state.begin_qq_search().expect("new QQ request");
+        let old_response = QqSearchResponse {
+            results: vec![test_qq_track("old")],
+            page: 0,
+            size: 30,
+            has_next: false,
+        };
+        assert!(!state.apply_qq_search_result(old_generation, &old_query, Ok(old_response)));
+        assert!(state.qq_search_results.is_empty());
+        assert_eq!(state.qq_search_status, QqSearchStatus::Loading);
+
+        let mismatched_query = QqSearchResponse {
+            results: vec![test_qq_track("query-guard")],
+            page: 0,
+            size: 30,
+            has_next: false,
+        };
+        assert!(!state.apply_qq_search_result(generation, "别的关键词", Ok(mismatched_query)));
+        assert!(state.qq_search_results.is_empty());
+
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        // 切标签会顺带作废代次；这里把代次对齐，只留标签守卫能把这次响应挡回去。
+        state.qq_search_generation = generation;
+        let mismatched_tab = QqSearchResponse {
+            results: vec![test_qq_track("tab-guard")],
+            page: 0,
+            size: 30,
+            has_next: false,
+        };
+        assert!(!state.apply_qq_search_result(generation, &query, Ok(mismatched_tab)));
+        assert!(state.qq_search_results.is_empty());
+
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.search("新关键词");
+        let (generation, query) = state
+            .begin_qq_search()
+            .expect("QQ request after tab round trip");
+        let response = QqSearchResponse {
+            results: vec![test_qq_track("new")],
+            page: 0,
+            size: 30,
+            has_next: true,
+        };
+        assert!(state.apply_qq_search_result(generation, &query, Ok(response)));
+        assert_eq!(state.qq_search_results[0].id, "new");
+        assert!(state.qq_search_has_next);
+        assert_eq!(state.qq_search_status, QqSearchStatus::Ready);
+        assert!(state.qq_search_error.is_none());
+        assert_eq!(state.search_empty_state(), None);
+    }
+
+    #[test]
+    fn begin_qq_search_clears_previous_results_before_loading() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.qq_search_results.push(test_qq_track("stale"));
+        state.search("   ");
+        assert!(state.begin_qq_search().is_none());
+        assert!(state.qq_search_results.is_empty());
+        assert_eq!(state.qq_search_status, QqSearchStatus::Idle);
+    }
+
+    #[test]
+    fn qq_search_errors_are_shown_in_the_provider_tab() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.search("查询");
+        let (generation, query) = state.begin_qq_search().expect("QQ request");
+        assert!(state.apply_qq_search_result(
+            generation,
+            &query,
+            Err("QQ 音乐搜索结果暂不可用，请稍后重试".to_string())
+        ));
+        assert_eq!(state.qq_search_status, QqSearchStatus::Error);
+        assert!(state.qq_search_results.is_empty());
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("QQ 音乐搜索结果暂不可用，请稍后重试")
+        );
+    }
+
+    #[test]
+    fn wy_search_discards_stale_responses_and_accepts_the_current_generation() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        state.search("旧关键词");
+        let (old_generation, old_query) = state.begin_wy_search().expect("old WY request");
+
+        state.search("新关键词");
+        let (generation, query) = state.begin_wy_search().expect("new WY request");
+        let old_response = WySearchResponse {
+            results: vec![test_wy_track("old")],
+            page: 0,
+            size: 30,
+            total: 1,
+            has_next: false,
+        };
+        assert!(!state.apply_wy_search_result(old_generation, &old_query, Ok(old_response)));
+        assert!(state.wy_search_results.is_empty());
+        assert_eq!(state.wy_search_status, WySearchStatus::Loading);
+
+        let mismatched_query = WySearchResponse {
+            results: vec![test_wy_track("query-guard")],
+            page: 0,
+            size: 30,
+            total: 1,
+            has_next: false,
+        };
+        assert!(!state.apply_wy_search_result(generation, "别的关键词", Ok(mismatched_query)));
+        assert!(state.wy_search_results.is_empty());
+
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        // 切标签会顺带作废代次；这里把代次对齐，只留标签守卫能把这次响应挡回去。
+        state.wy_search_generation = generation;
+        let mismatched_tab = WySearchResponse {
+            results: vec![test_wy_track("tab-guard")],
+            page: 0,
+            size: 30,
+            total: 1,
+            has_next: false,
+        };
+        assert!(!state.apply_wy_search_result(generation, &query, Ok(mismatched_tab)));
+        assert!(state.wy_search_results.is_empty());
+
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        state.search("新关键词");
+        let (generation, query) = state
+            .begin_wy_search()
+            .expect("WY request after tab round trip");
+        let response = WySearchResponse {
+            results: vec![test_wy_track("new")],
+            page: 0,
+            size: 30,
+            total: 4127,
+            has_next: true,
+        };
+        assert!(state.apply_wy_search_result(generation, &query, Ok(response)));
+        assert_eq!(state.wy_search_results[0].id, "new");
+        assert_eq!(state.wy_search_total, 4127);
+        assert!(state.wy_search_has_next);
+        assert_eq!(state.wy_search_status, WySearchStatus::Ready);
+        assert!(state.wy_search_error.is_none());
+        assert_eq!(state.search_empty_state(), None);
+    }
+
+    #[test]
+    fn begin_wy_search_clears_previous_results_before_loading() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        state.wy_search_results.push(test_wy_track("stale"));
+        state.wy_search_total = 9;
+        state.search("   ");
+        assert!(state.begin_wy_search().is_none());
+        assert!(state.wy_search_results.is_empty());
+        assert_eq!(state.wy_search_total, 0);
+        assert_eq!(state.wy_search_status, WySearchStatus::Idle);
+    }
+
+    #[test]
+    fn wy_search_errors_are_shown_in_the_provider_tab() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        state.search("查询");
+        let (generation, query) = state.begin_wy_search().expect("WY request");
+        assert!(state.apply_wy_search_result(
+            generation,
+            &query,
+            Err("网易云搜索结果暂不可用，请稍后重试".to_string())
+        ));
+        assert_eq!(state.wy_search_status, WySearchStatus::Error);
+        assert!(state.wy_search_results.is_empty());
+        assert_eq!(
+            state.search_empty_state().as_deref(),
+            Some("网易云搜索结果暂不可用，请稍后重试")
+        );
+    }
+
+    #[test]
+    fn switching_search_tab_clears_pending_qq_and_wy_searches() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.search("关键词");
+        let (generation, query) = state.begin_qq_search().expect("QQ request");
+        state.apply_qq_search_result(
+            generation,
+            &query,
+            Ok(QqSearchResponse {
+                results: vec![test_qq_track("qq")],
+                page: 0,
+                size: 30,
+                has_next: false,
+            }),
+        );
+        assert_eq!(state.qq_search_status, QqSearchStatus::Ready);
+
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        assert!(state.qq_search_results.is_empty());
+        assert_eq!(state.qq_search_status, QqSearchStatus::Idle);
+        assert_eq!(state.qq_search_error, None);
+
+        state.search("关键词");
+        let (generation, query) = state.begin_wy_search().expect("WY request");
+        state.apply_wy_search_result(
+            generation,
+            &query,
+            Ok(WySearchResponse {
+                results: vec![test_wy_track("wy")],
+                page: 0,
+                size: 30,
+                total: 3,
+                has_next: false,
+            }),
+        );
+        assert_eq!(state.wy_search_status, WySearchStatus::Ready);
+
+        state.set_search_tab(crate::components::SearchSourceTab::Kg);
+        assert!(state.wy_search_results.is_empty());
+        assert_eq!(state.wy_search_total, 0);
+        assert_eq!(state.wy_search_status, WySearchStatus::Idle);
+    }
+
+    #[test]
     fn kw_playback_uses_provider_results_and_cancels_stale_intent() {
         let mut state = AppState::new();
         state.set_search_tab(crate::components::SearchSourceTab::Kw);
@@ -2133,6 +2980,150 @@ mod tests {
         assert!(state.begin_kw_playback(0).is_none());
         assert!(!state.kw_playback_loading);
         assert!(state.kw_playback_error.as_deref().unwrap().contains("数字 ID"));
+    }
+
+    #[test]
+    fn qq_playback_cancels_previous_intent_and_rejects_stale_completion() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        state.qq_search_results = vec![test_qq_track("0039MnYb0qxYhV")];
+
+        let (old_generation, _, old_cancel) = state.begin_qq_playback(0).unwrap();
+        let (generation, track, cancel) = state.begin_qq_playback(0).unwrap();
+        assert!(old_cancel.load(Ordering::Acquire));
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_ne!(old_generation, generation);
+        assert!(!state.finish_qq_playback(old_generation, "0039MnYb0qxYhV", Err("stale".to_string())));
+        assert!(state.qq_playback_loading);
+
+        assert!(state.finish_qq_playback(generation, &track.id, Err("解析失败".to_string())));
+        assert!(!state.qq_playback_loading);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(state.qq_playback_cancel.is_none());
+        assert_eq!(state.qq_playback_error.as_deref(), Some("解析失败"));
+        assert_eq!(state.playback_error.as_deref(), Some("解析失败"));
+    }
+
+    #[test]
+    fn qq_playback_rejects_malformed_ids_and_missing_quality() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Qq);
+        let mut track = test_qq_track("bad mid!");
+        track.quality_ids.clear();
+        state.qq_search_results.push(track);
+
+        assert!(state.begin_qq_playback(0).is_none());
+        assert!(!state.qq_playback_loading);
+        assert!(state
+            .qq_playback_error
+            .as_deref()
+            .unwrap()
+            .contains("播放标识"));
+
+        state.qq_playback_error = None;
+        state.qq_search_results = vec![test_qq_track("0039MnYb0qxYhV")];
+        assert!(state.qq_playback_error.is_none());
+        let mut track = state.qq_search_results[0].clone();
+        track.quality_ids.clear();
+        state.qq_search_results = vec![track];
+        assert!(state.begin_qq_playback(0).is_none());
+        assert!(state
+            .qq_playback_error
+            .as_deref()
+            .is_some_and(|error| error.contains("播放音质")));
+    }
+
+    #[test]
+    fn wy_playback_cancels_previous_intent_and_rejects_stale_completion() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        state.wy_search_results = vec![test_wy_track("1901371647")];
+
+        let (old_generation, _, old_cancel) = state.begin_wy_playback(0).unwrap();
+        let (generation, track, cancel) = state.begin_wy_playback(0).unwrap();
+        assert!(old_cancel.load(Ordering::Acquire));
+        assert!(!cancel.load(Ordering::Acquire));
+        assert_ne!(old_generation, generation);
+        assert!(!state.finish_wy_playback(old_generation, "1901371647", Err("stale".to_string())));
+        assert!(state.wy_playback_loading);
+
+        assert!(state.finish_wy_playback(generation, &track.id, Err("解析失败".to_string())));
+        assert!(!state.wy_playback_loading);
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(state.wy_playback_cancel.is_none());
+        assert_eq!(state.wy_playback_error.as_deref(), Some("解析失败"));
+        assert_eq!(state.playback_error.as_deref(), Some("解析失败"));
+    }
+
+    #[test]
+    fn wy_playback_rejects_non_numeric_ids_and_missing_quality() {
+        let mut state = AppState::new();
+        state.set_search_tab(crate::components::SearchSourceTab::Wy);
+        let mut track = test_wy_track("not-numeric");
+        track.quality_ids.clear();
+        state.wy_search_results.push(track);
+
+        assert!(state.begin_wy_playback(0).is_none());
+        assert!(!state.wy_playback_loading);
+        assert!(state
+            .wy_playback_error
+            .as_deref()
+            .unwrap()
+            .contains("数字 ID"));
+    }
+
+    #[test]
+    fn qq_and_wy_tracks_are_protected_from_local_queue_navigation() {
+        for remote in ["qq", "wy"] {
+            let mut state = AppState::new();
+            state.queue = vec![test_track(1, 1_000)];
+            state.queue_index = 0;
+            if remote == "qq" {
+                state.current_qq_track = Some(test_qq_track("0039MnYb0qxYhV"));
+            } else {
+                state.current_wy_track = Some(test_wy_track("1901371647"));
+            }
+
+            assert!(!state.next_track().unwrap());
+            assert!(!state.previous_track().unwrap());
+            assert_eq!(
+                state.play_queue_index(0).unwrap_err(),
+                "在线曲目不属于本地播放队列"
+            );
+            state.stop_playback().unwrap();
+        }
+    }
+
+    #[test]
+    fn starting_a_remote_source_drops_the_previous_remote_track_and_queue() {
+        let mut state = AppState::new();
+        state.queue = vec![test_track(1, 1_000)];
+        state.queue_index = 0;
+        state.current_track = Some(test_track(1, 1_000));
+        state.current_wy_track = Some(test_wy_track("1901371647"));
+        state.qq_search_results = vec![test_qq_track("0039MnYb0qxYhV")];
+
+        let (generation, _, cancel) = state.begin_qq_playback(0).unwrap();
+        assert!(state.current_wy_track.is_none());
+        assert!(state.current_track.is_none());
+        assert!(state.queue.is_empty());
+        assert_eq!(state.queue_index, 0);
+
+        assert!(state.finish_qq_playback(generation, "0039MnYb0qxYhV", Err("放弃".to_string())));
+        assert!(cancel.load(Ordering::Acquire));
+        assert!(!state.qq_playback_loading);
+    }
+
+    #[test]
+    fn qq_and_wy_track_ids_do_not_collide_with_kuwo() {
+        let id = "1901371647";
+        let kw = stable_kw_track_id(id);
+        let wy = stable_wy_track_id(id);
+        let qq = stable_qq_track_id(id);
+        assert_ne!(kw, wy);
+        assert_ne!(kw, qq);
+        assert_ne!(wy, qq);
+        assert!(kw > 0 && wy > 0 && qq > 0);
     }
 
     #[test]

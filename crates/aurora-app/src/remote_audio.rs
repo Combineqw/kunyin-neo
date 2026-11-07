@@ -114,7 +114,50 @@ fn resolve_wy_url_at_endpoint(
         return Err("网易云凭证长度超出限制".to_string());
     }
 
-    resolve_backend_url(endpoint, "wyy", music_id, quality_id, authst, "wy", "网易云")
+    resolve_backend_url(
+        endpoint,
+        "wyy",
+        music_id,
+        quality_id,
+        authst,
+        "wy",
+        "网易云",
+    )
+}
+
+/// QQ 音乐高音质普遍返回 ekey 加密流，而 parse_remote_resolve_response 对
+/// isEncrypt=true 或 ekey 非空一律拒绝，所以可播档位受限；这是已知限制，不是本函数的缺陷。
+pub fn resolve_qq_url(
+    music_id: &str,
+    quality_id: &str,
+    authst: &str,
+) -> Result<ResolvedKugouUrl, String> {
+    resolve_qq_url_at_endpoint(GET_URL_ENDPOINT, music_id, quality_id, authst)
+}
+
+fn resolve_qq_url_at_endpoint(
+    endpoint: &str,
+    music_id: &str,
+    quality_id: &str,
+    authst: &str,
+) -> Result<ResolvedKugouUrl, String> {
+    let music_id = music_id.trim();
+    let quality_id = quality_id.trim();
+    // QQ 的 mid 是字母数字混排（如 0039MnYb0qxYhV），不能用纯数字校验。
+    if music_id.len() < 8
+        || music_id.len() > 32
+        || !music_id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+    {
+        return Err("QQ 音乐歌曲 ID 无效".to_string());
+    }
+    if quality_id.is_empty() {
+        return Err("QQ 音乐音质档不能为空".to_string());
+    }
+    if authst.len() > crate::credential_store::MAX_CREDENTIAL_BYTES {
+        return Err("QQ 音乐凭证长度超出限制".to_string());
+    }
+
+    resolve_backend_url(endpoint, "qq", music_id, quality_id, authst, "qq", "QQ音乐")
 }
 
 fn resolve_backend_url(
@@ -690,8 +733,8 @@ mod tests {
         assert!(resolve_wy_url("509781655", " ", "").is_err());
 
         let too_long = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES + 1);
-        let error = resolve_wy_url_at_endpoint("not a URL", "509781655", "flac", &too_long)
-            .unwrap_err();
+        let error =
+            resolve_wy_url_at_endpoint("not a URL", "509781655", "flac", &too_long).unwrap_err();
         assert!(error.contains("凭证长度超出限制"));
 
         let max_length = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES);
@@ -716,6 +759,79 @@ mod tests {
         assert_eq!(request["musicId"], "509781655");
         assert_eq!(request["quality"], "flac");
         assert_eq!(request["authst"], "test-authst-secret");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qq_resolver_accepts_alphanumeric_mids_and_rejects_malformed_ones() {
+        assert!(resolve_qq_url("", "flac", "").is_err());
+        assert!(resolve_qq_url("   ", "flac", "").is_err());
+        assert!(resolve_qq_url("0039MnY", "flac", "").is_err());
+        assert!(resolve_qq_url(&"a".repeat(33), "flac", "").is_err());
+        assert!(resolve_qq_url("0039MnYb0qxYhV-", "flac", "").is_err());
+        assert!(resolve_qq_url("0039MnYb0qxYhV/", "flac", "").is_err());
+        assert!(resolve_qq_url("0039MnYb0qxYh曲", "flac", "").is_err());
+        assert!(resolve_qq_url("0039MnYb0qxYhV", " ", "").is_err());
+
+        // 纯数字 mid 在 QQ 上同样合法，不能被字母数字校验误杀；用不可达端点避免测试触网。
+        for mid in [
+            "0039MnYb0qxYhV",
+            "12345678",
+            "abcdef1234567890",
+            " 0039MnYb0qxYhV ",
+        ] {
+            let error = resolve_qq_url_at_endpoint("not a URL", mid, "flac", "").unwrap_err();
+            assert!(!error.contains("ID 无效"));
+            assert!(!error.contains("音质档不能为空"));
+        }
+    }
+
+    #[test]
+    fn qq_resolver_uses_the_shared_authst_size_limit() {
+        let too_long = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES + 1);
+        let error = resolve_qq_url_at_endpoint("not a URL", "0039MnYb0qxYhV", "flac", &too_long)
+            .unwrap_err();
+        assert!(error.contains("凭证长度超出限制"));
+
+        let max_length = "x".repeat(crate::credential_store::MAX_CREDENTIAL_BYTES);
+        let error = resolve_qq_url_at_endpoint("not a URL", "0039MnYb0qxYhV", "flac", &max_length)
+            .unwrap_err();
+        assert!(!error.contains("凭证长度超出限制"));
+    }
+
+    #[test]
+    fn qq_resolver_sends_platform_id_quality_and_authst_without_logging_them() {
+        let (endpoint, request_rx, server) =
+            serve_get_url_response(r#"{"code":200,"url":"https://cdn.example/qq.flac"}"#);
+        let resolved =
+            resolve_qq_url_at_endpoint(&endpoint, "0039MnYb0qxYhV", "flac", "test-authst-secret")
+                .unwrap();
+        assert_eq!(resolved.url.as_str(), "https://cdn.example/qq.flac");
+        assert_eq!(resolved.quality_id, "flac");
+        assert_eq!(resolved.provider_label, "QQ音乐");
+
+        let request: Value = serde_json::from_slice(&request_rx.recv().unwrap()).unwrap();
+        assert_eq!(request["platform"], "qq");
+        assert_eq!(request["musicId"], "0039MnYb0qxYhV");
+        assert_eq!(request["quality"], "flac");
+        assert_eq!(request["authst"], "test-authst-secret");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn qq_backend_errors_do_not_echo_authst() {
+        let secret = "private-authst-value";
+        let (endpoint, request_rx, server) = serve_get_url_response(
+            r#"{"code":403,"message":"卡密验证失败: private-authst-value"}"#,
+        );
+        let error =
+            resolve_qq_url_at_endpoint(&endpoint, "0039MnYb0qxYhV", "flac", secret).unwrap_err();
+        assert!(error.contains("卡密验证失败"));
+        assert!(!error.contains(secret));
+        assert!(error.contains("[已隐藏]"));
+        let request: Value = serde_json::from_slice(&request_rx.recv().unwrap()).unwrap();
+        assert_eq!(request["platform"], "qq");
+        assert_eq!(request["authst"], secret);
         server.join().unwrap();
     }
 

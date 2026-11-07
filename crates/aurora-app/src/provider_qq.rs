@@ -44,6 +44,8 @@ pub struct QqSearchResult {
     pub artist: String,
     pub album: String,
     pub album_mid: String,
+    /// 封面：core 已按 albumMid 拼好（缺失时退回首位歌手头像），这里原样透传。
+    pub cover: String,
     pub media_mid: String,
     pub duration_ms: u64,
     pub quality: String,
@@ -53,7 +55,7 @@ pub struct QqSearchResult {
     pub mvid: Option<String>,
 }
 
-/// QQ 搜索响应没有总数字段（data.body.song 只有 list），故不含 total。
+/// QQ 搜索响应没有总数字段，翻页只由 data.meta.nextpage 驱动，故不含 total。
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QqSearchResponse {
@@ -127,7 +129,10 @@ fn qq_search_body(keyword: &str, page: usize, size: usize) -> String {
         "param": {
             "grp": 1,
             "num_per_page": size,
-            "pagenum": page.saturating_add(1),
+            // 键名必须是 page_num：实测服务端会静默忽略 pagenum（第 2 页仍返回第 1 页的
+            // 同一批 mid，meta.curpage 停在 1），只有 page_num 才真正翻页，改回去就会退化成
+            // 「翻页原地踏步」。
+            "page_num": page.saturating_add(1),
             "query": keyword,
             "remoteplace": "txt.newclient.top",
             "search_type": 0,
@@ -193,9 +198,11 @@ fn parse_qq_search_response(
         ));
     }
 
-    let items = service
+    let data = service
         .and_then(|service| service.get("data"))
-        .or_else(|| value.get("req").and_then(|req| req.get("data")))
+        .or_else(|| value.get("req").and_then(|req| req.get("data")));
+
+    let items = data
         .and_then(|data| data.get("body"))
         .and_then(|body| {
             body.get("song")
@@ -214,10 +221,16 @@ fn parse_qq_search_response(
         .filter(|result| seen.insert(result.id.clone()))
         .collect();
 
-    // QQ 的响应里没有总数：data.body.song 只有 list 一个 key，没有 totalNum，
-    // 所以不能用 kg/kw 的 page*size<total 判定，只能以「本页条数是否填满一页」
-    // 推断是否还有下一页。
-    let has_next = items.len() >= size;
+    // QQ 的响应没有总数，但 data.meta.nextpage 是服务端算好的下一页页码：
+    // 末页与越界页都返回 -1（page_num=34,size=30 → nextpage=-1），所以判据是
+    // nextpage > page，缺省按 -1 处理。不要退回「本页条数是否填满一页」的推断：
+    // 末页恰好满页时会多报一页，越界页返回 0 条时又会漏判。
+    let next_page = data
+        .and_then(|data| data.get("meta"))
+        .and_then(|meta| meta.get("nextpage"))
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+    let has_next = next_page > 0 && (next_page as u64) > page as u64;
 
     Ok(QqSearchResponse {
         results,
@@ -242,6 +255,7 @@ fn to_search_result(track: &Value) -> Option<QqSearchResult> {
         artist: text_field(track, "artist"),
         album: text_field(track, "album"),
         album_mid: text_field(track, "albumMid"),
+        cover: text_field(track, "cover"),
         media_mid: text_field(track, "mediaMid"),
         duration_ms: track.get("duration").and_then(Value::as_u64).unwrap_or(0),
         quality: quality_label(track),
@@ -265,7 +279,12 @@ fn text_field(value: &Value, key: &str) -> String {
 
 fn quality_label(track: &Value) -> String {
     let qualities = track.get("qualities");
+    // 与 quality_ids 同序（高→低）。前三档的文字必须与 aurora-core 的 add_special 名称
+    // 逐字节一致，否则同一首歌在搜索结果里和播放器里会显示成两个不同的音质名。
     [
+        ("master", "臻品母带"),
+        ("atmos_plus", "臻品全景声 2.0"),
+        ("atmos", "臻品全景声"),
         ("hires", "Hi-Res"),
         ("flac", "FLAC"),
         ("320k", "320K"),
@@ -283,11 +302,21 @@ fn quality_label(track: &Value) -> String {
 
 fn quality_ids(track: &Value) -> Vec<String> {
     let qualities = track.get("qualities");
-    ["hires", "flac", "320k", "128k"]
-        .into_iter()
-        .filter(|key| qualities.and_then(|items| items.get(*key)).is_some())
-        .map(str::to_string)
-        .collect()
+    // 这个数组同时是「有哪些档」和「先试哪一档」：window.rs 按数组顺序逐个取址，
+    // 用第一个解析成功的结果。所以顺序必须高→低，且与 provider_search.rs 的 kw 一致。
+    [
+        "master",
+        "atmos_plus",
+        "atmos",
+        "hires",
+        "flac",
+        "320k",
+        "128k",
+    ]
+    .into_iter()
+    .filter(|key| qualities.and_then(|items| items.get(*key)).is_some())
+    .map(str::to_string)
+    .collect()
 }
 
 fn size_new_field(track: &Value) -> Vec<u64> {
@@ -349,14 +378,21 @@ mod tests {
     use std::net::TcpListener;
     use std::thread;
 
-    fn search_payload(list: Value) -> Value {
+    fn search_payload_with_next_page(list: Value, next_page: i64) -> Value {
         json!({
             "code": 0,
             (QQ_SERVICE_KEY): {
                 "code": 0,
-                "data": { "body": { "song": { "list": list } } }
+                "data": {
+                    "meta": { "curpage": 1, "nextpage": next_page },
+                    "body": { "song": { "list": list } }
+                }
             }
         })
+    }
+
+    fn search_payload(list: Value) -> Value {
+        search_payload_with_next_page(list, 2)
     }
 
     fn playable_track() -> Value {
@@ -377,6 +413,30 @@ mod tests {
                 "size_new": [0, 0, 0]
             },
             "mv": { "vid": "01234" }
+        })
+    }
+
+    /// 臻品三档齐全的曲目：size_new 三项都大于 0，vs[3]/vs[4] 非空，
+    /// 对应 core 的 add_special(master,size_new[0],vs[3]) / (atmos,size_new[1],vs[4]) /
+    /// (atmos_plus,size_new[2],vs[4])。
+    fn special_track() -> Value {
+        json!({
+            "id": 97775,
+            "mid": "0042rlGx2WHBrG",
+            "name": "臻品曲目",
+            "title": "臻品曲目",
+            "interval": 200,
+            "singer": [{ "id": 4558, "mid": "0025NhlN2yWrP4", "name": "周杰伦" }],
+            "album": { "id": 3, "mid": "0024bjiL2aocxT", "name": "叶惠美" },
+            "file": {
+                "media_mid": "002A6j2q1tdUUP",
+                "size_128mp3": 4789176,
+                "size_320mp3": 11972641,
+                "size_flac": 36226753,
+                "size_hires": 0,
+                "size_new": [52000000, 61000000, 72000000]
+            },
+            "vs": [null, null, null, "v3", "v4"]
         })
     }
 
@@ -424,7 +484,9 @@ mod tests {
         let parsed: Value = serde_json::from_str(&body).expect("body should be valid JSON");
         let param = &parsed[QQ_SERVICE_KEY]["param"];
         assert_eq!(param["num_per_page"], 20);
-        assert_eq!(param["pagenum"], 3);
+        // 服务端只认 page_num；pagenum 会被静默忽略，两者同时出现等于没翻页。
+        assert_eq!(param["page_num"], 3);
+        assert!(param.get("pagenum").is_none());
         assert_eq!(param["query"], "晴天");
         assert_eq!(param["search_type"], 0);
         assert_eq!(param["remoteplace"], "txt.newclient.top");
@@ -452,6 +514,11 @@ mod tests {
         assert_eq!(track.artist, "周杰伦");
         assert_eq!(track.album, "叶惠美");
         assert_eq!(track.album_mid, "0024bjiL2aocxT");
+        // 封面由 core 按 albumMid 拼好，app 层只做透传，不能自己再拼一次。
+        assert_eq!(
+            track.cover,
+            "https://y.gtimg.cn/music/photo_new/T002R800x800M0000024bjiL2aocxT.jpg"
+        );
         assert_eq!(track.media_mid, "002A6j2q1tdUUP");
         assert_eq!(track.duration_ms, 299_000);
         assert_eq!(track.quality, "FLAC");
@@ -461,17 +528,65 @@ mod tests {
     }
 
     #[test]
-    fn has_next_follows_the_page_fullness_rule() {
+    fn special_tiers_are_listed_high_to_low_in_playback_order() {
+        let payload = search_payload(json!([special_track()]));
+        let response = parse_qq_search_response(&payload, 0, 20).expect("payload should parse");
+        let track = &response.results[0];
+        // 顺序即播放优先级：window.rs 按数组顺序取第一个能解析成功的档。
+        assert_eq!(
+            track.quality_ids,
+            vec!["master", "atmos_plus", "atmos", "flac", "320k", "128k"]
+        );
+        assert_eq!(track.quality, "臻品母带");
+        assert_eq!(track.size_new, vec![52_000_000, 61_000_000, 72_000_000]);
+    }
+
+    #[test]
+    fn special_tiers_only_appear_when_the_parser_emitted_them() {
+        // size_new 全 0 且没有 vs：core 不会产出臻品三档，app 层也不能凭空补上。
+        let payload = search_payload(json!([playable_track()]));
+        let response = parse_qq_search_response(&payload, 0, 20).expect("payload should parse");
+        let track = &response.results[0];
+        assert_eq!(track.quality_ids, vec!["flac", "320k", "128k"]);
+        assert_eq!(track.quality, "FLAC");
+    }
+
+    #[test]
+    fn has_next_follows_meta_nextpage() {
         let full = search_payload(json!([playable_track(), fileless_track()]));
-        // 本页条数（2）>= size（2）→ 还有下一页。
+        // nextpage=2 > page=0 → 还有下一页。
         assert!(
-            parse_qq_search_response(&full, 0, 2)
+            parse_qq_search_response(&full, 0, 20)
                 .expect("payload should parse")
                 .has_next
         );
-        // 本页条数（2）< size（20）→ 没有下一页。
+        // nextpage=2 不大于 page=2 → 没有下一页（与是否满页无关）。
         assert!(
-            !parse_qq_search_response(&full, 0, 20)
+            !parse_qq_search_response(&full, 2, 20)
+                .expect("payload should parse")
+                .has_next
+        );
+    }
+
+    #[test]
+    fn has_next_is_false_on_the_last_page_even_when_it_is_full() {
+        // 末页恰好满页：nextpage=-1 才是权威判据，满页不能推出还有下一页。
+        let last = search_payload_with_next_page(json!([playable_track(), fileless_track()]), -1);
+        assert!(
+            !parse_qq_search_response(&last, 33, 2)
+                .expect("payload should parse")
+                .has_next
+        );
+        // meta 缺失时按 -1 处理，同样是 false。
+        let missing = json!({
+            "code": 0,
+            (QQ_SERVICE_KEY): {
+                "code": 0,
+                "data": { "body": { "song": { "list": [playable_track()] } } }
+            }
+        });
+        assert!(
+            !parse_qq_search_response(&missing, 0, 1)
                 .expect("payload should parse")
                 .has_next
         );

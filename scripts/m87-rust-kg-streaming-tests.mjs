@@ -12,19 +12,70 @@ const remote = fs.readFileSync(path.join(appRoot, 'remote_audio.rs'), 'utf8')
 const lib = fs.readFileSync(path.join(appRoot, 'lib.rs'), 'utf8')
 const cargo = fs.readFileSync(path.join(root, 'crates/aurora-app/Cargo.toml'), 'utf8')
 
-function between(source, startMarker, endMarker) {
-  const start = source.indexOf(startMarker)
-  const end = source.indexOf(endMarker, start + startMarker.length)
-  return start >= 0 && end > start ? source.slice(start, end) : ''
+// 单函数切片：终点是"下一个任意签名的 fn"，不依赖下一个函数的具名标记。
+function fnBody(source, signature) {
+  const start = source.indexOf(signature)
+  if (start < 0) return ''
+  const rest = source.slice(start + signature.length)
+  const next = /\n(?: {4})?(?:pub(?:\([^)]*\))? )?(?:unsafe )?(?:extern "[^"]*" )?fn /.exec(rest)
+  return next ? rest.slice(0, next.index) : rest
 }
 
-const playbackWorker = between(window, 'unsafe fn start_kg_playback(', 'unsafe fn start_kw_playback(')
-const startPlayback = between(state, 'pub fn apply_kg_playback_started(', 'pub fn finish_kg_playback(')
-const finishPlayback = between(state, 'pub fn finish_kg_playback(', 'pub fn play_queue_at(')
-const currentPlayback = between(state, 'fn is_current_kg_playback(', 'pub fn apply_kg_playback_started(')
-const streamImplementation = between(remote, 'pub fn stream_audio(', 'fn parse_resolve_response(')
-const enqueueEvent = between(window, 'unsafe fn enqueue_kg_playback_event(', 'unsafe fn finish_kg_playback(')
-const eventHandling = between(window, 'unsafe fn finish_kg_playback(', 'unsafe fn open_local_audio(')
+const drift = []
+
+function slice(source, signature, label) {
+  const body = fnBody(source, signature)
+  if (body.length === 0) drift.push(`anchor drift: ${label} <- ${signature}`)
+  return body
+}
+
+function between(source, startMarker, endMarker, label) {
+  const start = source.indexOf(startMarker)
+  const end = source.indexOf(endMarker, start + startMarker.length)
+  const body = start >= 0 && end > start ? source.slice(start, end) : ''
+  if (body.length === 0) drift.push(`anchor drift: ${label} <- ${startMarker}`)
+  return body
+}
+
+const playbackWorker = slice(window, 'unsafe fn start_kg_playback(', 'start_kg_playback')
+const startPlayback = slice(state, 'pub fn apply_kg_playback_started(', 'apply_kg_playback_started')
+const finishPlayback = slice(state, 'pub fn finish_kg_playback(', 'finish_kg_playback_state')
+const currentPlayback = slice(state, 'fn is_current_kg_playback(', 'is_current_kg_playback')
+const queueGuard = slice(state, 'fn play_queue_index(', 'play_queue_index')
+const streamImplementation = slice(remote, 'pub fn stream_audio(', 'stream_audio')
+const enqueueEvent = slice(window, 'unsafe fn enqueue_kg_playback_event(', 'enqueue_kg_playback_event')
+const eventHandling = slice(window, 'unsafe fn finish_kg_playback(', 'finish_kg_playback_window')
+const wndProc = slice(window, 'unsafe extern "system" fn wnd_proc(', 'wnd_proc')
+const remoteConstants = between(remote, 'const GET_URL_ENDPOINT', '#[derive(Debug)]', 'remote_constants')
+const progressiveSinkTest = slice(
+  remote,
+  'fn sink_decodes_audio_before_the_http_response_finishes()',
+  'sink_decodes_audio_before_the_http_response_finishes',
+)
+
+// 每条切片必须命中一个该函数独有的 needle：非空切片也可能是错函数。
+const sliceMarkers = [
+  ['start_kg_playback', playbackWorker, 'crate::remote_audio::stream_audio('],
+  ['apply_kg_playback_started', startPlayback, 'NativeAudioSink::new('],
+  ['finish_kg_playback_state', finishPlayback, 'is_current_kg_playback(generation, result_id)'],
+  ['is_current_kg_playback', currentPlayback, 'generation == self.kg_playback_generation'],
+  ['play_queue_index', queueGuard, '在线曲目不属于本地播放队列'],
+  ['stream_audio', streamImplementation, 'write_chunk(total, &buffer[..count])'],
+  ['enqueue_kg_playback_event', enqueueEvent, 'WM_APP_KG_PLAYBACK_COMPLETE'],
+  ['finish_kg_playback_window', eventHandling, 'apply_kg_playback_started('],
+  ['wnd_proc', wndProc, 'WM_APP_KG_PLAYBACK_COMPLETE =>'],
+  ['remote_constants', remoteConstants, 'const INITIAL_BUFFER_BYTES: u64 = 64 * 1024;'],
+  [
+    'sink_decodes_audio_before_the_http_response_finishes',
+    progressiveSinkTest,
+    'sink.snapshot().queued_frames > 0',
+  ],
+]
+for (const [label, body, marker] of sliceMarkers) {
+  if (body.length > 0 && !body.includes(marker)) {
+    drift.push(`slice marker missing: ${label} does not contain ${marker}`)
+  }
+}
 
 const checks = [
   [
@@ -32,15 +83,17 @@ const checks = [
     playbackWorker.includes('thread::Builder') &&
       playbackWorker.includes('crate::remote_audio::stream_audio(') &&
       playbackWorker.includes('KgPlaybackEvent::Started') &&
-      window.includes('WM_APP_KG_PLAYBACK_COMPLETE') &&
+      enqueueEvent.includes('WM_APP_KG_PLAYBACK_COMPLETE') &&
+      wndProc.includes('WM_APP_KG_PLAYBACK_COMPLETE =>') &&
       eventHandling.includes('apply_kg_playback_started('),
   ],
   [
     'streaming starts after a bounded initial buffer while the response body is still arriving',
-    /INITIAL_BUFFER_BYTES\s*:\s*u64\s*=\s*\d+\s*\*\s*1024/.test(remote) &&
+    remoteConstants.includes('const INITIAL_BUFFER_BYTES: u64 = 64 * 1024;') &&
+      streamImplementation.includes('INITIAL_BUFFER_BYTES') &&
       streamImplementation.includes('on_ready') &&
       streamImplementation.includes('write_chunk(total, &buffer[..count])') &&
-      remote.includes('const MAX_AUDIO_BYTES: u64 = 256 * 1024 * 1024') &&
+      remoteConstants.includes('const MAX_AUDIO_BYTES: u64 = 256 * 1024 * 1024;') &&
       streamImplementation.includes('validate_download_size(total, count as u64)') &&
       streamImplementation.includes('cancelled.load(Ordering::Acquire)'),
   ],
@@ -56,6 +109,7 @@ const checks = [
     currentPlayback.includes('generation == self.kg_playback_generation') &&
       currentPlayback.includes('kg_playback_pending_id.as_deref() == Some(result_id)') &&
       currentPlayback.includes('cancel.load(Ordering::Acquire)') &&
+      // 启动路径不得先清取消令牌，否则旧的流任务会失去取消信号。
       !startPlayback.includes('kg_playback_cancel = None') &&
       finishPlayback.includes('is_current_kg_playback(generation, result_id)') &&
       finishPlayback.includes('kg_playback_cancel = None'),
@@ -71,14 +125,15 @@ const checks = [
     startPlayback.includes('self.current_kg_track = Some(track.clone())') &&
       startPlayback.includes('self.queue.clear()') &&
       !/kg_search_results[\s\S]{0,260}play_queue_at/.test(window) &&
-      /if self\.current_kg_track\.is_some\(\)\s*\|\|\s*self\.current_kw_track\.is_some\(\)\s*\{[\s\S]{0,180}在线曲目不属于本地播放队列/.test(state),
+      /if self\.has_remote_track\(\)\s*\{/.test(queueGuard) &&
+      queueGuard.includes('在线曲目不属于本地播放队列'),
   ],
   [
     'HTTP fixture holds the response tail until the virtual sink has queued PCM',
-    remote.includes('fn sink_decodes_audio_before_the_http_response_finishes()') &&
-      remote.includes('release_tail_rx') &&
-      remote.includes('.recv_timeout(Duration::from_secs(5))') &&
-      remote.includes('sink.snapshot().queued_frames > 0'),
+    progressiveSinkTest.length > 0 &&
+      progressiveSinkTest.includes('release_tail_rx') &&
+      progressiveSinkTest.includes('.recv_timeout(Duration::from_secs(5))') &&
+      progressiveSinkTest.includes('sink.snapshot().queued_frames > 0'),
   ],
 ]
 
@@ -95,6 +150,11 @@ function check(name, condition) {
   }
 }
 
+for (const message of drift) {
+  fail += 1
+  console.log(`  FAIL ${message}`)
+}
+
 for (const [name, condition] of checks) check(name, condition)
 
 if (process.env.M87_NEGATIVE_CONTROL_CHILD === '1') {
@@ -105,7 +165,7 @@ if (process.env.M87_NEGATIVE_CONTROL_CHILD === '1') {
 const negativeControls = [
   {
     name: 'worker without progressive streaming',
-    mutateWindow: (source) => source.replace(
+    mutate: (source) => source.replace(
       'crate::remote_audio::stream_audio(',
       'crate::remote_audio::skip_stream_audio(',
     ),
@@ -113,7 +173,7 @@ const negativeControls = [
   },
   {
     name: 'failed notification removing the earliest queued event',
-    mutateWindow: (source) => {
+    mutate: (source) => {
       const marker = 'unsafe fn enqueue_kg_playback_event('
       const index = source.indexOf(marker)
       if (index < 0) return source
@@ -124,6 +184,11 @@ const negativeControls = [
     },
     expectedFailure: /FAIL failed window notification removes only the newest queued event/,
   },
+  {
+    name: 'a renamed streaming worker (anchor drift)',
+    mutate: (source) => source.replace('unsafe fn start_kg_playback(', 'unsafe fn start_kg_playback_v2('),
+    expectedFailure: /FAIL anchor drift: start_kg_playback <- unsafe fn start_kg_playback\(/,
+  },
 ]
 
 for (const control of negativeControls) {
@@ -131,15 +196,14 @@ for (const control of negativeControls) {
   try {
     const fixtureApp = path.join(tempRoot, 'crates/aurora-app/src')
     fs.mkdirSync(fixtureApp, { recursive: true })
+    const mutatedWindow = control.mutate(window)
+    assert.notEqual(mutatedWindow, window, `negative control fixture was unchanged: ${control.name}`)
     for (const [name, contents] of Object.entries({
       'state.rs': state,
-      'window.rs': control.mutateWindow(window),
+      'window.rs': mutatedWindow,
       'remote_audio.rs': remote,
       'lib.rs': lib,
     })) {
-      if (name === 'window.rs') {
-        assert.notEqual(contents, window, `negative control fixture was unchanged: ${control.name}`)
-      }
       fs.writeFileSync(path.join(fixtureApp, name), contents)
     }
     fs.mkdirSync(path.join(tempRoot, 'crates/aurora-app'), { recursive: true })

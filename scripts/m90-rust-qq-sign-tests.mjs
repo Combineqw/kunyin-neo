@@ -10,6 +10,13 @@ const provider = fs.readFileSync(path.join(appRoot, 'provider_qq.rs'), 'utf8')
 const lib = fs.readFileSync(path.join(appRoot, 'lib.rs'), 'utf8')
 const tsSignPath = path.join(root, 'src/main/providers/qq/sign.ts')
 const tsSign = fs.existsSync(tsSignPath) ? fs.readFileSync(tsSignPath, 'utf8') : ''
+// 只读参照：kw 的档位顺序与 core 里 add_special 的音质名，用来锁住 QQ 侧的一致性。
+const searchProviderPath = path.join(appRoot, 'provider_search.rs')
+const searchProvider = fs.existsSync(searchProviderPath)
+  ? fs.readFileSync(searchProviderPath, 'utf8')
+  : ''
+const coreProviderPath = path.join(root, 'crates/aurora-core/src/provider.rs')
+const coreProvider = fs.existsSync(coreProviderPath) ? fs.readFileSync(coreProviderPath, 'utf8') : ''
 
 function between(source, startMarker, endMarker) {
   const start = source.indexOf(startMarker)
@@ -42,6 +49,29 @@ const requestFn = between(production, 'fn search_qq_with_agent(', 'fn qq_search_
 const signFn = between(production, 'pub fn zzc_sign(', 'pub fn search_qq(')
 const parser = between(production, 'fn parse_qq_search_response(', 'fn to_search_result(')
 const pickFn = between(production, 'fn pick(', 'fn zzc_parts(')
+const labelFn = between(production, 'fn quality_label(', 'fn quality_ids(')
+const idsFn = between(production, 'fn quality_ids(', 'fn size_new_field(')
+const resultFn = between(production, 'fn to_search_result(', 'fn text_field(')
+
+// 从数组/表字面量里按出现顺序取出被双引号包住的字符串。
+function quoted(source) {
+  return [...source.matchAll(/"([^"]*)"/g)].map((match) => match[1])
+}
+
+const rustQualityIds = quoted(idsFn.slice(idsFn.indexOf('['), idsFn.indexOf(']')))
+const kwBlock = searchProvider.match(/let quality_ids = \[([^\]]*)\]/)
+const kwQualityIds = kwBlock ? quoted(kwBlock[1]) : []
+const labelPairs = [...labelFn.matchAll(/\(\s*"([^"]+)",\s*"([^"]+)"\s*\)/g)].map((match) => [
+  match[1],
+  match[2],
+])
+const specialKeys = ['master', 'atmos_plus', 'atmos']
+const coreSpecialNames = specialKeys.map((key) => {
+  const match = coreProvider.match(
+    new RegExp('add_special\\(\\s*&mut qualities,\\s*"' + key + '",\\s*"([^"]+)"'),
+  )
+  return match ? match[1] : null
+})
 const scrambleFn = production.slice(production.indexOf('fn zzc_parts('))
 
 const checks = [
@@ -89,7 +119,8 @@ const checks = [
     production.includes('const QQ_SERVICE_KEY: &str = "music.search.SearchCgiService";') &&
       production.includes('"method": "DoSearchForQQMusicDesktop"') &&
       production.includes('"remoteplace": "txt.newclient.top"') &&
-      production.includes('"pagenum": page.saturating_add(1)') &&
+      production.includes('"page_num": page.saturating_add(1)') &&
+      !production.includes('"pagenum":') &&
       production.includes('const QQ_GUID: &str = "1F70E520B2EAA7D25E11760783C53CA9";') &&
       production.includes('format!("{high:016X}{low:016X}{:05}", sequence % 100_000)'),
   ],
@@ -117,10 +148,56 @@ const checks = [
       !production.includes('size_flac'),
   ],
   [
-    'pagination uses page fullness because the QQ response carries no total count',
-    parser.includes('let has_next = items.len() >= size;') &&
-      parser.includes('没有 totalNum') &&
+    'the search result DTO carries the cover built by the core parser instead of re-deriving it',
+    production.includes('pub cover: String,') &&
+      resultFn.includes('cover: text_field(track, "cover"),') &&
+      !production.includes('T002R800x800M000'),
+  ],
+  [
+    'all seven quality tiers are listed, in the same high-to-low order as the kw provider',
+    JSON.stringify(rustQualityIds) ===
+      JSON.stringify(['master', 'atmos_plus', 'atmos', 'hires', 'flac', '320k', '128k']) &&
+      JSON.stringify(rustQualityIds) === JSON.stringify(kwQualityIds) &&
+      idsFn.includes('qualities.and_then(|items| items.get(*key)).is_some()'),
+  ],
+  [
+    'the quality order is documented as the playback preference order, because window.rs tries tiers in array order',
+    idsFn.includes('window.rs') && idsFn.includes('高→低'),
+  ],
+  [
+    'the three 臻品 labels are byte-identical to the names the core add_special writes',
+    coreSpecialNames.length === 3 &&
+      coreSpecialNames.every((name) => typeof name === 'string' && name.length > 0) &&
+      JSON.stringify(labelPairs.map((pair) => pair[0])) ===
+        JSON.stringify(['master', 'atmos_plus', 'atmos', 'hires', 'flac', '320k', '128k']) &&
+      labelPairs
+        .slice(0, 3)
+        .every(([key, label], index) => key === specialKeys[index] && label === coreSpecialNames[index]) &&
+      labelPairs[1][1] === '臻品全景声 2.0' &&
+      labelPairs[2][1] === '臻品全景声' &&
+      labelPairs[1][1] !== labelPairs[2][1],
+  ],
+  [
+    'the label table and the id list share one order, so the displayed tier is always the tier played first',
+    JSON.stringify(labelPairs.map((pair) => pair[0])) === JSON.stringify(rustQualityIds),
+  ],
+  [
+    'pagination reads data.meta.nextpage instead of guessing from page fullness',
+    parser.includes('let has_next = next_page > 0 && (next_page as u64) > page as u64;') &&
       !production.includes('pub total'),
+  ],
+  [
+    'meta.nextpage is read from data.meta with a -1 default so a missing meta block means no next page',
+    parser.includes('.and_then(|data| data.get("meta"))') &&
+      parser.includes('.and_then(|meta| meta.get("nextpage"))') &&
+      parser.includes('.and_then(Value::as_i64)') &&
+      parser.includes('.unwrap_or(-1);'),
+  ],
+  [
+    'the page-fullness fallback is gone for good: it over-reports full last pages and under-reports empty out-of-range pages',
+    !parser.includes('items.len() >= size') &&
+      !parser.includes('没有 totalNum') &&
+      parser.includes('meta.nextpage'),
   ],
   [
     'network failures return Err without unwrap or panic in production code',
@@ -194,6 +271,94 @@ try {
   assert.equal(correctedChild.status, 1, 'negative control must fail when index 40 is corrected')
   assert.match(correctedChild.stdout, /FAIL zzc signature index tables/)
   console.log('  ok   negative control rejects correcting index 40 to 39')
+  pass += 1
+
+  // 回归 1：把 page_num 改回 pagenum 必须让守卫失败（否则翻页会静默原地踏步）。
+  const pagenumBack = provider.replace(
+    '"page_num": page.saturating_add(1)',
+    '"pagenum": page.saturating_add(1)',
+  )
+  assert.notEqual(pagenumBack, provider, 'negative control must rewrite page_num back to pagenum')
+  const pagenumChild = runFixture('pagenum', pagenumBack)
+  assert.equal(pagenumChild.status, 1, 'negative control must fail when page_num is renamed to pagenum')
+  assert.match(pagenumChild.stdout, /FAIL search body carries the DoSearchForQQMusicDesktop contract/)
+  console.log('  ok   negative control rejects renaming page_num back to pagenum')
+  pass += 1
+
+  // 回归 2：把 has_next 改回「满页即还有下一页」必须让守卫失败。
+  const fullnessBack = provider.replace(
+    'let has_next = next_page > 0 && (next_page as u64) > page as u64;',
+    'let has_next = items.len() >= size;',
+  )
+  assert.notEqual(fullnessBack, provider, 'negative control must restore the page-fullness rule')
+  const fullnessChild = runFixture('fullness', fullnessBack)
+  assert.equal(fullnessChild.status, 1, 'negative control must fail when has_next guesses from page fullness')
+  assert.match(fullnessChild.stdout, /FAIL pagination reads data.meta.nextpage/)
+  console.log('  ok   negative control rejects the page-fullness has_next rule')
+  pass += 1
+
+  // 回归 3：把 nextpage 从 data.meta 挪到 data.body 读，必须让守卫失败。
+  const wrongLevel = provider.replace(
+    '.and_then(|data| data.get("meta"))',
+    '.and_then(|data| data.get("body"))',
+  )
+  assert.notEqual(wrongLevel, provider, 'negative control must move nextpage out of data.meta')
+  const wrongLevelChild = runFixture('wrong-level', wrongLevel)
+  assert.equal(wrongLevelChild.status, 1, 'negative control must fail when nextpage is read off data.body')
+  assert.match(wrongLevelChild.stdout, /FAIL meta.nextpage is read from data.meta/)
+  console.log('  ok   negative control rejects reading nextpage off data.body')
+  pass += 1
+
+  // 回归 4：把 quality_ids 退回 4 档，臻品三档就会从搜索结果里消失（不可播放档直接被跳过）。
+  const fourTiers = provider.replace(
+    `    [
+        "master",
+        "atmos_plus",
+        "atmos",
+        "hires",
+        "flac",
+        "320k",
+        "128k",
+    ]`,
+    '    ["hires", "flac", "320k", "128k"]',
+  )
+  assert.notEqual(fourTiers, provider, 'negative control must shrink quality_ids back to four tiers')
+  const fourTierChild = runFixture('four-tiers', fourTiers)
+  assert.equal(fourTierChild.status, 1, 'negative control must fail when quality_ids drops the 臻品 tiers')
+  assert.match(fourTierChild.stdout, /FAIL all seven quality tiers are listed/)
+  console.log('  ok   negative control rejects the four-tier quality_ids')
+  pass += 1
+
+  // 回归 5：把 atmos_plus 与 atmos 对调，播放会先试全景声再试全景声 2.0，顺序即偏好顺序。
+  const swapped = provider.replace(
+    `        "master",
+        "atmos_plus",
+        "atmos",`,
+    `        "master",
+        "atmos",
+        "atmos_plus",`,
+  )
+  assert.notEqual(swapped, provider, 'negative control must swap atmos_plus and atmos')
+  const swappedChild = runFixture('swapped', swapped)
+  assert.equal(swappedChild.status, 1, 'negative control must fail when the two atmos tiers are swapped')
+  assert.match(swappedChild.stdout, /FAIL all seven quality tiers are listed/)
+  console.log('  ok   negative control rejects swapping atmos_plus and atmos')
+  pass += 1
+
+  // 回归 6：把 atmos_plus 的标签写成 atmos 的名字，用户就分不清 2.0 和普通全景声。
+  const labelCollision = provider.replace(
+    '("atmos_plus", "臻品全景声 2.0"),',
+    '("atmos_plus", "臻品全景声"),',
+  )
+  assert.notEqual(labelCollision, provider, 'negative control must duplicate the atmos label')
+  const labelCollisionChild = runFixture('label-collision', labelCollision)
+  assert.equal(
+    labelCollisionChild.status,
+    1,
+    'negative control must fail when atmos_plus reuses the atmos label',
+  )
+  assert.match(labelCollisionChild.stdout, /FAIL the three 臻品 labels are byte-identical/)
+  console.log('  ok   negative control rejects duplicating the atmos label')
   pass += 1
 } finally {
   fs.rmSync(tempRoot, { recursive: true, force: true })
