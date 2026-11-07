@@ -180,7 +180,7 @@ const sliceMarkers = [
   ['handle_click', handleClick, 'begin_qq_playback(row_idx)'],
   ['paint_qq_search_rows', paintQq, 'qq_search_results'],
   ['paint_wy_search_rows', paintWy, 'wy_search_results'],
-  ['paint_window', paintWindow, 'paint_wy_search_rows(mem_dc,'],
+  ['paint_window', paintWindow, /paint_wy_search_rows\(\s*mem_dc,/],
   ['player_bar', playerBar, 'wy_playback_error'],
   ['qq_click_branch', qqClickBranch, 'begin_qq_playback(row_idx)'],
   ['wy_click_branch', wyClickBranch, 'begin_wy_playback(row_idx)'],
@@ -189,7 +189,7 @@ const sliceMarkers = [
   ['destroy_branch', destroyBranch, 'PENDING_WY_PLAYBACKS'],
 ]
 for (const [label, body, marker] of sliceMarkers) {
-  if (body.length > 0 && !body.includes(marker)) {
+  if (body.length > 0 && !(marker instanceof RegExp ? marker.test(body) : body.includes(marker))) {
     drift.push('slice marker missing: ' + label + ' does not contain ' + marker)
   }
 }

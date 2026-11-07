@@ -101,14 +101,14 @@ const sliceMarkers = [
   ['start_kg_search', startKgSearch, 'search_kg('],
   ['finish_kg_search', finishKgSearch, 'apply_kg_search_result('],
   ['paint_kg_search_rows', kgPaint, 'app.state.kg_search_results'],
-  ['paint_window', paintWindow, 'paint_kg_search_rows(mem_dc,'],
+  ['paint_window', paintWindow, /paint_kg_search_rows\(\s*mem_dc,/],
   ['wnd_proc', wndProc, 'WM_APP_KG_SEARCH_COMPLETE =>'],
   ['kg_click_branch', kgClickBranch, 'begin_kg_playback(row_idx)'],
   ['kw_click_branch', kwClickBranch, 'begin_kw_playback(row_idx)'],
   ['handle_click', handleClick, 'begin_kg_playback(row_idx)'],
 ]
 for (const [label, body, marker] of sliceMarkers) {
-  if (body.length > 0 && !body.includes(marker)) {
+  if (body.length > 0 && !(marker instanceof RegExp ? marker.test(body) : body.includes(marker))) {
     drift.push(`slice marker missing: ${label} does not contain ${marker}`)
   }
 }
@@ -158,7 +158,7 @@ const checks = [
       kgPaint.includes('app.state.kg_search_results') &&
       beginKgSearch.includes('KgSearchStatus::Loading') &&
       applyKgSearch.includes('KgSearchStatus::Error') &&
-      paintWindow.includes('paint_kg_search_rows(mem_dc,'),
+      /paint_kg_search_rows\(\s*mem_dc,/.test(paintWindow),
   ],
   [
     'KG row clicks cannot reach the AppTrack simulated-playback queue',

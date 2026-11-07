@@ -64,7 +64,7 @@ const handleClick = slice(window, 'unsafe fn handle_click(', 'handle_click')
 const kwClickBranch = clickBranch(
   handleClick,
   'if app.state.search_source_tab == SearchSourceTab::Kw {',
-  '// Results rows',
+  'if app.state.search_source_tab == SearchSourceTab::Qq {',
   'begin_kw_playback(row_idx)',
   'kw_click_branch',
 )

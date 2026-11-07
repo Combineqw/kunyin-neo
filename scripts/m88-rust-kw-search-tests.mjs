@@ -80,7 +80,7 @@ const handleClick = slice(window, 'unsafe fn handle_click(', 'handle_click')
 const kwPlaybackBranch = clickBranch(
   handleClick,
   'if app.state.search_source_tab == SearchSourceTab::Kw {',
-  '// Results rows',
+  'if app.state.search_source_tab == SearchSourceTab::Qq {',
   'begin_kw_playback(row_idx)',
   'kw_click_branch',
 )
@@ -104,13 +104,13 @@ const sliceMarkers = [
   ['start_kw_search', searchWorker, 'search_kw('],
   ['finish_kw_search', finishSearch, 'apply_kw_search_result('],
   ['paint_kw_search_rows', kwPaint, 'kw_search_results'],
-  ['paint_window', paintWindow, 'paint_kw_search_rows(mem_dc,'],
+  ['paint_window', paintWindow, /paint_kw_search_rows\(\s*mem_dc,/],
   ['wnd_proc', wndProc, 'WM_APP_KW_SEARCH_COMPLETE =>'],
   ['kw_click_branch', kwPlaybackBranch, 'begin_kw_playback(row_idx)'],
   ['handle_click', handleClick, 'begin_kw_playback(row_idx)'],
 ]
 for (const [label, body, marker] of sliceMarkers) {
-  if (body.length > 0 && !body.includes(marker)) {
+  if (body.length > 0 && !(marker instanceof RegExp ? marker.test(body) : body.includes(marker))) {
     drift.push(`slice marker missing: ${label} does not contain ${marker}`)
   }
 }
@@ -180,7 +180,7 @@ const checks = [
       kwPaint.includes('kw_search_results') &&
       beginSearch.includes('KwSearchStatus::Loading') &&
       applySearch.includes('KwSearchStatus::Error') &&
-      paintWindow.includes('paint_kw_search_rows(mem_dc,') &&
+      /paint_kw_search_rows\(\s*mem_dc,/.test(paintWindow) &&
       paintWindow.includes('SearchSourceTab::Kw'),
   ],
   [

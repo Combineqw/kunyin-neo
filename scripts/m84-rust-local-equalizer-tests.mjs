@@ -14,7 +14,7 @@ function between(source, startMarker, endMarker) {
 
 const playbackTrait = between(state, 'pub trait LocalPlaybackBackend: Send {', 'impl LocalPlaybackBackend for NativePlaybackEngine')
 const playbackImpl = between(state, 'impl LocalPlaybackBackend for NativePlaybackEngine {', '\n}\n\n#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]')
-const playbackStart = between(state, 'fn start_local_playback_in_queue_with_lyrics(', 'pub fn play_queue_at(')
+const playbackStart = between(state, 'fn start_local_playback_in_queue_with_lyrics(', 'fn invalidate_kg_playback_request(')
 const preset = between(state, 'pub fn apply_eq_preset(', 'pub fn set_search_tab(')
 const engineImpl = between(audio, 'impl NativePlaybackEngine {', '\n}\n\nimpl Drop for NativePlaybackEngine')
 const stopPlayback = between(engineImpl, 'pub fn stop(', 'pub fn seek(')
