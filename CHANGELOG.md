@@ -229,6 +229,10 @@
 - 打包：`npm run rust:package:win` 重建 release 与本机 NSIS 包，`target/release/aurora-app.exe` 8,517,632 B / SHA-256 `f8f2a34caa5b5a2b92feb5c99c993e0f515ce7af79a3ad8e066e37260caefaea`，`dist/kunyin-rust-1.1.0-setup.exe` 3,855,154 B / SHA-256 `461314d44960fce6a7c98847fe574db61fcf41935ed330a502fbc795116f226f`；`7z x` 解出的 `kunyin-desktop.exe` 与 release exe 逐字节一致且含 `qq-remote-playback` / `wy-remote-playback` marker，确认安装包含本批次接线。
 - 限制：未在真实窗口点击与设备出声验收；两家仍只展示第一页 30 条（`has_next` 只写不读、未接「加载更多」）；QQ 高音质多为 ekey 加密流被一律拒播，可播档位受限；网易云仍走免加密端点，档位天花板为 hires/flac/320k/128k，无 master/atmos。
 
+## 2026-11-08 守卫脚本假绿与切片失配加固（M91）
+- 加固：修掉 12 处恒真（假绿）或格式过敏（假红）的断言 —— `m90-rust-qq-wy-ui-playback-tests.mjs` 的 `!production.split('#[cfg(test)]')[0].includes('unwrap()')` 拆成 `state` 与 `window` 两段（`production` 是两者拼接，`split` 只在 `state.rs` 的测试区切开，`window.rs` 的 193,824 字符从未被检查）；同文件的 playerBar 切片终点由 75 字符整行改为短语 `to_wide(&artist_or_error).as_ptr()`；`m82` 的 `refresh_desktop_lyric(frame)` 改为 `unwrap_or_default()` 锚 + 正则；`m84` 的 `playbackImpl` 终点改 `impl LocalPlaybackBackend for NativeAudioSink`（1,944 → 971 字符）并给两处顺序断言补 `> -1` 存在性判断；`m85` 的 `kwClickBranch` 终点改 QQ 分支头（4,542 → 1,514 字符）；`m90-wy` 的 `wyResolverInner` 终点改 `pub fn resolve_qq_url(`（1,810 → 840 字符）；`m90-qq-url` 新增 `resolverImpl` 切片承接全部校验/dispatch/死代码断言；`audio-engine` 先取 `emptyCheck` 再断言顺序；`native-core` 补 `!occupied.contains(&candidate)` 与 `Err(napi::Error::from_reason(` 两条正向断言；`provider-robustness` 改为匹配真正的 `return` 行。
+- 验证：九条被改脚本全部通过（`m82` 11、`m84` 7、`m85` 10、`m90-qq-url` 9、`m90-wy` 29、`m90-ui` 25、`audio-engine` 28、`native-core` 59、`provider-robustness` 全过），`npm run verify` 退出 0（CASES 52/52）；负向对照 NC-132…NC-145 共 14 条在隔离 fixture 内逐条变红并还原，其中 11 条给出「旧谓词仍真 / 新谓词变假」的谓词级证据。
+- 限制：本批只改守卫脚本，`crates/` 与 `src/` 零改动；`m88`/`m89` 的同型终结符已在 M90 收口提交 `e65bb37` 收窄；个别依赖文案顺序的 `indexOf` 断言仍未逐一做谓词级验证。
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。

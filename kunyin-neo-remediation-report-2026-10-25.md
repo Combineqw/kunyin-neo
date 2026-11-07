@@ -10,7 +10,7 @@
 
 ## 0. 一句话结论
 
-按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90（provider 与接线两段，见 §4.39），共 39 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M89 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ、酷狗与酷我搜索、酷狗/酷我播放守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-114**；M77、M78 未执行 NC。
+按「先看开发文档、再检修 bug 与写的很蠢的地方、改法自己决定」的要求，我通读了开发文档与源码，把发现的问题分主题逐批落地（批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90（provider 与接线两段，见 §4.39）、M91（守卫脚本假绿加固，见 §4.40），共 40 个主题批次，见 §4；其中 A/B/C 合并成一节、H/K 合并成一节）：**从基线 `c856e56` 到批次 T 的代码提交 `03d9eae` 共 56 个提交、`git diff --shortstat c856e56 03d9eae` = `146 files changed, 14958 insertions(+), 1455 deletions(-)`**（口径锚在代码提交上而不是 tip：此后每写一次记档就再多一个提交、几十行，写死的 tip 数字必然在下次文档提交时过期）。原始快照的 30 个脚本文件里 29 个是回归脚本；M79-M89 新增并接入 `test:safety` 的 Rust 队列、文件关联、本地搜索、歌词、Unicode 粘贴、本地 EQ、酷狗与酷我搜索、酷狗/酷我播放守卫，当前安全链定义以 `package.json` 为准。已执行的负向对照记录至 **NC-145**；M77、M78 未执行 NC。
 
 ---
 
@@ -840,6 +840,27 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 
 **边界**：未在真实窗口点击 QQ/网易云结果行、未做设备出声验收；两家仍只展示第一页 30 条（`has_next` 只写不读，未接「加载更多」）；QQ 高音质普遍返回 ekey 加密流被 `parse_remote_resolve_response` 一律拒播，实际可播档位受限；网易云仍走免加密端点，档位天花板为 hires/flac/320k/128k，不出现 master/atmos。
 
+### 4.40 批次 M91（守卫脚本假绿与切片失配的加固）
+
+**起因**：M90 收口时新建与改写的守卫脚本里，有 12 处断言是恒真（假绿）或对代码格式过敏（假红），最典型的五处是：`scripts/m90-rust-qq-wy-ui-playback-tests.mjs` 的 `!production.split('#[cfg(test)]')[0].includes('unwrap()')` 中 `production` 是 `state.rs` 与 `window.rs` 的拼接，`split` 只在 `state.rs` 的 `#[cfg(test)]`（偏移 86,204）切开，`window.rs` 的 193,824 字符一个都没被检查；`scripts/native-core-safety-tests.mjs` 的 `doesNotMatch(切片, /checked_add\(1\)/)` 切片长 1,027 字符，`checked_add(1)` 在其中出现 0 次（全文唯一一次在偏移 9,376 的另一个函数里）；`scripts/provider-robustness-tests.mjs` 的 `fn.indexOf('hasNext: false') > 0` 命中的是注释（偏移 225），真正的 `return` 在 712；`scripts/m90-rust-qq-url-tests.mjs` 的 `resolver` 切片同时含包装函数 `resolve_qq_url`（205 字符，纯转发）与 `resolve_qq_url_at_endpoint`（765 字符，全部校验），四条签名 needle 各命中 2 次，七条校验断言用的都是「注释也算」的宽切片；`scripts/audio-engine-safety-tests.mjs` 的 `readImpl.indexOf('buf.is_empty()') < readImpl.indexOf('Ok(0)')` 在左侧缺失时得到 `-1 < n`，恒真。
+
+**实现**（12 处，逐条）：
+- `scripts/m90-rust-qq-wy-ui-playback-tests.mjs:402-404`：拆成 `!state.split('#[cfg(test)]')[0].includes('unwrap()') && !window.includes('unwrap()')`，让 `window.rs` 真正进入检查范围。
+- `scripts/m90-rust-qq-wy-ui-playback-tests.mjs:113`：playerBar 切片终点由整行 `DrawTextW(mem_dc, to_wide(&artist_or_error).as_ptr(), -1, &mut a_name_rect,`（该行现为 75 字符，rustfmt 一拆行就会失配）改为短语 `to_wide(&artist_or_error).as_ptr()`，切片 2,248 → 2,266 字符，四条 needle 仍全在内。
+- `scripts/m82-rust-local-lyrics-tests.mjs:97-99`：`playbackTimer.includes('refresh_desktop_lyric(frame)')` 改为 `playbackTimer.includes('active.map(|line| line.text.as_str()).unwrap_or_default()') && /refresh_desktop_lyric\s*\(/.test(playbackTimer)`。
+- `scripts/m84-rust-local-equalizer-tests.mjs:18`：`playbackImpl` 终点由 `\n}\n\n#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]` 改为 `impl LocalPlaybackBackend for NativeAudioSink`，切片 1,944 → 971 字符（原切片同时含 `NativePlaybackEngine` 与 `NativeAudioSink` 两个 impl，`fn set_equalizer` 命中 2 次）。
+- `scripts/m84-rust-local-equalizer-tests.mjs:57`：顺序断言左侧补存在性判断 `worker.indexOf('equalizer.process_interleaved(&mut samples[start..])') > -1 &&`。
+- `scripts/m84-rust-local-equalizer-tests.mjs:70`：同上补 `playbackStart.indexOf('backend.set_equalizer(') > -1 &&`。
+- `scripts/m85-rust-kg-search-tests.mjs:86`：`kwClickBranch` 终点由 `// Results rows` 改为 `if app.state.search_source_tab == SearchSourceTab::Qq {`，切片 4,542 → 1,514 字符（原切片把 QQ 与 WY 两个结果行分支一起吞进来，内含 3 个 `return;`）。
+- `scripts/m90-rust-wy-search-tests.mjs:64`：`wyResolverInner` 终点由 `fn resolve_backend_url(` 改为 `pub fn resolve_qq_url(`，切片 1,810 → 840 字符（原切片吞进 QQ 的 resolver，`MAX_CREDENTIAL_BYTES` 命中 2 次）。
+- `scripts/m90-rust-qq-url-tests.mjs:18-19`：`resolver` 改为 `between(remote, '/// QQ 音乐高音质普遍返回 ekey 加密流', 'fn resolve_qq_url_at_endpoint(')`，并新增 `resolverImpl = between(remote, 'fn resolve_qq_url_at_endpoint(', 'fn resolve_backend_url(')`；七条校验断言、四条 dispatch 断言、三条死代码断言全部改打 `resolverImpl`；`resolver` 只保留签名与文档注释，其文档断言同时改成整句 needle（`/// isEncrypt=true 或 ekey 非空一律拒绝`、`/// QQ 音乐高音质普遍返回 ekey 加密流`）。
+- `scripts/audio-engine-safety-tests.mjs:62`：先取 `const emptyCheck = readImpl.indexOf('buf.is_empty()')`，再断言 `emptyCheck > -1`、`emptyCheck < readImpl.indexOf('Ok(0)')`，并加 `assert.match(readImpl.slice(emptyCheck, emptyCheck + 80), /return Ok\(0\);/)`。
+- `scripts/native-core-safety-tests.mjs:224`：先取 `const downloadIdStart = nativeRs.indexOf('fn next_download_id'); assert.ok(downloadIdStart > 0, …)` 定位切片，再补两条正向断言 `assert.match(downloadIdFn, /if !occupied\.contains\(&candidate\) \{/)` 与 `assert.match(downloadIdFn, /Err\(napi::Error::from_reason\(/)`，把「只是不再用 checked_add」升级为「回绕必须跳过已占用 id 且耗尽时报错」。
+- `scripts/provider-robustness-tests.mjs:224`：`fn.indexOf('hasNext: false') > 0` 改为 `assert.match(fn, /return \{ source: 'wy', hasNext: false,/)`，只认真正的 `return` 行。
+
+**验证**：九条被改脚本用 node v22.23.2 实跑——`m82` 11/11、`m84` 7/7、`m85` 10/10、`m90-qq-url` 9/9、`m90-wy` 29/29、`m90-ui` 25/25、`audio-engine` 28/28、`native-core` 59/59、`provider-robustness` 全过；`npm run verify` 退出 0（CASES 52/52，15 段安全链全绿）。手动负向对照 NC-132…NC-145 共 14 条，每条都先在隔离 fixture（复制 `crates/aurora-app/src` 等）里记 `sha256`、注入退化、截原始报错、还原后复核仓库源码零漂移（`drift: []`）：其中 NC-132/NC-134/NC-135/NC-137/NC-138/NC-139/NC-140/NC-144/NC-145 拿到「同一份变异下旧谓词仍为 `true`、新谓词为 `false`」的谓词级证据，NC-136 证明宽切片会被兄弟 impl 的同名签名兜住（旧 `true` / 新 `false`），NC-133 与 NC-143 是反向对照（把一行拆成多行后旧守卫假红、新守卫仍绿）。
+
+**边界**：只改守卫脚本的断言与切片，未动任何产品代码（`crates/` 与 `src/` 零改动）；`scripts/m88`/`m89` 的 `kwClickBranch` 终点已在 M90 收口提交 `e65bb37` 收窄，本批只补 `m85` 这一处同型；`scripts/provider-robustness-tests.mjs` 用 `import.meta.url`（而非 `process.cwd()`）定位仓库根，做 NC 时必须把脚本自身也复制进 fixture；仍有个别依赖文案顺序的 `indexOf` 断言（如 `lastError` 与 `seek` 的先后）未逐一做谓词级验证。
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -966,6 +987,20 @@ AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
 | NC-129 | M90 收口 | 在隔离 fixture 把 `backend.set_equalizer(self.dsp.enabled, self.dsp.bands);` 从 `if let Err(error) = backend.play() {` 之前移到整个 if 块之后（括号配对定位 endBlock，函数内偏移 eqIdx 710 / playIf 775 / endBlock 907） | M84 守卫子进程 `EXIT=1`，`FAIL new local playback receives the current equalizer settings before playback starts` | fixture 恢复；`sha256` 一致，7 passed / 0 failed |
 | NC-130 | M90 收口 | 在隔离 fixture 把 `paint_wy_search_rows(mem_dc,` 改名成 `paint_wy_search_rows_v2(mem_dc,` | M90 UI 守卫子进程 `EXIT=1`，`FAIL slice marker missing: paint_window does not contain /paint_wy_search_rows\(\s*mem_dc,/` | fixture 恢复；`sha256` 一致，25 passed / 0 failed |
 | NC-131 | M90 收口 | 双向对照：在同一隔离 fixture 把 `paint_wy_search_rows(mem_dc, …)` 单行调用拆成 10 行，分别用**改前**（字面 needle `'paint_wy_search_rows(mem_dc,'`）与**改后**（`/paint_wy_search_rows\(\s*mem_dc,/`）的守卫跑 | 改前 `EXIT=1`：`FAIL slice marker missing: paint_window does not contain paint_wy_search_rows(mem_dc,`（这正是 M88 在 M90 接线时假红的原因）；改后 `EXIT=0`，25 passed / 0 failed | 临时守卫文件用后即删；fixture 恢复后 `sha256` 与仓库文件一致 |
+| NC-132 | M91 | 隔离 fixture 在 `window.rs` 的 `kg_search_total_rect` 里注入 `let _probe = Some(1).unwrap();` | M90 UI 守卫子进程 `EXIT=1`，`FAIL the providers keep their own client surface wired into the window`；谓词级：旧（`production` 合并切片）`true` / 新（`window` 全文）`false` | fixture 丢弃；7 个源码文件 `sha256` 零漂移 |
+| NC-133 | M91 | 反向对照：把 `window.rs` 里 `refresh_desktop_lyric(frame)` 拆成多行调用 | 改前 needle `'refresh_desktop_lyric(frame)'` 为 `false`（假红），改后 `/refresh_desktop_lyric\s*\(/` 为 `true` | fixture 丢弃；`m82` 11 passed / 0 failed |
+| NC-134 | M91 | 隔离 fixture 把 `NativePlaybackEngine::set_equalizer` 的形参改名 `enabled/bands` → `_on/_gains`，转发调用原样保留 | 谓词级：旧（宽 1,941 字符切片）`true`（被 `NativeAudioSink` 的同名签名兜住）/ 新（窄 968 字符）`false` | fixture 丢弃；`m84` 仍 7 passed / 0 failed |
+| NC-135 | M91 | 隔离 fixture 把 `NativePlaybackEngine::set_equalizer` 改成空实现 | M84 守卫子进程 `EXIT=1`，`FAIL native playback backend exposes live equalizer configuration` | fixture 丢弃；`sha256` 一致 |
+| NC-136 | M91 | 隔离 fixture 删掉 `start_local_playback_with_lyrics` 里的 `backend.set_equalizer(self.dsp.enabled, self.dsp.bands);` | M84 守卫子进程 `EXIT=1`，`FAIL new local playback receives the current equalizer settings before playback starts`；谓词级：旧 `true`（前缀缺失时 `-1 < n`）/ 新 `false` | fixture 丢弃；`sha256` 一致 |
+| NC-137 | M91 | 隔离 fixture 把 `equalizer.process_interleaved` 改名成 `_v2` | M84 守卫子进程 `EXIT=1`，`FAIL decoded PCM is equalized before resampling and reaches the output queue`；谓词级：旧 `true` / 新 `false` | fixture 丢弃；`sha256` 一致 |
+| NC-138 | M91 | 隔离 fixture 删掉 `crates/aurora-audio/src/cache.rs` 里的 `if buf.is_empty() { return Ok(0); }` | audio-engine 守卫子进程 `EXIT=1`，`FAIL Read 只在已知 total_length 且游标到达时才返回 Ok(0)`；谓词级：旧 `true`（`-1 < n`）/ 新 `false` | fixture 丢弃；`sha256` 一致 |
+| NC-139 | M91 | 隔离 fixture 删掉 `kwClickBranch` 里 KW 结果行分支唯一的那条 `return;` | 谓词级：旧（宽 4,535 字符，仍含 QQ/WY 两段的 `return;`）`true` / 新（窄 1,507 字符）`false`；`m85` 子进程 `EXIT=1`，`FAIL anchor drift: kw_click_branch <- begin_kw_playback(row_idx)` | fixture 丢弃；`m85` 10 passed / 0 failed |
+| NC-140 | M91 | 隔离 fixture 删掉网易云 resolver 自己的 `MAX_CREDENTIAL_BYTES` 断言 | 谓词级：旧（1,810 字符，吞进 QQ resolver）`true` / 新（840 字符）`false` | fixture 丢弃；`m90-wy` 29 passed / 0 failed |
+| NC-141 | M91 | 隔离 fixture 把 `resolve_wy_url` 里的 `"wyy",` 改成 `"wy",` | M90 WY 守卫子进程 `EXIT=1`，`FAIL resolve_wy_url delegates to resolve_backend_url with platform wyy and source wy` | fixture 丢弃；`sha256` 一致 |
+| NC-142 | M91 | 隔离 fixture 把 `resolve_qq_url` 的转发实现改成 `Err("not wired")` | M90 QQ URL 守卫子进程 `EXIT=1`，`FAIL QQ resolver exists with the same signature as the other providers` | fixture 丢弃；`sha256` 一致 |
+| NC-143 | M91 | 隔离 fixture 把 `resolver` 的整段校验逻辑删掉、只在包装函数上方注释里复述；同时把文档整句改写 | 谓词级：旧（宽 951 字符）`true`（认注释不认实现）/ 新（实现 525 字符）`false`；子进程另报 `FAIL QQ resolver documents the encrypted-stream limit instead of silently claiming full quality support` | fixture 丢弃；`m90-qq-url` 9 passed / 0 failed |
+| NC-144 | M91 | 隔离 fixture 把 `playerBar` 切片终点那行按 rustfmt 拆成 5 行 | 谓词级：旧（整行为终点）切片 0 字符、全体断言假红 / 新（短语为终点）2,283 字符仍绿 | fixture 丢弃；`m90-ui` 25 passed / 0 failed |
+| NC-145 | M91 | 隔离 fixture 把 `getArtistSongs` 的 `return { source: 'wy', hasNext: false, … }` 改成 `hasNext: more` | provider-robustness 子进程 `EXIT=1`；谓词级：旧（`indexOf('hasNext: false') > 0` 命中偏移 225 的注释）`true` / 新（匹配真正的 `return` 行）`false` | fixture 丢弃；`sha256` 一致 |
 
 ## 6. 我没做的项与理由
 

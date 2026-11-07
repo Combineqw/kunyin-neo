@@ -178,7 +178,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 5.3 负向对照（NC）与那条假绿的教训
 
-负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-131**。
+负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-145**。
 
 **NC-93 的教训（务必记住）**：第一次做 NC 时是**假绿**。测试数据邻点是 0，而 `0 + (7.25 - 0) * 1` 在 IEEE754 下恰好精确等于 `7.25`，所以把「精确频点直取」删掉也不变红。换成邻点 7 / 目标 1.23 之后才红。
 
@@ -213,10 +213,10 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M90 收口：`1090ad8`（provider 段）→ `11ad83d`（接线段）→ `c4c2eb5`（记档）→ `e65bb37`（守卫切片收窄）；随后重建 Rust release 与 NSIS 包 |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M90 收口：`1090ad8`（provider 段）→ `11ad83d`（接线段）→ `c4c2eb5`（记档）→ `e65bb37`（守卫切片收窄）；随后重建 Rust release 与 NSIS 包。M91（守卫脚本假绿加固）改动在工作树，见报告 §4.40 |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
-| 已落库批次 | A…T 加 M70 … M90，共 **39** 个主题批次（M90 分 provider 与接线两段，见报告 §4.39） |
+| 已落库批次 | A…T 加 M70 … M91，共 **40** 个主题批次（M90 分 provider 与接线两段见报告 §4.39；M91 守卫脚本假绿加固见 §4.40） |
 | 版本 | 1.1.0 |
 | 最近三个批次 | M88 酷我在线搜索 / M89 酷我单曲渐进播放与 authst 安全存取 / M90 QQ 音乐与网易云搜索与播放接线 |
 
@@ -322,7 +322,7 @@ git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 | `DEVELOPMENT_HANDOFF.md` | 逐批事实记录、Rust 迁移地图、技术债、提交纪律 | 要知道「为什么这么改」 |
 | `MEMORY.md` | 里程碑账本（M 编号），决策与事实 | 要查某个 M 编号 |
 | `CHANGELOG.md` | 版本变更 | 对外说明 |
-| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：39 个 `### 4.x` 小节、NC-1…NC-131 | 要查某条缺陷的证据链 |
+| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：40 个 `### 4.x` 小节、NC-1…NC-145 | 要查某条缺陷的证据链 |
 
 **读文档的顺序**：本文件 → `DEVELOPMENT_HANDOFF.md` 的「当前基线」和最近三段事实记录 → 需要细节时再查报告对应小节。
 
