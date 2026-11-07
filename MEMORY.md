@@ -1,4 +1,4 @@
-【kunyin-neo 项目记忆 v5.90 — 2026-11-01】
+【kunyin-neo 项目记忆 v5.91 — 2026-11-01】
 （整合 v1~v3.1 补丁 + v4.0~v4.3，本版为唯一权威版本，
   旧版本全部作废；自本版起记忆落盘仓库，随升版同步提交。
   v4.4 交接修订：执行侧 dsh → codex，2026-09-05；
@@ -33,7 +33,7 @@
   v5.64 M63 试听列表语义与死代码收敛记档：2026-10-25；v5.65 M64 播放队列落点回传与歌词/设置/音频边界批记档：2026-10-25；
   v5.66 M65 同步编解码往返与备份解压边界批记档：2026-10-25；v5.67 M66 歌词解析与音频标签边界批记档：2026-10-25；
   v5.68 M67 音频上游边界、同步可靠性与原生降级路径记档：2026-10-31；v5.69 M68 音质择优降级路径与 Rust 同口径记档：2026-10-31；
-  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01；v5.76 M75 心动模式退出时作废在途重建记档：2026-11-01；v5.77 M76 Rust app 本地曲库持久化记档：2026-11-01；v5.78 M77 Rust app 本地文件选择与播放控制记档：2026-11-01；v5.79 M78 Rust app 本地音乐目录扫描导入记档：2026-11-01；v5.80 M79 Rust app 播放队列与连续切歌记档：2026-11-01；v5.81 M80 Rust app Windows 文件关联启动记档：2026-11-01；v5.82 M81 Rust app 本地索引搜索记档：2026-11-01；v5.83 M82 Rust app 本地歌词与 Windows 安装包记档：2026-11-01；v5.84 M83 Rust app 搜索框 Unicode 剪贴板粘贴记档：2026-11-01；v5.85 M84 Rust app 本地播放十段均衡器记档：2026-11-01；v5.86 M85 Rust app 酷狗在线搜索记档：2026-11-01；v5.87 M86 Rust app 酷狗单曲在线播放记档：2026-11-01；v5.88 M87 Rust app 酷狗首段缓冲渐进播放记档：2026-11-01；v5.89 M88 Rust app 酷我在线搜索记档：2026-11-01；v5.90 M89 Rust app 酷我单曲渐进播放与 authst 安全存取记档：2026-11-01）
+  v5.70 M69 请求头兜底与 Rust 同口径记档：2026-10-31；v5.71 M70 均衡器文本导出往返记档：2026-10-31；v5.72 M71 均衡器文本解析边界与小数往返记档：2026-11-01；v5.73 M72 LX 试听列表稀疏位置追加记档：2026-11-01；v5.74 M73 备份写入失败传播记档：2026-11-01；v5.75 M74 心动模式过期请求失效记档：2026-11-01；v5.76 M75 心动模式退出时作废在途重建记档：2026-11-01；v5.77 M76 Rust app 本地曲库持久化记档：2026-11-01；v5.78 M77 Rust app 本地文件选择与播放控制记档：2026-11-01；v5.79 M78 Rust app 本地音乐目录扫描导入记档：2026-11-01；v5.80 M79 Rust app 播放队列与连续切歌记档：2026-11-01；v5.81 M80 Rust app Windows 文件关联启动记档：2026-11-01；v5.82 M81 Rust app 本地索引搜索记档：2026-11-01；v5.83 M82 Rust app 本地歌词与 Windows 安装包记档：2026-11-01；v5.84 M83 Rust app 搜索框 Unicode 剪贴板粘贴记档：2026-11-01；v5.85 M84 Rust app 本地播放十段均衡器记档：2026-11-01；v5.86 M85 Rust app 酷狗在线搜索记档：2026-11-01；v5.87 M86 Rust app 酷狗单曲在线播放记档：2026-11-01；v5.88 M87 Rust app 酷狗首段缓冲渐进播放记档：2026-11-01；v5.89 M88 Rust app 酷我在线搜索记档：2026-11-01；v5.90 M89 Rust app 酷我单曲渐进播放与 authst 安全存取记档：2026-11-01；v5.91 M90 Rust app QQ 音乐与网易云搜索 provider 记档：2026-11-01）
 
 ◆ M74 心动模式过期请求失效 (Heartbeat Request Intent Invalidation)（2026-11-01，事实与回执）
 - 起因：推荐 IPC 等待期间用户从普通列表/队列/媒体键选了另一首，旧 `startHeartbeatMode` 或 `rebuildHeartbeatQueue` 仍会应用旧种子结果，甚至覆盖当前歌曲；搜索试听 `playInTrial` 同样是新的异步播放意图。
@@ -127,6 +127,12 @@
 - 修法：复用 64 KiB 首段缓冲和 NativeAudioSink，新增 KuWo resolver 对数字 music_id/quality/authst/重定向/响应上限做校验；credential_store 使用 Windows DPAPI 按用户加密保存，设置页支持遮罩输入、验证、保存和清除；未知加密 ekey fail-closed，错误不回显凭证，generation/cancel/曲目 ID 防迟到事件污染状态。
 - 验证：代码提交 `fbeb5e7`；M89 守卫 8/8，NC-114 在隔离 fixture 移除 resolver 调用后按预期失败；M88 守卫 9/9。`npm run verify`、`cargo test --locked`（86 库 + 3 入口）、Clippy、Windows MSVC target check、`git diff --check` 均通过。
 - 边界：未做真实酷我服务、Rust 窗口/安装器/设备出声验收；未知加密流拒播，顺序流不支持 Range seek。完整 Rust 替代版、账号/同步、Electron 曲库与设置迁移及其它在线 Provider 仍未完成。
+
+◆ M90 Rust app QQ 音乐与网易云搜索 provider (QQ Music and NetEase Cloud Search Providers in Rust App)（2026-11-01，事实与回执）
+- 起因：Rust 搜索页只有酷狗与酷我两个在线来源，Electron 侧已有的 QQ 音乐与网易云搜索能力尚未在 Rust app 落地，后续多源搜索与播放无法开展。
+- 修法：新增 `provider_qq.rs`，按 TS 同源的 zzc 签名（SHA1 → 索引表取位 → 异或扰码 → 去 `/+= ` 的 base64 → 整体小写）请求 `u6.y.qq.com/cgi-bin/musics.fcg`，`DoSearchForQQMusicDesktop` 载荷带 37 字符 searchid，索引 40 越界保留（JS 里 `hash[40]` 为 undefined，拼成空串）；新增 `provider_wy.rs`，走免加密端点 `music.163.com/api/search/get`（eapiPost 需要 AES-128-ECB + MD5 + 持久 deviceId，本轮不实现），查询串交给 `url` crate 编码。两者都复用 `aurora_core` 的 provider 解析器、5s 连接 / 15s 读取 / 5s 写入超时、2 MiB 响应上限与 1..=100 页大小前置守卫，并按各自响应形状判定 `has_next`（QQ 无 total 用页满，网易云用 `songCount`）。`remote_audio.rs` 增加 `resolve_wy_url`（纯数字 ID、非空质量档、authst 长度上限、固定 `platform=wyy`）。
+- 验证：代码提交 `1090ad8`；M90 守卫 14/14（QQ）与 19/19（网易云），均接入 `test:safety`；负向对照 NC-115 去掉请求签名、NC-116 把索引 40 改成 39、NC-117 把 `platform` 写成 `wy`、NC-118 改用 eapi 端点、NC-119 回退成 QQ 页满分页，全部按预期变红且 fixture 自动清理。`cargo test --locked` 105 个库测试 + 3 个入口测试、Clippy `-D warnings`、`npm run verify`、`git diff --check` 均通过。真实端点探针：QQ `code=0`、10 首（首条 `发如雪 / 0027oMO61wWi55`），网易云 `code=200`、`songCount=278`、10 首。
+- 边界：两个 provider 刻意不接入 UI，搜索页仍只有酷狗/酷我两个来源；未做 QQ/网易云单曲播放接线（`resolve_wy_url` 只到 resolver，未接窗口）、未重建 NSIS 包、未做真实窗口点击与设备出声验收；网易云未实现 eapi 加密，登录态接口仍待补。
 
 ◆ M88 Rust app 酷我在线搜索 (KuWo Online Search in Rust App)（2026-11-01，事实与回执）
 - 起因：Rust 搜索页虽有酷我来源标签，但此前切换后没有酷我在线请求，只有酷狗搜索接入在线结果。

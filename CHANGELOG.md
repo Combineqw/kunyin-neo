@@ -219,6 +219,13 @@
 - M88 守卫 9/9，NC-113 移除 worker 搜索调用后按预期失败，并补充了酷我结果行远程播放分支的隔离断言；M85 点击隔离守卫也已稳固。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、完整 `npm run verify` 与 `git diff --check` 通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，`--self-check` 通过。
 - 未做真实酷我联网/窗口/安装/设备验收；M89 已在后续批次接通播放与 authst 安全存取。
 
+## 2026-11-01 Rust app QQ 音乐与网易云搜索 provider（M90）
+- 新增 `crates/aurora-app/src/provider_qq.rs`：按 TS 同源的 zzc 签名（SHA1 → 索引表取位 → 异或扰码 → 去 `/+= ` 的 base64 → 整体小写）构造 `https://u6.y.qq.com/cgi-bin/musics.fcg?sign=…` 请求，`DoSearchForQQMusicDesktop` 载荷带 37 字符 searchid，连接/读/写超时 5s/15s/5s，响应体上限 2 MiB，复用 `aurora_core::provider::parse_qq_track` 归一化并按 id 去重，`has_next` 按页满判定（响应没有 total）。
+- 新增 `crates/aurora-app/src/provider_wy.rs`：走网易云免加密端点 `https://music.163.com/api/search/get`（生产 TS 的 eapiPost 需要 AES-128-ECB + MD5 + 持久 deviceId，本轮不实现），查询串用 `url` crate 编码，Mozilla UA + `music.163.com` referer，同样 5s/15s/5s 超时与 2 MiB 上限，复用 `aurora_core` 的网易云解析器，`has_next` 用 `songCount` 判定（有 total）。
+- `crates/aurora-app/src/remote_audio.rs` 增加 `resolve_wy_url`，校验纯数字歌曲 ID、非空质量档与 authst 长度上限后固定 `platform=wyy` 交给共享 getUrl 后端；`Cargo.toml` 新增 `ring` 与 `base64`，`lib.rs` 注册两个新模块。
+- 守卫 `scripts/m90-rust-qq-sign-tests.mjs` 14/14（含「不签名」「把索引 40 改成 39」两条负向对照）、`scripts/m90-rust-wy-search-tests.mjs` 19/19（含 `platform` 写成 `wy`、改用 eapi 端点、回退 QQ 页满分页三条负向对照），均接入 `test:safety`。`cargo test --locked` 105 个库测试 + 3 个入口测试、Clippy `-D warnings`、`npm run verify` 与 `git diff --check` 通过。
+- 限制：两个 provider 刻意不接入 UI，搜索页仍只有酷狗/酷我；未做 QQ/网易云单曲播放接线、未重建 NSIS 包、未做真实窗口与设备验收。
+
 ## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
