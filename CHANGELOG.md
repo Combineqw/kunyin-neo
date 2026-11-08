@@ -240,7 +240,8 @@
 - 体积实测：安装包 98,782,611 → **94,004,088 B**（`app.asar` 33,076,386 → **8,922,983 B**，文件数 1960 → 554）；`7za l` 得 NSIS 载荷 57 files / 10 folders / 解压 300,548,817 B / 压缩 92,889,290 B，`7za x` 解出后与 `dist/win-unpacked` **57/57 sha256 全同（差异 0）**。`--config.compression=maximum` 只差 5 B 且更大，不采用。
 - 守卫：新增 `scripts/m92-packaging-and-cold-start-tests.mjs`（8 条正向 + 9 条内置隔离负向对照 = 17 项），接入 `test:m92` 与 `test:safety`；`scripts/ipc-store-safety-tests.mjs` 的依赖键断言改为两区并集比对（允许在 `dependencies`/`devDependencies` 之间移动，不允许增删）。`npm run verify` 退出 0（CASES 52/52，15 段全绿）。负向对照 NC-146…NC-155；NC-155 用 `git show HEAD:` 的改动前文件做整体 fixture 得 **1 passed / 7 failed**，证明断言非恒真。
 - 交付：上游 `ikunshare/kunyin-desktop` 无写权限（`permissions.push=false`，`POST .../releases` 404），故 fork 出 `Combineqw/kunyin-desktop` 并在其下发布 v1.1.0 Release（https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0 ），资产安装包 94,004,088 B / `.blockmap` 99,290 B / `latest.yml` 356 B；从 Release 回读下载得同尺寸、sha256 `4f887054615034f603e2dab34a784f21826425922dc0d1d7baba22ae9ee31a99`，与本地构建产物逐字节相同。
+- 装-启-卸实测（补做）：`cmd.exe /c "<setup>.exe" /S /D=C:\kntest2` → `INSTALL_EXIT=0` / 8.8 s / 59 文件 / 301,393,157 B，57 个同名文件与 `dist/win-unpacked` sha256 全同（`SAME=57` / `DIFF=0`）；安装目录启动 6 进程全 Responding、两个可见窗口、`window-diagnostics.log` 三条无 renderer-console；卸载 152 ms 后目录·注册表·开始菜单·桌面快捷方式四项全清。
 - 提交：代码 `a367d36`（`perf(build)`，9 files +522/−51），记档为本批次第二个提交。
-- 限制：安装包只降 4.84%（Electron 39 单文件 exe 211,232,768 B 占载荷 70%，压缩后 60,672,655 B）；未在干净机器重跑装-卸-重装、未用耳朵确认出声；`music-metadata`（212.1 ms，走 `import()`）与 `semver`（54.8 ms，`src/main/plugins/source.ts` 静态 import）未改；三张主题大图按原样保留；发布在 fork 而非官方仓库；构建未签名（NotSigned）。## 后续
+- 限制：安装包只降 4.84%（Electron 39 单文件 exe 211,232,768 B 占载荷 70%，压缩后 60,672,655 B）；装-启-卸已补测，但未在干净机器（空 `%APPDATA%`、空 electron 缓存）从零重跑、未用耳朵确认出声；`music-metadata`（212.1 ms，走 `import()`）与 `semver`（54.8 ms，`src/main/plugins/source.ts` 静态 import）未改；三张主题大图按原样保留；发布在 fork 而非官方仓库；构建未签名（NotSigned）。## 后续
 
 - M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
