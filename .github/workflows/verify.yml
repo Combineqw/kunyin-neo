@@ -3,9 +3,11 @@ name: Verify
 # 只做「静态检查 + 测试链」，与发布无关。
 # 发布链路在 release.yml（仅 tag 触发、只打包不跑测试）；这里另起 workflow 而不是往里插步骤，
 # 是为了不改动已验证过的发布逻辑。
+# 分支事实：本地与 Combineqw/kunyin-neo 用的是 master，ikunshare/kunyin-desktop 的默认分支是 main。
+# 两个都列上，否则推到 main 的提交不会触发这条唯一的静态检查链。
 on:
   push:
-    branches: [master]
+    branches: [master, main]
   pull_request:
 
 permissions:

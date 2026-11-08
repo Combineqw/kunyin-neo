@@ -297,18 +297,48 @@ check('渐进式扫描同样返回三个分项（类型一致性）', () => {
 // —— 6. 边界：不引入新依赖 —— //
 section('6. 依赖边界')
 
-check('本次改动没有新增依赖键', () => {
+check('本次改动没有新增或删除依赖键（只允许在两个区之间移动）', () => {
   const keys = (value) => Object.keys(value || {}).sort()
+  const union = (pkg) => keys({ ...pkg.dependencies, ...pkg.devDependencies })
   const headPkg = JSON.parse(
     execFileSync('git', ['show', 'HEAD:package.json'], { encoding: 'utf-8', cwd: resolve('.') })
   )
   const workPkg = JSON.parse(read('package.json'))
-  assert.deepEqual(keys(workPkg.dependencies), keys(headPkg.dependencies), 'dependencies 键集合必须与 HEAD 一致')
-  assert.deepEqual(
-    keys(workPkg.devDependencies),
-    keys(headPkg.devDependencies),
-    'devDependencies 键集合必须与 HEAD 一致'
+  // 允许把只在渲染层用、已被 vite 内联进 bundle 的包从 dependencies 移到 devDependencies
+  // （它们不进 app.asar 才省得下体积）；但整体键集合——即真实装哪些包——不能变。
+  assert.deepEqual(union(workPkg), union(headPkg), 'dependencies + devDependencies 的键集合必须与 HEAD 一致')
+  const overlap = keys(workPkg.dependencies).filter((key) => keys(workPkg.devDependencies).includes(key))
+  assert.deepEqual(overlap, [], '同一个包不能同时出现在 dependencies 与 devDependencies')
+})
+
+check('渲染层专用的五个包必须在 devDependencies，且主进程/preload 不 import 它们', () => {
+  const workPkg = JSON.parse(read('package.json'))
+  // 依据：这五个包只被 src/renderer 引用，vite 构建时已把它们内联进 out/renderer。
+  // 仍留在 dependencies 会让 electron-builder 把它们连同间接依赖整包塞进 app.asar。
+  const rendererOnly = [
+    'gl-matrix',
+    '@material/material-color-utilities',
+    'music-lyric-model',
+    'lodash-es',
+    'qrcode'
+  ]
+  for (const name of rendererOnly) {
+    assert.ok(
+      Object.prototype.hasOwnProperty.call(workPkg.devDependencies, name),
+      name + ' 必须留在 devDependencies（构建期依赖，运行期由 bundle 自带）'
+    )
+    assert.ok(
+      !Object.prototype.hasOwnProperty.call(workPkg.dependencies, name),
+      name + ' 不应再出现在 dependencies，否则会重新被打进 app.asar'
+    )
+  }
+  const rendererImport = new RegExp(
+    'from\\s+[\'"](' + rendererOnly.map((n) => n.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|') + ')[\'"]'
   )
+  for (const entry of ['src/main/index.ts', 'src/preload/index.ts']) {
+    const text = read(entry)
+    assert.ok(!rendererImport.test(text), entry + ' 不得直接 import 渲染层专用的包')
+  }
 })
 
 if (failures.length) {

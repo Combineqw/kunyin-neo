@@ -1,6 +1,8 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /** 酷狗歌词：搜索候选 → 下载 → KRC 解密 → 增强 LRC（移植自 KgProvider 歌词链） */
-import OpenCC from 'opencc-js'
+// 只取 t2cn 词典包（约 100 KB）。整包 full.js 有 1.18 MB，且会同时打包
+// cn2t/full 的各 1.1 MB 词典副本；这里唯一用途就是繁 → 简（见下方 toSimplified）。
+import OpenCC from 'opencc-js/t2cn'
 import { EMPTY_LYRIC, type KgLyricCandidate, type KugouMusicItem, type Lyric } from '@common'
 import { requestJson } from '../../net/request'
 import { decryptKrc, parseKrc } from '../../crypto/lyric'

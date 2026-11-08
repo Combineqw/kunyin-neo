@@ -17,7 +17,9 @@ export default defineConfig({
     resolve: { alias: commonAlias },
     build: {
       outDir: resolve(buildOutputRoot, 'main'),
-      emptyOutDir: false,
+      // 每次构建先清空自己的子目录：曾为 false，导致 renderer 每轮叠加新 hash chunk，
+      // 166 个 assets 里 139 个是无人引用的历史副本（约 10.5 MB），全部进了 app.asar。
+      emptyOutDir: true,
       rollupOptions: {
         input: projectPath('src/main/index.ts')
       }
@@ -27,7 +29,7 @@ export default defineConfig({
     resolve: { alias: commonAlias },
     build: {
       outDir: resolve(buildOutputRoot, 'preload'),
-      emptyOutDir: false,
+      emptyOutDir: true,
       rollupOptions: {
         input: projectPath('src/preload/index.ts')
       }
@@ -54,7 +56,7 @@ export default defineConfig({
     },
     build: {
       outDir: resolve(buildOutputRoot, 'renderer'),
-      emptyOutDir: false,
+      emptyOutDir: true,
       rollupOptions: {
         input: {
           // 主窗口 + 桌面歌词悬浮窗（第二个无边框透明窗口）
