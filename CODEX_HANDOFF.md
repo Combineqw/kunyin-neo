@@ -332,7 +332,7 @@ Tauri 是备选壳而非已完成替代：`src-tauri/tauri.conf.json` 的 `front
 
 git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 
-先提交文档再归档。用 Python `zipfile` 核对：非目录条目集合与 `git ls-tree -r --name-only HEAD` 一致；每个条目与同一提交的 Git blob 逐字节核对（不受工作树换行符影响）；抽查最新交接标题和 M92 / NC-155。SHA-256 与完整 commit 写入包外回执，避免文档改哈希又让包过期。2026-11-14 最终包命名 `kunyin-neo-src-2026-11-14-handoff.zip`；不带 handoff 后缀的同日包是 `ed74b84` 基线，尚无本轮文档更新。
+先提交文档再归档。用 Python `zipfile` 核对：非目录条目集合与 `git ls-tree -r --name-only HEAD` 一致；默认与同一提交的 Git blob 逐字节及 SHA-256 核对；`.gitattributes` 指定 CRLF 的 `.cmd` / `.bat` / `.ps1` 必须先按 LF→CRLF 生成预期导出字节，再核对 ZIP，并验证逆转换还原原 blob。只允许仓库明确声明的转换，不能对所有文件无差别归一化；抽查最新交接标题和 M92 / NC-155。SHA-256 与完整 commit 写入包外回执，避免文档改哈希又让包过期。2026-11-14 最终包命名 `kunyin-neo-src-2026-11-14-handoff.zip`；不带 handoff 后缀的同日包是 `ed74b84` 基线，尚无本轮文档更新。
 
 ### 9.5 把交接文档导出成 DOCX
 

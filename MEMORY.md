@@ -41,7 +41,7 @@
 - 判断：保留 `aurora-core` / `aurora-audio` / `aurora-library` / `aurora-player`，优先共享服务与可验收功能闭环。必要时整理或重建壳/适配层，当前不支持全量推倒。Rust app 15,196 行含测试，窗口与状态两文件约 54%；问题应按交互、契约、维护成本衡量，不以语言比例或安装包尺寸证明成熟。下一阶段先建功能验收表，再比较同一切片的 Win32 与 Tauri 成本。
 - 关键事实：两个 N-API 桥 `bridge.ts` / `bridge-runtime.js` 同时在用，导出 103 / 86，去重 107；引用数不等于覆盖率。Tauri 前端实际指向 `out/renderer`，旧 demo 的 11 个 invoke 不能证明 35 个 command 无调用；当前桥接的动态命令、参数和事件契约有缺口。Unicode 提交字符路径存在，IME 候选/组字仍需实测。
 - 验证：本轮 `npm run verify` 退出 0；`cargo test --locked`（aurora-app）133 lib + 3 main 全过。Tauri `cargo check --offline` 退出 101，权限生成文件读取引用旧 `2026-09-06/xie/` 路径，而仓库在 `/1/`；缓存绝对路径残留是待验证假说，未隔离 target 重编，不称为已确诊 tauri-build 缺陷。
-- 交付：更新 CODEX 接手手册、开发交接、README、记忆与 changelog。先提交文档再归档 `kunyin-neo-src-2026-11-14-handoff.zip`，完整 commit / 条目数 / 大小 / SHA-256 与 Git blob 校验结果见同名 `.receipt.txt`；无 handoff 后缀同日包仍是旧基线。
+- 交付：更新 CODEX 接手手册、开发交接、README、记忆与 changelog。先提交文档再归档 `kunyin-neo-src-2026-11-14-handoff.zip`，完整 commit / 条目数 / 大小 / SHA-256 与 Git blob / 导出换行校验结果见同名 `.receipt.txt`（Windows 脚本按 `.gitattributes` 导出为 CRLF，逐项核验该转换）；无 handoff 后缀同日包仍是旧基线。
 - 边界：只改文档，既有源码、测试、构建配置和依赖不变；没有新的修复批次、NC、安装验收或听音结论。下一阶段建议不是本轮实施授权。QQ/WY 首屏分页、加密流、Range seek/取消、六源及桌面系统集成等差距仍在。
 
 ◆ M74 心动模式过期请求失效 (Heartbeat Request Intent Invalidation)（2026-11-01，事实与回执）

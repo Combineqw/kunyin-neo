@@ -249,7 +249,7 @@
 - 以 `ed74b84` / M92 为接手前基线，更新 CODEX_HANDOFF、DEVELOPMENT_HANDOFF、README 与 MEMORY（v5.96）；纠正 M74 旧摘要、100% 纯 Rust 默认产品、原生壳无安装包等过时事实，区分当前发布形态、历史记录、未来建议与未验收项。
 - 路线建议：Electron 继续交付，复用 core/audio/library/player，按用户功能闭环逐步迁移；壳层可整理或局部重建，当前不建议整个 Rust 端从零重写。补记双 N-API 桥、Tauri 命令/事件契约缺口、IME 实测边界与旧 target 路径构建失败的待证假说。
 - 基线复验：`npm run verify` 退出 0；aurora-app `cargo test --locked` 为 133 lib + 3 main 全过。Tauri `cargo check --offline` 退出 101（权限生成文件读取旧 `/xie/` 路径）；未修复或宣称构建通过。未重跑安装器、设备出声或主观听音。
-- 源码交付：文档提交后从同一 commit 生成 `kunyin-neo-src-2026-11-14-handoff.zip`；完整版本、条目数、字节数、SHA-256 与逐 Git blob 核验结果写入包外 `.receipt.txt`。本轮无源码、测试、依赖或构建配置改动，不新增 M93 / NC。
+- 源码交付：文档提交后从同一 commit 生成 `kunyin-neo-src-2026-11-14-handoff.zip`；完整版本、条目数、字节数、SHA-256 与 Git blob / 导出换行核验结果写入包外 `.receipt.txt`；Windows 脚本仅允许 `.gitattributes` 声明的 LF→CRLF 转换，单独列出清单。本轮无源码、测试、依赖或构建配置改动，不新增 M93 / NC。
 
 ## 后续
 
