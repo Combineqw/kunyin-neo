@@ -1,8 +1,8 @@
 # Changelog
 
-本文件只记录已提交的工程变化，不代替真机验收结论。
+本文件记录已提交的工程变化与交接维护，不代替真机验收结论。
 
-> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库的根提交即本轮基线 `c856e56`（`git rev-list --count --all` 的数值随本轮记档增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
+> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库可复现的根提交为 `c856e56`（`git rev-list --count --all` 的数值随后续提交增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
 
 ## 2026-09-27
 
@@ -240,8 +240,17 @@
 - 体积实测：安装包 98,782,611 → **94,004,088 B**（`app.asar` 33,076,386 → **8,922,983 B**，文件数 1960 → 554）；`7za l` 得 NSIS 载荷 57 files / 10 folders / 解压 300,548,817 B / 压缩 92,889,290 B，`7za x` 解出后与 `dist/win-unpacked` **57/57 sha256 全同（差异 0）**。`--config.compression=maximum` 只差 5 B 且更大，不采用。
 - 守卫：新增 `scripts/m92-packaging-and-cold-start-tests.mjs`（8 条正向 + 9 条内置隔离负向对照 = 17 项），接入 `test:m92` 与 `test:safety`；`scripts/ipc-store-safety-tests.mjs` 的依赖键断言改为两区并集比对（允许在 `dependencies`/`devDependencies` 之间移动，不允许增删）。`npm run verify` 退出 0（CASES 52/52，15 段全绿）。负向对照 NC-146…NC-155；NC-155 用 `git show HEAD:` 的改动前文件做整体 fixture 得 **1 passed / 7 failed**，证明断言非恒真。
 - 交付：上游 `ikunshare/kunyin-desktop` 无写权限（`permissions.push=false`，`POST .../releases` 404），故 fork 出 `Combineqw/kunyin-desktop` 并在其下发布 v1.1.0 Release（https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0 ），资产安装包 94,004,088 B / `.blockmap` 99,290 B / `latest.yml` 356 B；从 Release 回读下载得同尺寸、sha256 `4f887054615034f603e2dab34a784f21826425922dc0d1d7baba22ae9ee31a99`，与本地构建产物逐字节相同。
-- 装-启-卸实测（补做）：`cmd.exe /c "<setup>.exe" /S /D=C:\kntest2` → `INSTALL_EXIT=0` / 8.8 s / 59 文件 / 301,393,157 B，57 个同名文件与 `dist/win-unpacked` sha256 全同（`SAME=57` / `DIFF=0`）；安装目录启动 6 进程全 Responding、两个可见窗口、`window-diagnostics.log` 三条无 renderer-console；卸载 152 ms 后目录·注册表·开始菜单·桌面快捷方式四项全清。
+- 装-启-卸实测（补做）：`cmd.exe /c "<setup>.exe" /S /D=C:\kntest2` → `INSTALL_EXIT=0` / 8.8 s / 59 文件 / 301,393,157 B，57 个同名文件与 `dist/win-unpacked` sha256 全同（`SAME=57` / `DIFF=0`）；安装目录启动 6 进程全 Responding、两个可见窗口、`window-diagnostics.log` 三条无 renderer-console；卸载器进程约 152 ms 退出，随后异步收尾；等待 12 s 后确认目录·注册表·开始菜单·桌面快捷方式四项全清。
 - 提交：代码 `a367d36`（`perf(build)`，9 files +522/−51），记档为本批次第二个提交。
-- 限制：安装包只降 4.84%（Electron 39 单文件 exe 211,232,768 B 占载荷 70%，压缩后 60,672,655 B）；装-启-卸已补测，但未在干净机器（空 `%APPDATA%`、空 electron 缓存）从零重跑、未用耳朵确认出声；`music-metadata`（212.1 ms，走 `import()`）与 `semver`（54.8 ms，`src/main/plugins/source.ts` 静态 import）未改；三张主题大图按原样保留；发布在 fork 而非官方仓库；构建未签名（NotSigned）。## 后续
+- 限制：安装包只降 4.84%（Electron 39 单文件 exe 211,232,768 B 占载荷 70%，压缩后 60,672,655 B）；装-启-卸已补测，但未在干净机器（空 `%APPDATA%`、空 electron 缓存）从零重跑、未用耳朵确认出声；`music-metadata`（212.1 ms，走 `import()`）与 `semver`（54.8 ms，`src/main/plugins/source.ts` 静态 import）未改；三张主题大图按原样保留；发布在 fork 而非官方仓库；构建未签名（NotSigned）。
 
-- M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
+## 2026-11-14 交接资料更新与 Rust 路线评估（仅文档）
+
+- 以 `ed74b84` / M92 为接手前基线，更新 CODEX_HANDOFF、DEVELOPMENT_HANDOFF、README 与 MEMORY（v5.96）；纠正 M74 旧摘要、100% 纯 Rust 默认产品、原生壳无安装包等过时事实，区分当前发布形态、历史记录、未来建议与未验收项。
+- 路线建议：Electron 继续交付，复用 core/audio/library/player，按用户功能闭环逐步迁移；壳层可整理或局部重建，当前不建议整个 Rust 端从零重写。补记双 N-API 桥、Tauri 命令/事件契约缺口、IME 实测边界与旧 target 路径构建失败的待证假说。
+- 基线复验：`npm run verify` 退出 0；aurora-app `cargo test --locked` 为 133 lib + 3 main 全过。Tauri `cargo check --offline` 退出 101（权限生成文件读取旧 `/xie/` 路径）；未修复或宣称构建通过。未重跑安装器、设备出声或主观听音。
+- 源码交付：文档提交后从同一 commit 生成 `kunyin-neo-src-2026-11-14-handoff.zip`；完整版本、条目数、字节数、SHA-256 与逐 Git blob 核验结果写入包外 `.receipt.txt`。本轮无源码、测试、依赖或构建配置改动，不新增 M93 / NC。
+
+## 后续
+
+- M92 已在 fork 发布 Electron v1.1.0；官方发布权限、自动更新渠道调整、签名与干净机器/主观体验验收仍需分别处理，不预写完成结论。

@@ -6,17 +6,17 @@
 
 ## 0. 三十秒速览
 
-- **这是什么**：Electron + Vue 3 + TypeScript 的桌面音乐播放器「坤音 neo」。Rust 核心经 N-API 接入，另有一个纯 Rust 原生壳 `crates/aurora-app` 在并行验证，尚未成为发布形态。
-- **现在在哪**：最新巡检批次为 M74（代码 `48aa27b`；此前 M73 为 `8db157a`）。HEAD、工作树与提交总数分别用 `git rev-parse --short HEAD`、`git status --short`、`git rev-list --count HEAD` 现场读取，避免每次记档都让表格中的 tip 过期。审计基线是 `c856e56`。
-- **能跑吗**：能。`npm run verify` 全绿（lint + 类型检查 + 18 段测试链）。
-- **最大特点**：**这个仓库的每一处改动都必须自带回归守卫和负向对照**（第 5 节）。不按这个来，改动会被打回。
+- **这是什么**：Electron + Vue 3 + TypeScript 的桌面音乐播放器「坤音 neo」，Rust 核心经 N-API 接入。`crates/aurora-app`（Win32/GDI）和 `src-tauri`（复用 Web UI）是两条实验壳路线；前者已有可构建的 exe / NSIS 包，但都没有达到 Electron 产品功能与验收覆盖。
+- **现在在哪**：2026-11-14 交接，最新工程批次 M92；接手前基线 `ed74b84`（M92 新包装-启-卸补测记档），工程代码最后变更 `a367d36`。本次只更新文档与源码包，不改代码、不新增 M93 或 NC。最终 HEAD 与提交总数现场读取，审计基线仍为 `c856e56`。
+- **验证到哪**：2026-11-14 `npm run verify` 退出 0（preflight、lint、类型检查、18 段顶层测试链，内嵌 45 段安全链）；`aurora-app` 的 `cargo test --locked` 为 133 + 3 项通过。Tauri 当前工作目录 `cargo check --offline` 失败，见 8.3；不能用 JS 守卫全绿代替壳层构建或实机验收。
+- **工作法**：产品代码修复必须带回归守卫与负向对照（第 5 节）；纯文档交接核对事实、链接与归档一致性，不为文字修改制造代码改动或 NC。用户本轮要求「现在别动代码」，下一阶段实施建议不视为本轮开发授权。
 - **没有 remote**：`git remote -v` 为空，所有提交只在本机。交付靠源码包（第 9.4 节）。
 
 ## 1. 这个仓库是什么
 
-衍生自 `ikunshare/kunyin-desktop`（MIT），本地改动以 `eef16b5` 为对照基线独立维护。产品能力：六源在线搜索播放（网易云 / QQ / QQ 云 / 酷狗 / 酷我 / JOOX）、本地曲库、逐字歌词与桌面歌词、10 段均衡器、ReplayGain、歌单同步与备份、主题。
+衍生自 `ikunshare/kunyin-desktop`（MIT）。本仓库可复现的根提交是 `c856e56`；更早文档里的 `eef16b5` 等属于历史记账，不是本地可解析的对照指针。产品能力：六源在线搜索播放（网易云 / QQ / QQ 云 / 酷狗 / 酷我 / JOOX）、本地曲库、逐字歌词与桌面歌词、10 段均衡器、ReplayGain、歌单同步与备份、主题。
 
-技术栈分三块，读代码前先分清，否则会找错地方：
+按职责与宿主区分代码，避免把验证壳的存在当作整机迁移完成：
 
 | 层 | 位置 | 说明 |
 | --- | --- | --- |
@@ -25,28 +25,29 @@
 | 渲染层 | `src/renderer/`（327 个文件） | Vue 3 界面与播放器 |
 | 共享域 | `src/common/`（23 个文件） | 纯逻辑，无 Electron 依赖，**最容易写单测的地方** |
 | Rust 核心 | `crates/`（6 个 crate） | 见 3.3 |
-| 纯 Rust 壳 | `crates/aurora-app` | 零 WebView 的原生 GUI 验证壳，非发布形态 |
+| 纯 Rust 壳 | `crates/aurora-app` | Win32/GDI 原生 GUI 实验；已有安装包，完整替代未完成 |
+| Tauri 壳 | `src-tauri/` | 另一条实验路线；配置指向 `out/renderer`，不等于生产能力全部接通 |
 
 ## 2. 五分钟跑起来
 
 前置：Node 22（本机实测 v22.23.2 / npm 10.9.8）、Rust + cargo、Windows（原生模块只构建 `win32-x64-msvc`）。
 
 ```powershell
-npm install
+npm ci
 npm run native:setup      # 一次性：装 napi-rs 构建依赖
 npm run native:build      # 产出 crates/aurora-native/aurora-native.win32-x64-msvc.node
 npm run build             # 产出 out/renderer/index.html
-npm run verify            # lint + typecheck + 18 段测试链，秒级
+npm run verify            # lint + typecheck + 18 段顶层测试链
 npm run dev               # 起开发客户端
 ```
 
 **中间两步不能省。** `verify` 里有两条对「已构建产物」的硬断言，干净检出时它们不存在，失败点却埋在某个测试套深处，读起来像测试挂了而不是缺构建。`scripts/preflight.mjs` 会在最前面把这两样检查掉，并直接告诉你该跑哪条命令。
 
-`verify` 故意不自动构建（要保持秒级、可反复跑）；需要一条命令跑完用 `npm run verify:full`。
+`verify` 故意不自动构建；完整链耗时随环境和测试数量变化，不承诺秒级。依赖安装后，需要一条命令构建并验证可用 `npm run verify:full`。Windows 原生编译还需 MSVC Build Tools / Windows SDK。仓库根和 `crates/` 没有 Cargo workspace，Rust 命令必须指定 `--manifest-path` 或在具体 crate 中执行。
 
 ## 3. 代码地图
 
-### 3.1 改界面 / 播放器 → `src/renderer/`
+### 3.1 改界面 / 播放器 → `src/renderer/src/`
 
 | 目录 | 内容 |
 | --- | --- |
@@ -55,14 +56,14 @@ npm run dev               # 起开发客户端
 | `composables/` | 组合式逻辑。歌词链路全在这：`useLyricPlayer.ts`（`loadLyric()` 在 :350-417）、`lyricAlign.ts` |
 | `audio/` | `audioGraph.ts`：WebAudio 图，均衡器滤镜在 `:271 setEqualizerProfile(preampDb, filters)` |
 
-界面只通过 `window.api.*` 与主进程通信，**没有别的通道**。
+Electron 界面的宿主业务能力主要通过 `window.api.*` 进入预加载白名单；Tauri 实验通过兼容桥适配，不能直接假设 Electron IPC 契约已全部满足。
 
 ### 3.2 改主进程 → `src/main/`
 
 | 目录 | 内容 |
 | --- | --- |
 | `providers/` | 六个音源：`wy` `qq` `qqc` `kg` `kw` `joox`，加 `base.ts` `getUrl.ts` |
-| `native/bridge.ts` | Rust 的 TypeScript 孪生，2344 行，见 4.1 |
+| `native/bridge.ts` / `native/bridge-runtime.js` | 两个实际在用的 N-API 桥入口，改契约要同时核对，见 4.1 |
 | `ipc/handlers/` | 18 个 handler，IPC 的落地端 |
 | `modules/` | 9 个业务模块：`download` `sync` `backup` `local-music` `media` `mini-player` `desktop-lyrics` `updater` |
 | `store/` | 6 个：`db` `library` `settings` `playlog` `recommendation` `daily-recommendation` |
@@ -83,7 +84,7 @@ npm run dev               # 起开发客户端
 
 ### 3.4 改测试 → `scripts/`
 
-82 个被跟踪文件，74 个 `.mjs` 脚本 + 3 个 `.ts` 测试。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
+2026-11-14 基线共 99 个被跟踪文件，其中 91 个 `.mjs`、3 个 `.ts`。**没有测试框架**（无 Jest / Vitest），全是自制脚本用 `npm run verify` 串起来。这是故意的：脚本能直接跑、能读源码做静态断言、不引入依赖。
 
 ## 4. 三个必须先懂的机制
 
@@ -95,9 +96,11 @@ npm run dev               # 起开发客户端
 
 这里踩过一个已经修好的坑，注释留在 `bridge.ts:454-457`：本文件是 ESM，`__dirname` 不存在，直接引用会抛 ReferenceError，而那一行在 `try` 之外，于是每次加载都从 `nativeCandidates` 里炸出去，**103 个入口全部静默退回兜底**——表面上一切正常。
 
-> **改这个文件时，任何新代码都要放进 `try` 内，或先 `typeof` 判断。**
+> **修改模块初始化和路径探测时，对可能不存在的运行时全局先作存在性判断，并确保异常能够进入预期回退；不要把保护范围泛化到所有业务代码。**
 
-由此产生本仓库的一条固定工作法：**Rust 与 TS 是孪生，改一边必须核对另一边，口径不一致就是缺陷**（见 4.3）。历史上批次 R（音质择优）和批次 T（请求头兜底）都是这么发现并修掉的。
+另一个入口 `src/main/native/bridge-runtime.js` 有 86 个 `native*` 导出，两个桥的导出名并集为 107；音频调度、流协议与部分 IPC 实际导入 JS 桥，不能只检查 TS 桥。2026-11-14 静态引用清点：107 个名字中 69 个在 `src/` 的桥外出现，38 个未出现，其中 26 个在 `scripts/` 出现。这只是符号引用统计，不是运行时覆盖率或死代码证明，Rust 内部调用也不会被这类计数捕捉。
+
+固定工作法：**核对 Rust、TS 桥和运行时 JS 桥对外契约**；真实可达的契约分叉才进入修复。历史批次 R（音质择优）和 T（请求头兜底）可作参考。
 
 ### 4.2 IPC 三层
 
@@ -114,7 +117,7 @@ src/renderer  →  window.api.xxx  →  src/preload/index.ts（白名单）
 
 ### 4.3 Rust 与 TS 孪生必须同口径
 
-核对口径的标准做法：**读 Rust 源码，逐条对照 TS 实现，找出分叉，然后决定以谁为准**。绝大多数情况下 **Rust 是权威**（原生壳才是目标形态），TS 侧向 Rust 对齐。
+核对口径的标准做法：**先读既定契约与 Rust 实现，再逐条核对 TS / JS 兼容路径和生产调用方**。已有 Rust 契约及行为测试确认正确时，兼容路径向它对齐；Rust 本身有错就修 Rust。语言选择不构成正确性证明，原生壳也不是本轮已批准的唯一最终形态。不能用静态 needle 或测试数量替代行为、调用链和真实交互证据。
 
 历史例子（都已完成，可当模板）：
 
@@ -124,7 +127,7 @@ src/renderer  →  window.api.xxx  →  src/preload/index.ts（白名单）
 
 ## 5. 这个仓库的工作方式（最重要的一节）
 
-**这里不接受「改完了，看起来对」这种交付。** 一次改动要自带回归守卫和负向对照，缺一不可。
+产品代码修复要自带回归守卫与负向对照。以下 5.1–5.5 针对工程缺陷批次；纯文档交接只做事实核对、差异检查与归档验证，可独立提交 `docs:`，不生成新的缺陷批号或虚构 NC。
 
 ### 5.1 一次改动的完整流程
 
@@ -191,7 +194,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 - **不 force push**（反正也没有 remote）。
 - **不提交**：密钥 / 账号 / 真实音乐素材 / `target/` / `node_modules/` / `dist/` / `out/` / `work/`。`_review/` 是复审材料包，已在 `.gitignore` 里，**不入库**。
 - **提交前**：`git diff --check`、`git status`、敏感文件扫一遍。
-- **两个提交**：代码提交 + 文档提交，信息用 `fix(scope): 中文说明` / `docs: 记档 Mxx ...` 的格式。
+- **工程批次两个提交**：代码 + 文档，使用 `fix(scope): 中文说明` / `docs: 记档 Mxx ...`；纯文档维护单独一个 `docs:` 提交即可。
 - **只记录事实，不替所有者下验收结论**。没跑过的不要说跑过。
 
 ### 5.5 批次编号与「记档四处」
@@ -213,14 +216,21 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M92：`a367d36`（`perf(build)` Electron 包瘦身与 electron-updater 延后加载）+ 记档提交（即本文件所在提交，报告 §4.41）。前序：`fb6f202`（M91 守卫脚本假绿加固）+ `c31e2f1`（M91 记档）+ `bbd9fc6`（订正 M91 提交哈希）；更早 M90 收口 `1090ad8` → `11ad83d` → `c4c2eb5` → `e65bb37` |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M92：`a367d36`（`perf(build)` Electron 包瘦身与 electron-updater 延后加载）+ `02d35f7`（M92 记档）+ `ed74b84`（新包装-启-卸补测，报告 §4.41）。前序：`fb6f202`（M91 守卫脚本假绿加固）+ `c31e2f1`（M91 记档）+ `bbd9fc6`（订正 M91 提交哈希）；更早 M90 收口 `1090ad8` → `11ad83d` → `c4c2eb5` → `e65bb37` |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
 | 已落库批次 | A…T 加 M70 … M92，共 **41** 个主题批次（M90 分 provider 与接线两段见报告 §4.39；M91 守卫脚本假绿加固见 §4.40；M92 Electron 包瘦身、冷启动优化与 GitHub Release 交付见 §4.41） |
 | 版本 | 1.1.0 |
 | 最近三个批次 | M90 QQ 音乐与网易云搜索与播放接线 / M91 守卫脚本假绿与切片失配加固 / M92 Electron 包瘦身、冷启动优化与 GitHub Release 交付 |
 
-最近完成的批次摘要（只到 M74；M75–M92 见报告 §4.24-§4.41）：
+最近完成的阶段（细节见报告 §4.24–§4.41）：
+
+- **M75–M84**：心动模式退出作废旧请求；Rust app 接入本地曲库持久化、文件选择、目录扫描、队列、文件关联、本地搜索、歌词、Unicode 粘贴与十段 EQ。
+- **M85–M90**：Rust app 接入 KG / KW / QQ / WY 搜索与单曲渐进播放，补凭据存取与取消代次守卫。已有 Rust NSIS 包，仍有首屏分页、加密流与实机验收缺口。
+- **M91**：修掉守卫的恒真谓词与源码切片失配，NC-132…NC-145；不是新产品功能。
+- **M92**：Electron 安装包 98,782,611 → 94,004,088 B；启动 `dom-ready` 中位数 934 → 771 ms（本机五轮历史测量）。已在 fork 发布并完成本机装-启-卸；干净机器与听音验收仍未完成。
+
+较早修复模板：
 
 - **M69（`03d9eae`）**：请求头兜底的 TS 实现按 Rust 重写。
 - **M70（`781c505`）**：均衡器文本导出的静默数据丢失。`serializeEqualizerApoText` 只遍历 `filters` 从不输出 `bands`，而 GraphicEQ 导入产生的 profile 只有 `bands`、`filters` 为空 → 导出 .txt 只有标题和 Preamp 两行 → 再导入十个频段全 0，**全程无报错**。修法：`filters` 为空时改发一行 `GraphicEQ: ` 曲线；同时补 Preamp 解析、单位词过滤（`3.5 dB` 不再被拆成两个数）、精确频点直取。新增 19 条守卫脚本，3 条 NC（NC-91/92/93）。
@@ -239,37 +249,39 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 | 命令 | 作用 |
 | --- | --- |
-| `npm run verify` | preflight + lint:gate + typecheck + test（18 段链）。**秒级，改完就跑** |
+| `npm run verify` | preflight + lint:gate + typecheck + test（18 段顶层链） |
 | `npm run test` | 只跑测试链 |
 | `npm run test:core` | `src/common/` 域测试（含 EQ 文本解析） |
-| `npm run test:safety` | 29 段安全链（28 个 node 脚本 + tag 往返） |
+| `npm run test:safety` | 45 段安全链（按 package.json 中 `&&` 分段计，含嵌套 npm script） |
 | `npm run verify:full` | 先构建再全量验证 |
 | `npm run build:win` | 出发布包（记录大小与 SHA-256） |
 | `npm run native:build` | 重编 Rust 原生模块 |
 
-单独跑一个守卫脚本时**必须带 loader**，否则 `src/common/` 的 `.ts` 解析不到依赖：
+单独跑直接导入工程 TypeScript 的守卫脚本时需要 loader，以解析相对模块与资源 import；只读源码做断言的独立 `.mjs` 不一定需要：
 
 node --experimental-strip-types --experimental-loader ./scripts/typescript-test-loader.mjs scripts/xxx-tests.mjs
 
 ### 7.2 踩过的工具坑（省你几小时）
 
-- **读文件别信行数**：`read` 工具单次返回会被截断（`limit: 2000` 实际只回 1734 行，`totalLines` 才是真值）。**数行数 / 数函数个数必须用 node `readFileSync`**。曾因此把 103 个 `export function native*` 数成 95 个。
+- **读取片段不等于完整文件**：旧执行器曾截断返回而导致 103 个导出误数成 95 个；检查工具给出的总行数，按 offset/limit 续读。数量统计应基于完整文件，并遵守接手环境当前的文件访问规则。
 - **中文文件在 pwsh 里 `Select-String` 是 GBK mojibake**，行号还偏移约 40 行。用编辑器的 grep / 读取工具。
 - **pwsh 控制台是 GBK**，Python 打印的中文会全成乱码。**这是控制台编码问题，不是文件内容问题**——用「探针字符串是否在文本里」的 True/False 判断，别被乱码误导。
 - **`node ... > log 2>&1` 写出的日志是 UTF-16LE**，要用 `utf16le` 读，`utf8` 读出来全是空。
 - **NativeCommandError 不等于失败**：node 的 stderr 警告（UNDICI-EHPA / MODULE_TYPELESS_PACKAGE_JSON / ExperimentalWarning）会让 pwsh 显示成错误，但 `$LASTEXITCODE` 才是真判据。
-- **`git show <rev>:package.json | node -e ...` 在 pwsh 里拿不到 stdin**，把脚本落盘再用 `execSync` 取。
+- **Windows shell 引号与 `%` 展开容易污染 Git 参数**：需程序调用 Git 时用 `execFileSync('git', args)` / 参数数组，避免 `execSync` 拼接命令；文本检查仍使用当前环境提供的 read / grep 工具。
 - **git 排除路径用 `:!*.md`**，`:(exclude)*.md` 在 node `execSync` 的 Windows 引号规则下会被拆坏。
 - **别在 JS 模板字面量里写字面三反引号**，会截断字符串。用 `String.fromCharCode(96)` 拼。
 - **单引号字符串里别再放单引号**：写 markdown 代码示例时，把 `invoke(` 和 `channel` 这类片段直接写进单引号字符串会截断字符串，报 `Expected , got <lexing error>`。改用双引号或 `String.fromCharCode(34)` 拼。
 - **`edit` 工具要求先用 `read` 读过该文件**（用 node `readFileSync` 读不算），否则报 `file has not been read`。
-- **pwsh 的破坏性删除可能被拦截**，改用 node 的 `fs.rmSync`（先 `existsSync` + 正则校验路径形态）。
+- **策略拒绝不能换工具绕过**：删除前确认绝对路径和授权；若沙箱或审批策略拒绝，遵守当前会话规则。不能把 `fs.rmSync` 当作绕过策略的办法。
+- **NSIS `/D=` 实测坑**：M92 用 `cmd.exe /c` 原样传 `/S /D=C:\kntest2` 才得到正确路径；`/D=` 放最后且遵守 NSIS 参数规则。卸载器进程退出后仍可能异步收尾，M92 等 12 s 才确认目录、注册表、两个快捷方式均消失。
+- **日志编码取决于执行器**：上述 GBK / UTF-16LE 是旧运行器实测，不能推断所有 PowerShell 版本；先看 BOM 或使用明确编码。
 
 ## 8. 已知技术债与未做项
 
 ### 8.1 技术债（不影响使用，但要知道）
 
-1. **`tools/node/node.exe` 被 git 跟踪**，86,997,320 B = 82.97 MB，占仓库体积绝大部分。且全仓 `.mjs` 里对 `tools/node` 的引用数为 **0**，是一份没被任何脚本使用的 Node 发行版。
+1. **`tools/node/node.exe` 被 git 跟踪**，86,997,320 B，约 82.97 MiB，占源码包体积绝大部分。旧 `.mjs` 引用统计不能证明 Windows 构建入口或 CI 不使用它；移除前核对这些依赖，本轮保留。
 2. **m4a / MP4 的 `ftyp` 盒不在任何魔数表里**：`crates/aurora-core/src/download.rs:214-226` 的 `looks_like_audio_head`、`src/main/crypto/mflac.ts:273-280` 的 `looksLikeAudio`、`src/main/modules/download/manager.ts:134-155` 的 `sniffAudioExtension` 三处都只认 fLaC / OggS / RIFF / ID3 / MPEG 同步字。**当前不可达**（`extFor` 只产出 mp3/flac，加密格式只有 .mflac/.mgg），属理论债。
 3. **`src/common/domain/autoeq.ts` 的 `checksum` 是装饰性字段**：16 个预设各带一个，全仓无人校验，实测 8 种规范化候选 **0/16 命中**，值无法从内容复现。用户改过滑块后必然与实际内容不符。要么删，要么定义规范化算法——**属产品决策**。
 4. **无 remote**：`git remote -v` 为空，提交只在本机，交付靠源码包。
@@ -279,9 +291,22 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 - **干净机器验收**：所有验证都在开发机上跑过，没在一台全新 Windows 上从零装过。
 - **用耳朵确认出声**：音频链路只做了程序性验证（PCM 非全零、采样率与声道数正确），没有人真的听过。
 - **批次 U**：`nativeLyricsFindActiveLine` 的两处分叉（早于首行时 Rust 回第 0 行 / TS 回 `null`；行间空隙 Rust 二分取 `start <= time` 的最大下标并夹 `progress` 到 1.0 / TS 回 `null`）。该函数在 `src/` 里**零调用点**（渲染层歌词走外部 LRC kit：`useLyricPlayer.ts:350-417` 用 `ParserPipeline`），改它不改变用户可见行为，优先级低。
-- **其余零调用点原生兜底 8 个**：`nativeScanLyrics`、`nativeAudioReplayGainLinear`、`nativeAudioReplayGainDb`、`nativeLyricsParse`、`nativeDesktopLyricComputeAppearance`、`nativeMiniPlayerComputeAppearance`、`nativeNetworkPlanStreamRange`、`nativeNetworkValidateProxy`。其中 `nativeMiniPlayerComputeAppearance` 已核对与 Rust `lyrics.rs:616-628` 完全一致，**无分叉**。
-- **纯 Rust 宿主 release 产物**：`crates/aurora-app` 能编，但没有发布形态。
+- **历史 TS 桥巡检另外记录的 8 个兜底**（范围不同于 4.1 的双桥统计，改前重新查调用方）：`nativeScanLyrics`、`nativeAudioReplayGainLinear`、`nativeAudioReplayGainDb`、`nativeLyricsParse`、`nativeDesktopLyricComputeAppearance`、`nativeMiniPlayerComputeAppearance`、`nativeNetworkPlanStreamRange`、`nativeNetworkValidateProxy`。其中 `nativeMiniPlayerComputeAppearance` 已核对与 Rust `lyrics.rs:616-628` 完全一致，**无分叉**。
+- **纯 Rust 宿主验收**：M90 已构建 `aurora-app.exe`（8,517,632 B）与 `dist/kunyin-rust-1.1.0-setup.exe`（3,855,154 B），安装器载荷逐字节核对通过；存在产物不代表完整产品、真实窗口或设备出声已验收。旧文档的「没有产物」不再成立。
+- **发布与更新渠道**：M92 Electron 包发布在 [Combineqw/kunyin-desktop v1.1.0](https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0)，未签名；`electron-builder.yml` 的 publish 仍指向 `ikunshare/kunyin-desktop`，不能宣称自动更新已切到 fork。本机 Git remote 为空与 Release 已存在是两回事。
 - **「最近播放」视图**：产品决策未定。
+
+### 8.3 Rust 路线判断与下一阶段顺序（2026-11-14，建议）
+
+**以 Electron 继续交付、共享 Rust 核心逐步接管为主线。现在不建议全仓或全部 Rust 从零重写。** `aurora-core` / `aurora-audio` / `aurora-library` / `aurora-player` 已有契约、测试和集成使用；保留这些资产。`aurora-app` 的界面及宿主适配层若继续堆叠使开发成本过高，可在保留核心的前提下分模块整理，必要时只重建壳层。
+
+证据：Electron 渲染层约 40,215 行 `.vue` / `.ts`（含大量 vendored 歌词代码，不能当全是自研）；Rust app 为 26 个 `.rs`、15,196 行（含测试），其中 `window.rs` 4,581 行 + `state.rs` 3,626 行约占 54%。两者体量不能换算迁移百分比；瓶颈是产品交互、边界契约与集成验收，不是 Rust 语法。
+
+当前原生壳只接 QQ / WY / KG / KW 四源，未与 Electron 的六源、下载管理、插件、详情页、同步、托盘/系统媒体控制、IRS 音效链等达到同等覆盖。QQ/WY 只展示第一页 30 条；QQ ekey 加密流拒播；WY 仍走免加密 API；顺序远程流尚无 Range 快速 seek，同步阻塞读取不能即时取消。IME 输入、键盘可达性、DPI、设备切换与干净安装需真实桌面验证，缺少显式 IME 分支不能证明中文无法输入。
+
+Tauri 是备选壳而非已完成替代：`src-tauri/tauri.conf.json` 的 `frontendDist` 指向 `../out/renderer`，因此旧 `src-tauri/ui/main.js` 的调用数不能衡量当前 Vue 的接通度。应对账 `src/renderer/src/tauri-bridge.ts`、后端 commands 与事件，并让不支持的调用有明确结果。当前 `cargo check --offline` 在权限生成文件读取处失败，报错引用旧目录 `2026-09-06/xie/.../target/.../app_hide.toml`，当前仓库实际在 `2026-09-06/1/`；缓存绝对路径污染是待验证假设，未隔离 target 复现前不归因于 tauri-build 转义或仓库源码缺陷。
+
+下一阶段按顺序推进：① 建立六源、搜索分页、播放/取消/seek、曲库、歌词、下载、同步、窗口与设备的功能/验收表；② 选一个用户可走通的闭环，逐步接入共享 Rust 服务，并对齐两个 N-API 桥与 TS 兼容路径；③ 在独立 target 中验证 Tauri 构建，并用同一小切片比较复用 Vue 与整理原生壳的成本；④ 只有在核心能力一致、关键真实操作通过且旧数据可回退迁移后，才切换默认宿主。一次只推进一条壳实验，不同时维护两个全功能新 UI。是否需要重建壳，用切片交付成本与验收结果决定。
 
 ## 9. 常见任务配方
 
@@ -297,21 +322,21 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 9.2 加一个 IPC 能力
 
-改三处：`src/preload/index.ts` 白名单 → `src/main/ipc/handlers/xxx.ts` 实现 → `src/renderer` 调用方。然后跑 `ipc-store-safety-tests.mjs` 确认通道两侧对齐。
+对齐 `src/common/types/ipc.ts` 契约、`src/preload/index.ts` 白名单、`src/main/ipc/handlers/xxx.ts` 实现与 `src/renderer` 调用方。既有 `ipc-store-safety-tests.mjs` 只覆盖部分通道；新通道仍要补自己的契约或行为守卫，不能由它通过推断全部对齐。
 
 ### 9.3 改 Rust
 
-改完 `npm run native:build`，再核对 `src/main/native/bridge.ts` 里同名的 `nativeXxx` 兜底是否还同口径——**不然原生模块加载失败时行为会变**。
+改动共享核心或 N-API 后重跑 `npm run native:build`，同时核对 `src/main/native/bridge.ts`、`src/main/native/bridge-runtime.js` 与调用方；原生壳的定向测试用 `cargo test --locked --manifest-path crates/aurora-app/Cargo.toml`。单改 `aurora-app` 不意味着 Electron 的原生绑定也需要重建。
 
 ### 9.4 重新打源码包
 
 git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 
-然后用 Python `zipfile` 核对：zip 条目数 = `git ls-tree -r --name-only HEAD` 的条目数，两边差集为空，逐条目解出比 SHA-256。
+先提交文档再归档。用 Python `zipfile` 核对：非目录条目集合与 `git ls-tree -r --name-only HEAD` 一致；每个条目与同一提交的 Git blob 逐字节核对（不受工作树换行符影响）；抽查最新交接标题和 M92 / NC-155。SHA-256 与完整 commit 写入包外回执，避免文档改哈希又让包过期。2026-11-14 最终包命名 `kunyin-neo-src-2026-11-14-handoff.zip`；不带 handoff 后缀的同日包是 `ed74b84` 基线，尚无本轮文档更新。
 
 ### 9.5 把交接文档导出成 DOCX
 
-仓库外的 Python（带 python-docx）跑 `_review/md2docx.py`，再用 `_review/check-docx2.py` 校验结构计数（headings / bullets / tables 三项，md 与 docx 必须完全相等）。**视觉检查目前不可用**（当前模型不声明图片输入），所以只做内容与结构检查，交付时要如实说明这一点。
+只在用户需要 DOCX 时额外导出，Markdown 始终是仓库内真相源。历史转换脚本位于忽略目录 `_review/`，不会随源码包交付，应先确认实际存在与依赖就绪；导出后核对标题、列表、表格与渲染结果。不要把过去工具的能力限制写成所有接手环境的永久限制。
 
 ## 10. 文档地图
 
