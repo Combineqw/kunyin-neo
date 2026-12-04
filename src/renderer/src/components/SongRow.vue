@@ -286,6 +286,17 @@ function onSelect(key: string): void {
 .song-row.active {
   color: var(--color-primary-font);
 }
+html.aurora-tonal .song-row.selected {
+  color: var(--color-button-font-selected);
+  background: var(--color-button-background-selected);
+}
+html.aurora-tonal .song-row.selected :is(.source-tag, .album, .time, .op:not(.liked)) {
+  color: var(--color-button-font-selected);
+}
+html.aurora-tonal .op:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
 
 .cell {
   padding: 0 8px;
@@ -301,7 +312,7 @@ function onSelect(key: string): void {
   flex: none;
   width: 48px;
   height: 48px;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   background: var(--color-primary-background);
   border: 1px solid color-mix(in srgb, var(--color-font) 6%, transparent);
@@ -367,6 +378,10 @@ function onSelect(key: string): void {
   border-radius: 4px;
   color: var(--color-badge-tertiary);
   background: color-mix(in srgb, var(--color-badge-tertiary) 12%, transparent);
+}
+html.aurora-tonal .source-tag {
+  color: var(--color-font-label);
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
 .cell.singer {
   flex: 0 0 22%;

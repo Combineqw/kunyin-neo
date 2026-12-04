@@ -17,9 +17,22 @@ import { nativeParseTrack, nativeScanDirectory } from '../../native/bridge'
 
 export { AUDIO_EXTENSIONS, localSongId, parseFileName, parseLocalSong } from './core'
 
+/**
+ * 扫描结果。三个分项与原生扫描（NativeScanResult）同名字段一一对应，
+ * 否则两条路径返回的 skipped 语义不同，「跳过 N 个」既可能是 300 张封面，
+ * 也可能是 300 首解析失败的歌，用户无从判断。
+ * skipped 保留为三项之和，渲染层既有契约不变。
+ */
 export type LocalScanResult = {
   items: LocalMusicItem[]
+  /** 三项之和（对外契约） */
   skipped: number
+  /** 目录里的非音频文件（封面、字幕、杂物） */
+  skippedNonAudio: number
+  /** 音频文件解析失败 */
+  parseFailed: number
+  /** 目录遍历失败（权限、符号链接环） */
+  walkErrors: number
 }
 
 export type LocalScanProgress = {
@@ -66,7 +79,10 @@ export async function scanLocalSongs(directory: string): Promise<LocalScanResult
         ...(track.replayGain ? { replayGain: track.replayGain } : {}),
         filePath: track.path
       })),
-      skipped: result.skippedNonAudio + result.parseFailed + result.walkErrors
+      skipped: result.skippedNonAudio + result.parseFailed + result.walkErrors,
+      skippedNonAudio: result.skippedNonAudio,
+      parseFailed: result.parseFailed,
+      walkErrors: result.walkErrors
     }
   }
 
@@ -74,13 +90,15 @@ export async function scanLocalSongs(directory: string): Promise<LocalScanResult
   // binary. Keep the existing Node parser as a functional fallback; the Rust
   // path remains the default when it is available.
   const out: LocalMusicItem[] = []
-  let skipped = 0
+  let skippedNonAudio = 0
+  let parseFailed = 0
+  let walkErrors = 0
   const visit = async (dir: string): Promise<void> => {
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      skipped++
+      walkErrors++
       return
     }
     for (const entry of entries) {
@@ -93,7 +111,7 @@ export async function scanLocalSongs(directory: string): Promise<LocalScanResult
         !entry.isFile() ||
         !AUDIO_EXTENSIONS.includes(extname(entry.name).slice(1).toLowerCase())
       ) {
-        if (entry.isFile()) skipped++
+        if (entry.isFile()) skippedNonAudio++
         continue
       }
       try {
@@ -116,12 +134,18 @@ export async function scanLocalSongs(directory: string): Promise<LocalScanResult
         }
       } catch {
         // One unreadable file must not abort the directory import.
-        skipped++
+        parseFailed++
       }
     }
   }
   await visit(directory)
-  return { items: out, skipped }
+  return {
+    items: out,
+    skipped: skippedNonAudio + parseFailed + walkErrors,
+    skippedNonAudio,
+    parseFailed,
+    walkErrors
+  }
 }
 
 /**
@@ -135,14 +159,17 @@ export async function scanLocalSongsProgressive(
   onProgress: (progress: LocalScanProgress) => void
 ): Promise<LocalScanResult & { cancelled: boolean }> {
   const files: string[] = []
-  let skipped = 0
+  let skippedNonAudio = 0
+  let parseFailed = 0
+  let walkErrors = 0
+  const skippedTotal = (): number => skippedNonAudio + parseFailed + walkErrors
   const visit = async (dir: string): Promise<boolean> => {
     if (signal.aborted) return false
     let entries
     try {
       entries = await readdir(dir, { withFileTypes: true })
     } catch {
-      skipped++
+      walkErrors++
       return true
     }
     for (const entry of entries) {
@@ -152,19 +179,37 @@ export async function scanLocalSongsProgressive(
         if (!(await visit(path))) return false
       } else if (entry.isFile()) {
         if (AUDIO_EXTENSIONS.includes(extname(entry.name).slice(1).toLowerCase())) files.push(path)
-        else skipped++
+        else skippedNonAudio++
       }
       await setImmediate()
     }
     return true
   }
 
-  if (!(await visit(directory))) return { items: [], skipped, cancelled: true }
-  onProgress({ phase: 'scanning', done: 0, total: files.length, skipped })
+  if (!(await visit(directory))) {
+    return {
+      items: [],
+      skipped: skippedTotal(),
+      skippedNonAudio,
+      parseFailed,
+      walkErrors,
+      cancelled: true
+    }
+  }
+  onProgress({ phase: 'scanning', done: 0, total: files.length, skipped: skippedTotal() })
 
   const items: LocalMusicItem[] = []
   for (let i = 0; i < files.length; i++) {
-    if (signal.aborted) return { items: [], skipped, cancelled: true }
+    if (signal.aborted) {
+      return {
+        items: [],
+        skipped: skippedTotal(),
+        skippedNonAudio,
+        parseFailed,
+        walkErrors,
+        cancelled: true
+      }
+    }
     const path = files[i]
     try {
       const track = nativeParseTrack(path)
@@ -185,10 +230,23 @@ export async function scanLocalSongsProgressive(
         items.push(await parseLocalSong(path))
       }
     } catch {
-      skipped++
+      parseFailed++
     }
-    onProgress({ phase: 'scanning', done: i + 1, total: files.length, skipped, currentPath: path })
+    onProgress({
+      phase: 'scanning',
+      done: i + 1,
+      total: files.length,
+      skipped: skippedTotal(),
+      currentPath: path
+    })
     await setImmediate()
   }
-  return { items, skipped, cancelled: false }
+  return {
+    items,
+    skipped: skippedTotal(),
+    skippedNonAudio,
+    parseFailed,
+    walkErrors,
+    cancelled: false
+  }
 }

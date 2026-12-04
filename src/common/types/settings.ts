@@ -75,8 +75,8 @@ export interface AppSettings {
     lang: string
     /** 软件界面字体（字体族名，空=跟随系统默认字体栈） */
     appFont: string
-    /** 窗口尺寸档位（WINDOW_SIZE_LIST 下标） */
-    windowSizeId: number
+    /** 主窗口尺寸（无级，px） */
+    windowSize: { width: number; height: number }
     /** 界面字体大小 px（14~19，经 #app zoom 实现整体缩放） */
     fontSize: number
     /** 界面亮度档位（护眼）：standard 不改动，soft/softer 压暗浅色主题的大面积亮面 */
@@ -109,6 +109,8 @@ export interface AppSettings {
     albumListMode: boolean
     /** 歌手页专辑按发行时间升序排列（false=新→旧，true=旧→新） */
     albumSortAsc: boolean
+    /** 添加歌曲到歌单、收藏和试听列表时的位置 */
+    addToPlaylistPosition: 'top' | 'bottom'
   }
 
   player: {
@@ -169,6 +171,8 @@ export interface AppSettings {
     replayGainPreampDb: number
     /** 正增益上限，单位 dB；峰值标签仍会进一步限制削波风险。 */
     replayGainMaxDb: number
+    /** Windows 上为符合条件的在线歌曲试用 Rust 音频输出。 */
+    nativeRemoteAudioEnabled: boolean
     /** 独立迷你播放器悬浮窗开关 */
     miniPlayerEnabled: boolean
     /** 迷你播放器背景不透明度 10..100（百分比，默认 72） */
@@ -297,6 +301,8 @@ export interface AppSettings {
     saveAlbumCover: boolean
     /** 文件名追加采样率/位深标记，如 [16Bit-44.1kHz]（仅无损，对应 Android downloadSampleRateTag） */
     appendQualityTag: boolean
+    /** Convert Apple Music ALAC downloads to lossless FLAC. */
+    appleAlacToFlac: boolean
     maxConcurrent: number
     /** 文件命名风格（对应 Android DownloadNamingStyle） */
     namingStyle: 'artist-title' | 'title-artist' | 'title-only'
@@ -361,7 +367,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     customThemes: [],
     lang: 'zh-cn',
     appFont: '',
-    windowSizeId: 3,
+    windowSize: { width: 1114, height: 718 },
     fontSize: 16,
     comfortLevel: 'standard'
   },
@@ -377,7 +383,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   list: {
     showOperationButtons: true,
     albumListMode: false,
-    albumSortAsc: false
+    albumSortAsc: false,
+    addToPlaylistPosition: 'bottom'
   },
   player: {
     volume: 1,
@@ -415,6 +422,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     replayGainMode: 'track',
     replayGainPreampDb: 0,
     replayGainMaxDb: 6,
+    nativeRemoteAudioEnabled: false,
     miniPlayerEnabled: false,
     miniPlayerOpacity: 72,
     miniPlayerX: null,
@@ -488,6 +496,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     preferredQuality: 'flac',
     saveAlbumCover: true,
     appendQualityTag: true,
+    appleAlacToFlac: true,
     maxConcurrent: 3,
     namingStyle: 'artist-title',
     trackNumberPrefix: true,
@@ -551,3 +560,22 @@ export interface AuthState {
   /** 校验反馈信息 */
   message: string
 }
+
+export type CdkQueryResult =
+  | { ok: false; message: string }
+  | {
+      ok: true
+      info: {
+        type: string
+        state: string
+        activatedAt: string
+        expiresAt: string
+        quota: {
+          limit: number
+          used: number
+          periodDays: number
+          resetAt: string
+          exceeded: boolean
+        }
+      }
+    }

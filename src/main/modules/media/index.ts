@@ -123,11 +123,15 @@ function buildTray(): void {
   tray.on('double-click', showMainWindow)
 }
 
-/** 根据设置应用开机自启（Android 无此项，桌面新增；默认关闭）。 */
+/**
+ * 根据设置应用开机自启（桌面端）。
+ *
+ * settings 里还没有 autoLaunch 开关字段，因此接入前这里**不做任何系统级写入**：
+ * 没有 UI 开关却每次都调 setLoginItemSettings({ openAtLogin: false })，等于单方面
+ * 抹掉用户在任务管理器/注册表里自己配置的开机自启。等设置项落地后再在这里读值并恢复。
+ */
 export function applyAutoLaunch(): void {
-  // settings 暂无 autoLaunch 字段，预留：默认不开机自启。
-  // 后续在 settings.appearance 或新增 system 分类加开关时接这里。
-  app.setLoginItemSettings({ openAtLogin: false })
+  // 预留接入点：设置项 autoLaunch 落地后在此读取并按需调用 setLoginItemSettings。
 }
 
 export function registerMediaModule(): void {

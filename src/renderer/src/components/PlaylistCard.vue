@@ -29,7 +29,7 @@ function open(): void {
 .cover {
   position: relative;
   aspect-ratio: 1 / 1;
-  border-radius: 14px;
+  border-radius: 18px;
   overflow: hidden;
   background: var(--color-primary-background);
   border: 1px solid color-mix(in srgb, var(--color-font) 6%, transparent);

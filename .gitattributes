@@ -1,0 +1,20 @@
+# 统一换行符：索引与工作树都用 LF，避免 Windows 全新克隆（core.autocrlf=true 默认）拿到 CRLF。
+# 回归脚本按源码字面 \n 匹配多行结构，工作树必须是 LF，否则在 Windows 上会误报失败。
+* text=auto eol=lf
+
+# Windows 原生脚本保持 CRLF：cmd.exe 对仅含 LF 的批处理文件在 goto 标签处有兼容问题。
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+
+# 二进制，不做任何换行转换
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.woff binary
+*.woff2 binary
+*.ttf binary
+*.node binary
+*.dll binary
+*.exe binary

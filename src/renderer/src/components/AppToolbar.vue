@@ -54,7 +54,7 @@ function clearInput(): void {
   tips.value = []
   // 彻底清除当前搜索:关键词 + 结果一并清空,搜索页回到历史/热搜
   keyword.value = ''
-  searchStore.clearResults()
+  searchStore.invalidatePendingSearch()
 }
 
 function toggleFullscreen(): void {
@@ -85,7 +85,7 @@ onUnmounted(() => unsubscribeFullscreen?.())
             v-model="local"
             class="search-input"
             type="text"
-            placeholder="搜索歌曲、歌手、专辑"
+            placeholder="搜索歌曲、歌手、专辑、歌单"
             spellcheck="false"
             @focus="focused = true"
             @blur="onBlur"
@@ -136,6 +136,7 @@ onUnmounted(() => unsubscribeFullscreen?.())
   align-items: center;
   justify-content: space-between;
   padding: 0 10px 0 16px;
+  border-bottom: 1px solid var(--glass-border);
 }
 .search-wrap {
   position: relative;
@@ -171,6 +172,39 @@ onUnmounted(() => unsubscribeFullscreen?.())
   border-radius: 16px;
   overflow: hidden;
 }
+html.seasonal-scene .search-box {
+  border-radius: 11px;
+  border-color: color-mix(in srgb, var(--color-font) 13%, transparent);
+  background-color: color-mix(in srgb, var(--color-main-background) 26%, transparent);
+  color: var(--color-font-label);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.seasonal-scene .search-box:hover,
+html.seasonal-scene .search-box:focus-within {
+  background-color: color-mix(in srgb, var(--color-main-background) 51%, transparent);
+}
+html.seasonal-scene .search-box:focus-within {
+  border-color: color-mix(in srgb, var(--color-button-font) 55%, transparent);
+}
+html.seasonal-scene .search-box:has(.dropdown) {
+  background-color: var(--color-main-background);
+  box-shadow: 0 6px 16px rgb(0 0 0 / 9%);
+}
+html.aurora-tonal .search-box {
+  border-color: var(--color-control-outline);
+  background-color: var(--color-player-background);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.aurora-tonal .search-box.open {
+  background-color: var(--glass-thick-background);
+}
+html.aurora-tonal .search-box:focus-within {
+  border-color: var(--color-focus-ring);
+  outline: 1px solid var(--color-focus-ring);
+}
 .form {
   display: flex;
   align-items: center;
@@ -187,6 +221,9 @@ onUnmounted(() => unsubscribeFullscreen?.())
   background: none;
 }
 .search-input::placeholder {
+  color: var(--color-font-label);
+}
+html.aurora-tonal[data-theme] .search-input::placeholder {
   color: var(--color-font-label);
 }
 .clear {
@@ -256,5 +293,30 @@ onUnmounted(() => unsubscribeFullscreen?.())
 }
 .win-btn.close:hover {
   background-color: color-mix(in srgb, var(--color-btn-close) 80%, transparent);
+}
+html[data-theme='aurora_polar_night'] .search-box {
+  border-radius: 8px;
+  box-shadow: none;
+}
+html[data-theme='aurora_polar_night'] .search-box.open {
+  box-shadow: 0 8px 20px rgb(0 0 0 / 28%);
+}
+html[data-theme='aurora_polar_night'] .dd-item:hover,
+html[data-theme='aurora_polar_night'] .win-btn:not(.close):hover {
+  color: var(--color-font);
+  background-color: var(--color-button-background-hover);
+}
+html[data-theme='aurora_polar_night'] .win-btn.close:hover {
+  color: #fff;
+  background-color: #a4262c;
+}
+html[data-theme='aurora_polar_night'] .win-btn:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-transparency: reduce) {
+  html.seasonal-scene .search-box {
+    background-color: var(--color-main-background);
+  }
 }
 </style>

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
+import BaseSelect from '../components/BaseSelect.vue'
 import SongRow from '../components/SongRow.vue'
 import ContextMenu, { type MenuItem } from '../components/ContextMenu.vue'
 import ListAddDialog from '../components/ListAddDialog.vue'
@@ -14,8 +15,11 @@ import { useLibraryStore } from '../stores/library'
 import { usePlayerStore, type QueueSource } from '../stores/player'
 import { useSettingsStore } from '../stores/settings'
 import { useApi } from '../composables/useApi'
+import { PLAYER_ORIGIN_KEY } from '../router'
 import {
   getMusicItemKey,
+  PLATFORMS,
+  PLATFORM_NAMES,
   type AccountStatus,
   type LocalPlaylist,
   type MusicItem,
@@ -89,8 +93,23 @@ function readSavedSelection(): Selection | null {
     return null
   }
 }
-const tracks = ref<MusicItem[]>([])
+const tracks = shallowRef<MusicItem[]>([])
+const PAGE_SIZE = 80
+const ROW_HEIGHT = 66
+const OVERSCAN = 8
+const localPages = shallowRef(new Map<number, MusicItem[]>())
+const pendingPages = new Set<number>()
+const trackTotal = ref(0)
+const pageRevision = ref<number>()
+const trackListEl = ref<HTMLElement | null>(null)
+const scrollTop = ref(0)
+const listHeight = ref(680)
+const scrollAnchors = new Map<string, number>()
+let generation = 0
+let actionGeneration = 0
+let searchTimer: ReturnType<typeof setTimeout> | undefined
 const loadingTracks = ref(false)
+const trackError = ref('')
 const searchText = ref('')
 const searchOpen = ref(false)
 function toggleSearch(): void {
@@ -105,6 +124,21 @@ const selectedKey = computed(() => {
   return s.kind === 'local' ? `local:${s.id}` : `platform:${s.source}:${s.id}`
 })
 
+const playlistSourceOptions = [
+  { id: 'original', label: '歌曲原音源' },
+  ...PLATFORMS.map((id) => ({ id, label: PLATFORM_NAMES[id] }))
+]
+const playlistSources = ref(new Map<string, MusicSource>())
+const preferredPlaybackSource = computed(() => playlistSources.value.get(selectedKey.value))
+
+function setPreferredPlaybackSource(value: string): void {
+  const key = selectedKey.value
+  if (!key) return
+  const source = PLATFORMS.find((platform) => platform === value)
+  if (source) playlistSources.value.set(key, source)
+  else playlistSources.value.delete(key)
+}
+
 const filteredTracks = computed(() => {
   const q = searchText.value.trim().toLowerCase()
   if (!q) return tracks.value
@@ -116,46 +150,167 @@ const filteredTracks = computed(() => {
   )
 })
 
+const totalTracks = computed(() =>
+  selection.value?.kind === 'local' ? trackTotal.value : filteredTracks.value.length
+)
+const windowStart = computed(() => Math.max(0, Math.floor(scrollTop.value / ROW_HEIGHT) - OVERSCAN))
+const windowEnd = computed(() =>
+  Math.min(
+    totalTracks.value,
+    windowStart.value + Math.ceil(listHeight.value / ROW_HEIGHT) + OVERSCAN * 2
+  )
+)
+const visibleRows = computed(() => {
+  const rows: { index: number; item: MusicItem | undefined }[] = []
+  for (let index = windowStart.value; index < windowEnd.value; index++) {
+    const item =
+      selection.value?.kind === 'local'
+        ? localPages.value.get(Math.floor(index / PAGE_SIZE))?.[index % PAGE_SIZE]
+        : filteredTracks.value[index]
+    rows.push({ index, item })
+  }
+  return rows
+})
+
+function readScroll(event?: Event): void {
+  const element = (event?.currentTarget as HTMLElement | undefined) ?? trackListEl.value
+  if (!element) return
+  scrollTop.value = element.scrollTop
+  listHeight.value = element.clientHeight || listHeight.value
+  scrollAnchors.set(selectedKey.value, element.scrollTop)
+}
+
+function restoreScroll(top: number): void {
+  scrollTop.value = top
+  if (trackListEl.value) trackListEl.value.scrollTop = top
+}
+
+async function loadVisiblePages(): Promise<void> {
+  const current = selection.value
+  if (current?.kind !== 'local' || loadingTracks.value || !trackTotal.value) return
+  const token = generation
+  const start = Math.floor(windowStart.value / PAGE_SIZE)
+  const end = Math.floor((windowEnd.value - 1) / PAGE_SIZE)
+  for (let page = start; page <= end; page++) {
+    if (localPages.value.has(page) || pendingPages.has(page)) continue
+    pendingPages.add(page)
+    void library
+      .playlistPage(current.id, {
+        query: searchText.value,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE,
+        revision: pageRevision.value
+      })
+      .then((result) => {
+        if (token !== generation) return
+        if (result.revision !== pageRevision.value) {
+          void loadTracks()
+          return
+        }
+        const pages = new Map(localPages.value)
+        pages.set(page, result.songs)
+        for (const cached of pages.keys()) if (Math.abs(cached - start) > 3) pages.delete(cached)
+        localPages.value = pages
+      })
+      .catch(() => {
+        if (token === generation) trackError.value = '暂时无法读取这个列表'
+      })
+      .finally(() => {
+        if (token === generation) pendingPages.delete(page)
+      })
+  }
+}
+
+watch([windowStart, windowEnd], () => void loadVisiblePages())
+watch(trackListEl, (element, _, cleanup) => {
+  if (!element) return
+  const observer = new ResizeObserver(() => readScroll())
+  observer.observe(element)
+  cleanup(() => observer.disconnect())
+})
+let lastQuery = ''
+watch(searchText, (query) => {
+  if (query === lastQuery) return
+  lastQuery = query
+  anchorIndex.value = -1
+  ++actionGeneration
+  ++generation
+  clearTimeout(searchTimer)
+  localPages.value = new Map()
+  trackTotal.value = 0
+  pageRevision.value = undefined
+  loadingTracks.value = selection.value?.kind === 'local'
+  restoreScroll(0)
+  if (selection.value?.kind === 'local') {
+    searchTimer = setTimeout(() => void loadTracks(), 125)
+  }
+})
+
 async function selectLocal(p: LocalPlaylist): Promise<void> {
   selection.value = { kind: 'local', id: p.id, name: p.name }
   saveSelection()
-  searchText.value = ''
+  lastQuery = searchText.value = ''
   clearSelection()
+  restoreScroll(scrollAnchors.get(selectedKey.value) ?? 0)
   await loadTracks()
 }
 async function selectPlatform(g: PlatformGroup, p: PlayListInfoResult): Promise<void> {
   selection.value = { kind: 'platform', source: g.source, id: p.id, name: p.name, cover: p.cover }
   saveSelection()
-  searchText.value = ''
+  lastQuery = searchText.value = ''
   clearSelection()
+  restoreScroll(scrollAnchors.get(selectedKey.value) ?? 0)
   await loadTracks()
 }
 
 async function loadTracks(): Promise<void> {
+  clearTimeout(searchTimer)
   const s = selection.value
+  const token = ++generation
+  const top = scrollTop.value
+  pendingPages.clear()
+  trackError.value = ''
   if (!s) {
     tracks.value = []
+    trackTotal.value = 0
     return
   }
   loadingTracks.value = true
-  const token = selectedKey.value
   try {
-    let list: MusicItem[] = []
     if (s.kind === 'local') {
-      list = await library.playlistSongs(s.id)
+      localPages.value = new Map()
+      trackTotal.value = 0
+      pageRevision.value = undefined
+      const page = Math.floor(Math.max(0, top / ROW_HEIGHT - OVERSCAN) / PAGE_SIZE)
+      const result = await library.playlistPage(s.id, {
+        query: searchText.value,
+        limit: PAGE_SIZE,
+        offset: page * PAGE_SIZE
+      })
+      if (token !== generation) return
+      localPages.value = new Map([[page, result.songs]])
+      pageRevision.value = result.revision
+      trackTotal.value = result.total
+      tracks.value = []
     } else {
       const res = await api.discover.playlistSongs(s.source, s.id, 0, 100)
-      list = res.result
+      if (token !== generation) return
+      tracks.value = res.result
     }
-    if (token === selectedKey.value) tracks.value = list // 已切列表则丢弃过期结果
+  } catch {
+    if (token === generation) trackError.value = '暂时无法读取这个列表'
   } finally {
-    if (token === selectedKey.value) loadingTracks.value = false
+    if (token === generation) {
+      loadingTracks.value = false
+      await nextTick()
+      if (token === generation) {
+        restoreScroll(Math.min(top, Math.max(0, totalTracks.value * ROW_HEIGHT - listHeight.value)))
+        void loadVisiblePages()
+      }
+    }
   }
 }
 
-function isActive(item: MusicItem): boolean {
-  return !!player.current && getMusicItemKey(player.current) === getMusicItemKey(item)
-}
 /** 当前选中列表作为播放队列来源（供「正在播放的列表」标记） */
 function playSource(): QueueSource | undefined {
   const s = selection.value
@@ -176,41 +331,116 @@ const playingKey = computed(() => {
   if (s.kind === 'platform') return `platform:${s.id}`
   return ''
 })
+const playlistCurrent = computed(() =>
+  playingKey.value && playingKey.value === selectedKey.value
+    ? (player.currentQueueItem ?? player.current)
+    : player.current
+)
+
+function isActive(item: MusicItem): boolean {
+  const current = playlistCurrent.value
+  return !!current && getMusicItemKey(current) === getMusicItemKey(item)
+}
+
 /** 浏览的列表 ≠ 正在播放的队列来源时提示（解释「播放中的列表」与所见列表不同步） */
 const showQueueHint = computed(
   () => playingKey.value !== '' && playingKey.value !== selectedKey.value
 )
-function play(item: MusicItem): void {
-  // 队列 = 当前所见列表（含搜索过滤后的结果），保证「下一首」与界面一致
-  player.playItem(item, filteredTracks.value, { source: playSource() })
-}
-function playAll(): void {
-  const list = filteredTracks.value
-  if (list.length) player.playItem(list[0], list, { source: playSource() })
+async function readTrackRange(start: number, end: number): Promise<MusicItem[] | null> {
+  const current = selection.value
+  if (current?.kind !== 'local') return filteredTracks.value.slice(start, end)
+  const token = generation
+  const revision = pageRevision.value
+  const query = searchText.value
+  const songs: MusicItem[] = []
+  for (let offset = start; offset < end; offset += 1000) {
+    const page = await library.playlistPage(current.id, {
+      query,
+      offset,
+      limit: Math.min(1000, end - offset),
+      revision
+    })
+    if (token !== generation || page.revision !== revision) return null
+    songs.push(...page.songs)
+  }
+  return songs
 }
 
-// 定位到正在播放的歌曲行（先清搜索，再滚到 .song-row.active 居中）
-const trackListEl = ref<HTMLElement | null>(null)
+async function play(item?: MusicItem): Promise<void> {
+  const action = ++actionGeneration
+  const preferredSource = preferredPlaybackSource.value
+  const queueSource = playSource()
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const list = await readTrackRange(0, totalTracks.value)
+      if (action !== actionGeneration) return
+      if (list?.length) {
+        const startIndex = item
+          ? list.findIndex((song) => getMusicItemKey(song) === getMusicItemKey(item))
+          : 0
+        if (startIndex >= 0) {
+          player.playPlaylist(list, startIndex, preferredSource, queueSource)
+          return
+        }
+      }
+      if (attempt === 0) await loadTracks()
+    }
+    if (action === actionGeneration) showToast('列表已变化，请重试')
+  } catch {
+    if (action === actionGeneration) showToast('暂时无法读取完整播放队列')
+  }
+}
+
+function playAll(): void {
+  void play()
+}
+
 async function locateCurrent(): Promise<void> {
-  searchText.value = ''
-  await nextTick()
-  const el = trackListEl.value?.querySelector('.song-row.active')
-  el?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+  const now = playlistCurrent.value
+  const current = selection.value
+  if (!now) return
+  const token = generation
+  const position =
+    current?.kind === 'local'
+      ? ((
+          await library
+            .playlistPage(current.id, {
+              query: searchText.value,
+              limit: 0,
+              offset: 0,
+              locate: { id: now.id, type: now.type }
+            })
+            .catch(() => null)
+        )?.position ?? -1)
+      : filteredTracks.value.findIndex((item) => getMusicItemKey(item) === getMusicItemKey(now))
+  if (token !== generation) return
+  if (position < 0) {
+    await router.push({
+      name: 'player',
+      params: { songId: player.current?.id ?? now.id },
+      query: { queue: '1' },
+      state: { [PLAYER_ORIGIN_KEY]: router.currentRoute.value.fullPath }
+    })
+    return
+  }
+  restoreScroll(Math.max(0, position * ROW_HEIGHT - Math.floor(listHeight.value / 2)))
+  void loadVisiblePages()
 }
 
 // ============ 多选批量操作 ============
 const selectedKeys = ref<Set<string>>(new Set())
 const anchorIndex = ref(-1)
 const selectedCount = computed(() => selectedKeys.value.size)
-const selectedItems = computed(() =>
-  tracks.value.filter((t) => selectedKeys.value.has(getMusicItemKey(t)))
-)
+const selectionItems = shallowRef(new Map<string, MusicItem>())
+const selectedItems = computed(() => [...selectionItems.value.values()])
 function isSelected(item: MusicItem): boolean {
   return selectedKeys.value.has(getMusicItemKey(item))
 }
 function clearSelection(): void {
   selectedKeys.value = new Set()
+  selectionItems.value = new Map()
   anchorIndex.value = -1
+  ++actionGeneration
 }
 /**
  * 行点击（对齐 LX handleSelectData）：
@@ -218,27 +448,37 @@ function clearSelection(): void {
  * - Ctrl/Cmd+单击：切换该曲选中，并把它设为区间锚点。
  * - Shift+单击：以锚点为端点做区间选中（替换现有选择）。
  */
-function onRowSelect(e: MouseEvent, index: number): void {
-  const list = filteredTracks.value
+async function onRowSelect(e: MouseEvent, index: number, item: MusicItem): Promise<void> {
+  const action = ++actionGeneration
   if (e.shiftKey) {
     if (selectedKeys.value.size && anchorIndex.value >= 0) {
       if (anchorIndex.value !== index) {
         const [a, b] = [anchorIndex.value, index].sort((x, y) => x - y)
-        const next = new Set<string>()
-        for (let i = a; i <= b; i++) next.add(getMusicItemKey(list[i]))
-        selectedKeys.value = next
+        let range = await readTrackRange(a, b + 1).catch(() => null)
+        if (!range && action === actionGeneration) {
+          await loadTracks()
+          range = await readTrackRange(a, b + 1).catch(() => null)
+        }
+        if (range && action === actionGeneration) {
+          selectionItems.value = new Map(range.map((song) => [getMusicItemKey(song), song]))
+          selectedKeys.value = new Set(selectionItems.value.keys())
+        } else if (action === actionGeneration) {
+          showToast('列表已变化，请重新选择')
+        }
       }
     } else {
-      selectedKeys.value = new Set([getMusicItemKey(list[index])])
+      selectionItems.value = new Map([[getMusicItemKey(item), item]])
+      selectedKeys.value = new Set(selectionItems.value.keys())
       anchorIndex.value = index
     }
   } else if (e.ctrlKey || e.metaKey) {
     anchorIndex.value = index
-    const key = getMusicItemKey(list[index])
-    const next = new Set(selectedKeys.value)
+    const key = getMusicItemKey(item)
+    const next = new Map(selectionItems.value)
     if (next.has(key)) next.delete(key)
-    else next.add(key)
-    selectedKeys.value = next
+    else next.set(key, item)
+    selectionItems.value = next
+    selectedKeys.value = new Set(next.keys())
   } else if (selectedKeys.value.size) {
     clearSelection()
   }
@@ -246,7 +486,9 @@ function onRowSelect(e: MouseEvent, index: number): void {
 
 function playSelected(): void {
   const items = selectedItems.value
-  if (items.length) player.playItem(items[0], items, { source: playSource() })
+  if (!items.length) return
+  ++actionGeneration
+  player.playPlaylist(items, 0, preferredPlaybackSource.value, playSource())
 }
 async function removeSelected(): Promise<void> {
   const s = selection.value
@@ -366,7 +608,12 @@ const menuItems = computed<MenuItem[]>(() => {
     { key: 'enrichLocal', label: '补全本地信息', icon: 'refresh' },
     { key: 'cleanupLocalNames', label: '清理 KUNYIN__ 文件名', icon: 'edit' },
     { key: 'healthLocal', label: '查重与健康检查', icon: 'search' },
-    { key: 'undoCleanupLocal', label: '撤销上次文件名清理', icon: 'undo', disabled: !lastCleanupOperation.value },
+    {
+      key: 'undoCleanupLocal',
+      label: '撤销上次文件名清理',
+      icon: 'undo',
+      disabled: !lastCleanupOperation.value
+    },
     { key: 'addById', label: '通过 ID / MID 添加歌曲', icon: 'plus' },
     { key: 'update', label: '更新', icon: 'refresh', divider: true, disabled: !remote },
     { key: 'detail', label: '歌单详情页', icon: 'library', disabled: !remote },
@@ -387,7 +634,7 @@ async function onMenuSelect(key: string): Promise<void> {
   if (!p) return
   if (key === 'play') {
     await selectLocal(p)
-    playAll()
+    if (selectedKey.value === `local:${p.id}`) playAll()
   } else if (key === 'rename') {
     void startRename(p)
   } else if (key === 'sort') {
@@ -470,7 +717,12 @@ async function cleanupLocalNames(p: LocalPlaylist): Promise<void> {
     .map((entry) => `${entry.oldPath} → ${entry.newPath}`)
     .join('\n')
   const suffix = changes.length > 5 ? `\n……另有 ${changes.length - 5} 项` : ''
-  if (!window.confirm(`将预览中的 ${changes.length} 个文件改名，冲突 ${conflicts.length} 项跳过。\n\n${preview}${suffix}\n\n继续？`)) return
+  if (
+    !window.confirm(
+      `将预览中的 ${changes.length} 个文件改名，冲突 ${conflicts.length} 项跳过。\n\n${preview}${suffix}\n\n继续？`
+    )
+  )
+    return
   const result = await api.library.localCleanupApply(p.id, plan).catch(() => null)
   if (!result) return
   lastCleanupOperation.value = result.operationId
@@ -482,14 +734,18 @@ async function undoCleanupLocal(): Promise<void> {
   const result = await api.library.localCleanupUndo(lastCleanupOperation.value).catch(() => null)
   if (!result) return
   if (!result.failed.length) lastCleanupOperation.value = ''
-  showToast(`已撤销 ${result.moved} 项${result.failed.length ? `，失败 ${result.failed.length} 项` : ''}`)
+  showToast(
+    `已撤销 ${result.moved} 项${result.failed.length ? `，失败 ${result.failed.length} 项` : ''}`
+  )
 }
 
 async function healthLocal(p: LocalPlaylist): Promise<void> {
   const result = await api.library.localHealth(p.id).catch(() => null)
   if (!result) return
   const duplicateText = result.duplicateGroups.length
-    ? result.duplicateGroups.map((group) => `${group.paths.join('、')}（${group.bytes} B）`).join('\n')
+    ? result.duplicateGroups
+        .map((group) => `${group.paths.join('、')}（${group.bytes} B）`)
+        .join('\n')
     : '无同大小且 SHA-256 相同的文件'
   const probeText = result.probeFailures.length
     ? `\n\n元数据探测失败（不是完整音频损坏结论）：\n${result.probeFailures.join('\n')}`
@@ -578,9 +834,14 @@ async function onDrop(target: LocalPlaylist): Promise<void> {
   dragId.value = null
   dragOverId.value = null
   if (from == null || from === target.id) return
+  const fromIndex = customPlaylists.value.findIndex((p) => p.id === from)
   const targetIndex = customPlaylists.value.findIndex((p) => p.id === target.id)
   if (targetIndex < 0) return
-  await library.movePlaylist(from, targetIndex)
+  // 主进程 movePlaylist 先 splice 掉源项、再按 targetIndex 插入：往下拖时源项移除会让
+  // 目标前移一位，不修正就落到目标之后（[A,B,C,D] 把 A 拖到 C 上得 [B,C,A,D]）。
+  // 往上拖时源项在目标之后，摘除不影响目标下标，原样传。
+  const insertIndex = fromIndex >= 0 && fromIndex < targetIndex ? targetIndex - 1 : targetIndex
+  await library.movePlaylist(from, insertIndex)
 }
 function onDragEnd(): void {
   dragId.value = null
@@ -614,6 +875,9 @@ onMounted(async () => {
   if (!selection.value && favorites.value) void selectLocal(favorites.value)
 })
 onUnmounted(() => {
+  ++generation
+  ++actionGeneration
+  clearTimeout(searchTimer)
   accountUnsub?.()
   libraryUnsub?.()
 })
@@ -764,6 +1028,27 @@ onUnmounted(() => {
     <section class="detail">
       <div v-if="!selection" class="detail-empty">选择左侧列表查看歌曲</div>
       <template v-else>
+        <div class="playlist-playback">
+          <button
+            type="button"
+            class="play-all pressable"
+            :disabled="!totalTracks || loadingTracks || !!trackError"
+            @click="playAll"
+          >
+            <AppIcon name="play" :size="14" />
+            <span>播放全部</span>
+          </button>
+          <div class="playback-source">
+            <label for="playlist-playback-source">播放音源</label>
+            <BaseSelect
+              id="playlist-playback-source"
+              class="source-select"
+              :model-value="preferredPlaybackSource ?? 'original'"
+              :list="playlistSourceOptions"
+              @update:model-value="setPreferredPlaybackSource"
+            />
+          </div>
+        </div>
         <!-- 列头 -->
         <div class="track-head">
           <div class="th num"></div>
@@ -817,24 +1102,40 @@ onUnmounted(() => {
         <div v-if="searchOpen" class="search-row">
           <AppIcon name="search" :size="14" />
           <input v-model="searchText" placeholder="搜索当前列表内歌曲" autofocus />
-          <span class="search-count">{{ filteredTracks.length }} 首</span>
+          <span class="search-count">{{ totalTracks }} 首</span>
         </div>
 
-        <div v-if="loadingTracks" class="detail-hint">加载中…</div>
-        <div v-else-if="!filteredTracks.length" class="detail-hint">
+        <div v-if="trackError" class="detail-hint" role="alert">
+          {{ trackError }}
+          <button class="head-tool pressable" title="重试" @click="loadTracks">
+            <AppIcon name="refresh" :size="14" />
+          </button>
+        </div>
+        <div v-else-if="loadingTracks" class="detail-hint">加载中…</div>
+        <div v-else-if="!totalTracks" class="detail-hint">
           {{ searchText ? '没有匹配的歌曲' : '这个列表还没有歌曲' }}
         </div>
-        <div v-else ref="trackListEl" class="track-list scroll">
-          <SongRow
-            v-for="(t, i) in filteredTracks"
-            :key="getMusicItemKey(t)"
-            :item="t"
-            :index="i"
-            :active="isActive(t)"
-            :selected="isSelected(t)"
-            :removable-from="selection.kind === 'local' ? selection.id : undefined"
-            @play="play(t)"
-            @select="onRowSelect($event, i)"
+        <div v-else ref="trackListEl" class="track-list scroll" @scroll.passive="readScroll">
+          <div :style="{ height: `${windowStart * ROW_HEIGHT}px` }" aria-hidden="true" />
+          <div
+            v-for="{ item, index } in visibleRows"
+            :key="item ? getMusicItemKey(item) : index"
+            class="virtual-song-row"
+          >
+            <SongRow
+              v-if="item"
+              :item="item"
+              :index="index"
+              :active="isActive(item)"
+              :selected="isSelected(item)"
+              :removable-from="selection.kind === 'local' ? selection.id : undefined"
+              @play="play(item)"
+              @select="onRowSelect($event, index, item)"
+            />
+          </div>
+          <div
+            :style="{ height: `${(totalTracks - windowEnd) * ROW_HEIGHT}px` }"
+            aria-hidden="true"
           />
         </div>
 
@@ -1065,6 +1366,46 @@ onUnmounted(() => {
   color: var(--color-font-label);
 }
 
+.playlist-playback,
+.playback-source {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.playlist-playback {
+  flex: none;
+  gap: 8px 16px;
+  padding: 12px 16px 8px;
+}
+.play-all {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--form-radius);
+  background: var(--color-primary-background);
+  color: var(--color-primary-font);
+  font-weight: 600;
+  font-size: 12px;
+}
+.play-all:hover:not(:disabled) {
+  background: var(--color-primary-background-hover);
+}
+.play-all:disabled {
+  cursor: default;
+  opacity: 0.5;
+}
+.playback-source {
+  color: var(--color-font-label);
+  font-size: 12px;
+}
+.source-select {
+  min-width: 116px;
+  height: 32px;
+}
+
 /* ---------- 列头（LX 表格式） ---------- */
 .track-head {
   flex: none;
@@ -1169,6 +1510,11 @@ onUnmounted(() => {
   flex: 1;
   min-height: 0;
   padding: 6px 16px 16px;
+  overflow-anchor: none;
+}
+.virtual-song-row {
+  height: 66px;
+  display: flow-root;
 }
 
 /* ---------- 批量操作栏 ---------- */

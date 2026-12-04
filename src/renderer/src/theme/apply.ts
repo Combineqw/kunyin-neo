@@ -10,6 +10,7 @@ import {
 } from './themes'
 import { applyComfort, type ComfortLevel } from './comfort'
 import { getSeasonalAuroraThemeId, SEASONAL_AURORA_AUTO_ID } from './seasons'
+import { seasonalSceneStyles } from './seasonalScenes'
 
 const STYLE_ID = 'theme-vars'
 
@@ -37,24 +38,33 @@ let currentId = 'green'
 let currentLightId = 'green'
 let currentDarkId = 'black'
 let customThemes: ThemeDef[] = []
+let customThemeSettings = ''
 let comfortLevel: ComfortLevel = 'standard'
-let hasAppliedTheme = false
-let themeTransitionTimer: ReturnType<typeof setTimeout> | undefined
+let appliedTheme: ThemeDef | undefined
+let appliedComfort: ComfortLevel | undefined
 
 let currentThemeFps: number | null = null
+let requestedMotionProfile = ''
+let motionRequest = 0
 
 export function setThemeFps(fps: number | null): void {
+  if (currentThemeFps === fps) return
   currentThemeFps = fps
-  if (hasAppliedTheme && currentId) {
-    applyNativeMotionProfile(resolve(currentId).id)
-  }
+  const root = document.documentElement
+  root.classList.toggle('static-aurora', fps === 0)
+  if (fps !== null && fps > 0) root.style.setProperty('--aurora-fps', String(Math.round(fps)))
+  else root.style.removeProperty('--aurora-fps')
 }
 
 function applyNativeMotionProfile(themeId: string): void {
+  const key = JSON.stringify([themeId, reducedMotionQuery.matches, currentThemeFps])
+  if (requestedMotionProfile === key) return
+  requestedMotionProfile = key
+  const request = ++motionRequest
   void window.api.theme
     .motionProfile(themeId, reducedMotionQuery.matches, currentThemeFps)
     .then((profile) => {
-      if (!profile || document.documentElement.dataset.theme !== themeId) return
+      if (request !== motionRequest || !profile) return
       const root = document.documentElement
       root.style.setProperty('--aurora-motion-blur', `${profile.blurPx}px`)
       root.style.setProperty('--aurora-motion-opacity', String(profile.opacity))
@@ -63,7 +73,9 @@ function applyNativeMotionProfile(themeId: string): void {
       root.style.setProperty('--anim-dur-aurora', primaryDuration ? `${primaryDuration}ms` : '14s')
       root.classList.toggle('native-theme-motion', profile.enabled)
     })
-    .catch(() => {})
+    .catch(() => {
+      if (request === motionRequest) requestedMotionProfile = ''
+    })
 }
 
 function resolve(id: string): ThemeDef {
@@ -85,27 +97,24 @@ function resolve(id: string): ThemeDef {
 
 /** 应用主题。id 可为具体主题 id 或 'auto'（跟随系统深浅）。 */
 export function applyTheme(id: string, lightId = currentLightId, darkId = currentDarkId): void {
-  if (hasAppliedTheme) {
-    document.documentElement.classList.add('theme-transition')
-    if (themeTransitionTimer) clearTimeout(themeTransitionTimer)
-    themeTransitionTimer = setTimeout(() => {
-      document.documentElement.classList.remove('theme-transition')
-    }, 280)
-  }
   currentId = id
   currentLightId = lightId
   currentDarkId = darkId
   const theme = resolve(id)
-  // 亮度档位在最后一步统一后处理，覆盖内置与自定义主题
-  setThemeVars(applyComfort(buildThemeColors(theme), comfortLevel, theme.isDark))
-  document.documentElement.classList.toggle('theme-dark', theme.isDark)
-  // 已解析的具体主题 id（'auto' 已在 resolve 里落到真实主题）。
-  // CSS 侧据此把极光装饰限定在 aurora_* 主题上：html[data-theme^='aurora']。
-  // 写具体 id 而不是写一个 has-aurora 布尔类，是为了让将来按单个主题微调也够用。
-  document.documentElement.dataset.theme = theme.id
-  document.documentElement.classList.toggle('seasonal-theme', id === SEASONAL_AURORA_AUTO_ID)
+  const root = document.documentElement
+  if (theme !== appliedTheme || comfortLevel !== appliedComfort) {
+    const colors = applyComfort(buildThemeColors(theme), comfortLevel, theme.isDark)
+    const scene = theme.isCustom ? undefined : seasonalSceneStyles(theme.id)
+    setThemeVars({ ...colors, ...scene })
+    root.classList.toggle('theme-dark', theme.isDark)
+    root.classList.toggle('aurora-tonal', Boolean(colors['--aurora-field']))
+    root.classList.toggle('seasonal-scene', Boolean(scene))
+    if (root.dataset.theme !== theme.id) root.dataset.theme = theme.id
+    appliedTheme = theme
+    appliedComfort = comfortLevel
+  }
+  root.classList.toggle('seasonal-theme', id === SEASONAL_AURORA_AUTO_ID)
   applyNativeMotionProfile(theme.id)
-  hasAppliedTheme = true
 }
 
 /** 记录界面亮度档位。只写状态不重放——调用方紧接着会 applyTheme，
@@ -116,6 +125,9 @@ export function setComfortLevel(level: ComfortLevel): void {
 
 /** 同步用户自定义主题列表（settings.appearance.customThemes 变更时调用） */
 export function setCustomThemes(configs: CustomThemeConfig[]): void {
+  const serialized = JSON.stringify(configs)
+  if (serialized === customThemeSettings) return
+  customThemeSettings = serialized
   customThemes = configs.map(customToThemeDef)
 }
 

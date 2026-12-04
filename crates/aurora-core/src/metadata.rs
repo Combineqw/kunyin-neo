@@ -6,6 +6,7 @@
 //! the same camelCase field names used by `src/main/tag/meta.ts` and the
 //! scanner DTOs.
 
+use std::collections::HashSet;
 use std::path::Path;
 
 use lofty::config::WriteOptions;
@@ -102,15 +103,27 @@ fn track_number(tag: &Tag) -> Option<u32> {
         .and_then(|value| value.trim().parse::<u32>().ok())
 }
 
+/// 保序去重：保留每个艺人第一次出现的位置。
+///
+/// `Vec::dedup` 只比较相邻元素，`["A", "B", "A"]` 会原样留下 "A、B、A"；
+/// 多值标签里重复的通常是同一个艺人被不同 tag 键各写了一遍，位置并不相邻。
+fn dedup_artists(artists: Vec<String>) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    artists
+        .into_iter()
+        .filter(|artist| seen.insert(artist.clone()))
+        .collect()
+}
+
 fn from_tag(tag: &Tag, duration: Option<u64>) -> AudioMetadata {
-    let mut artists: Vec<String> = tag
+    let artists: Vec<String> = tag
         .get_strings(&ItemKey::TrackArtist)
         .chain(tag.get_strings(&ItemKey::TrackArtists))
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(ToOwned::to_owned)
         .collect();
-    artists.dedup();
+    let artists = dedup_artists(artists);
     let artist = (!artists.is_empty()).then(|| artists.join("、"));
     let lyrics = first_non_empty(tag.get_strings(&ItemKey::Lyrics));
 
@@ -184,7 +197,7 @@ fn writable_extension(path: &Path) -> bool {
         .map(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "mp3" | "flac" | "ogg" | "opus"
+                "mp3" | "flac" | "ogg" | "opus" | "m4a"
             )
         })
         .unwrap_or(false)
@@ -283,6 +296,23 @@ mod tests {
     use lofty::tag::{Tag, TagType};
 
     #[test]
+    fn dedups_artists_preserving_first_seen_order() {
+        // 相邻去重（Vec::dedup）对 "A","B","A" 无效，这里锁住保序去重语义。
+        assert_eq!(
+            dedup_artists(vec![
+                "A".to_string(),
+                "B".to_string(),
+                "A".to_string(),
+                "C".to_string(),
+                "B".to_string(),
+            ]),
+            vec!["A".to_string(), "B".to_string(), "C".to_string()]
+        );
+        assert_eq!(dedup_artists(vec!["A".to_string()]), vec!["A".to_string()]);
+        assert!(dedup_artists(Vec::new()).is_empty());
+    }
+
+    #[test]
     fn extracts_music_meta_shape_and_replaygain() {
         let mut tag = Tag::new(TagType::VorbisComments);
         tag.insert_text(ItemKey::TrackTitle, "  Song  ".into());
@@ -366,6 +396,37 @@ mod tests {
             assert_eq!(parsed.track_number, metadata.track_number);
             assert_eq!(parsed.lyrics.as_deref(), metadata.lyrics.as_deref());
             std::fs::remove_file(output).expect("remove metadata fixture copy");
+        }
+    }
+
+    #[test]
+    fn writes_m4a_lyrics_and_preserves_the_audio_container() {
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures");
+        for codec in ["aac", "alac"] {
+            let fixture = fixture_root.join(format!("synthetic-clear-{codec}.m4a"));
+            let output = std::env::temp_dir().join(format!(
+                "aurora-core-write-{}-{codec}.m4a",
+                std::process::id()
+            ));
+            std::fs::copy(fixture, &output).expect("copy synthetic M4A");
+            let duration = Probe::open(&output)
+                .unwrap()
+                .read()
+                .unwrap()
+                .properties()
+                .duration();
+            let metadata = AudioMetadata {
+                title: Some("合成样本".to_owned()),
+                lyrics: Some("[00:00.000]<00:00.000>Hi<00:00.050>".to_owned()),
+                ..AudioMetadata::default()
+            };
+            assert!(write_audio_tags(&output, &metadata).unwrap());
+            let parsed = read_audio_tags(&output).unwrap().unwrap();
+            assert_eq!(parsed.title, metadata.title);
+            assert_eq!(parsed.lyrics, metadata.lyrics);
+            let tagged = Probe::open(&output).unwrap().read().unwrap();
+            assert_eq!(tagged.properties().duration(), duration);
+            std::fs::remove_file(output).expect("remove synthetic M4A copy");
         }
     }
 }

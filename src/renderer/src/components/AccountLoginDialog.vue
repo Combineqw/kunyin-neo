@@ -20,6 +20,9 @@ const busy = ref(false)
 let wyTimer: ReturnType<typeof setInterval> | null = null
 let qqUnsub: (() => void) | null = null
 let qqActive = false
+// 卸载标记：父组件用 v-if 控制本组件，点开立刻关就会在二维码流程的 await 期间卸载，
+// 此时 wyTimer 还是 null、clearWy 清不到，await 恢复后照样建 interval → 永久轮询。
+let disposed = false
 
 function clearWy(): void {
   if (wyTimer) {
@@ -41,11 +44,14 @@ async function startWyQR(): Promise<void> {
   qrImage.value = ''
   statusText.value = '正在生成二维码…'
   const info = await api.account.wyQrCreate()
+  if (disposed) return
   if (!info) {
     statusText.value = '二维码生成失败，请重试'
     return
   }
   qrImage.value = await QRCode.toDataURL(info.url, { width: 220, margin: 1 })
+  // 二维码生成完就卸载：此时还没建 interval，直接放弃即可，不能让轮询在组件之外活下来。
+  if (disposed) return
   statusText.value = '请使用网易云音乐 App 扫码'
   wyTimer = setInterval(async () => {
     const r = await api.account.wyQrPoll(info.unikey)
@@ -66,6 +72,7 @@ async function startWyQR(): Promise<void> {
 
 async function startQqQR(): Promise<void> {
   await clearQq()
+  if (disposed) return
   qrImage.value = ''
   statusText.value = '正在生成二维码…'
   qqUnsub = api.account.onQQEvent((e: QQQRStatusEvent) => {
@@ -85,6 +92,13 @@ async function startQqQR(): Promise<void> {
     }
   })
   const info = await api.account.qqQrStart()
+  if (disposed) {
+    // 主进程扫码会话已经建立：先标记成活动态再走统一清理，否则 clearQq 只退订事件，
+    // 会话永远停不下来。info 为空时没有会话可停，clearQq 只做退订。
+    qqActive = !!info
+    await clearQq()
+    return
+  }
   if (!info) {
     statusText.value = '二维码生成失败，请重试'
     await clearQq()
@@ -129,6 +143,7 @@ async function saveKg(): Promise<void> {
 }
 
 onBeforeUnmount(() => {
+  disposed = true
   clearWy()
   void clearQq()
 })

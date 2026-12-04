@@ -5,7 +5,7 @@
  * 置顶刷新、任务栏切换、位置尺寸持久化与屏幕边界限制；歌词渲染继续使用坤音的
  * music-lyric-player 动画栈。
  */
-import { BrowserWindow, ipcMain, screen, type Rectangle } from 'electron'
+import { BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
 import { IpcChannels, type AppSettings, type DesktopLyricState, type MiniPlayerCommand } from '@common'
@@ -13,6 +13,7 @@ import { getSettings, updateSettings } from '../../store/settings'
 import { getMainWindow } from '../../windows/main'
 import { appEvent } from '../../core/events'
 import { sendToAllRenderers } from '../../ipc/helpers'
+import { installWindowBoundary } from '../../windows/navigation-guard'
 
 let lyricWindow: BrowserWindow | null = null
 /** 最近一次状态，新窗口打开时立即回灌 */
@@ -171,6 +172,19 @@ function createLyricWindow(): BrowserWindow {
     }
   })
 
+  // 导航边界：本窗口加载同源本地页面，页面内跳转/服务端重定向一律默认拒绝，
+  // 外链只放行 http/https 并交给系统浏览器（原先这里没有任何 window.open 守卫）。
+  installWindowBoundary(win, {
+    windowLabel: 'desktop-lyric',
+    isDev: is.dev,
+    devServerUrl: process.env['ELECTRON_RENDERER_URL'] ?? null,
+    rendererRoot: join(__dirname, '../renderer'),
+    openExternal: (url: string): Promise<void> => shell.openExternal(url),
+    onDiagnostic: (event: string, details: Record<string, unknown>): void => {
+      console.error('[desktop-lyric]', event, details)
+    }
+  })
+
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
     // 修复: 独立窗口加载失败会 reject；显式记录以避免未处理 Promise 拒绝。
     void win.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/desktop-lyrics.html`).catch((error) => {
@@ -270,7 +284,14 @@ export function registerDesktopLyricModule(): void {
     }
   })
 
-  // 保留独立锁定通道兼容旧歌词窗；新工具栏也会直接更新 settings。
+  ipcMain.on(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, (event, value: unknown) => {
+    if (event.sender !== getMainWindow()?.webContents || !lyricWindow || lyricWindow.isDestroyed())
+      return
+    if (value !== null && (typeof value !== 'number' || !Number.isFinite(value))) return
+    const opacity = value === null ? null : Math.max(10, Math.min(100, value))
+    lyricWindow.webContents.send(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, opacity)
+  })
+
   ipcMain.on(IpcChannels.DESKTOP_LYRIC_SET_LOCK, (_e, locked: boolean) => {
     commitLyricSettings({ desktopLocked: locked })
   })

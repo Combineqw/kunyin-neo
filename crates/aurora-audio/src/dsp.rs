@@ -156,9 +156,7 @@ impl BiquadFilter {
     }
 
     pub fn reset_state(&mut self) {
-        for s in &mut self.state {
-            *s = [0.0, 0.0];
-        }
+        self.state.fill([0.0, 0.0]);
     }
 
     pub fn ensure_channels(&mut self, channels: u16) {
@@ -203,8 +201,8 @@ impl EqualizerDsp {
             } else {
                 FilterType::Peaking
             };
-            // Q = 1.414 for 1-octave bandwidth
-            let q = 1.41421356;
+            // Q = sqrt(2) for 1-octave bandwidth
+            let q = std::f64::consts::SQRT_2;
             bands.push(BiquadFilter::new(filter_type, freq, sample_rate, q, 0.0, channels));
         }
         Self {
@@ -525,6 +523,81 @@ mod tests {
 
         // +6 dB means roughly 4x power boost
         assert!(boosted_energy > orig_energy * 2.5);
+    }
+
+    #[test]
+    fn equalizer_reset_clears_filter_history() {
+        let mut used = EqualizerDsp::new(48_000, 1);
+        used.set_band_gain(5, 6.0);
+        let mut history: Vec<f32> = (0..512)
+            .map(|i| (2.0 * PI * 1000.0 * i as f64 / 48_000.0).sin() as f32)
+            .collect();
+        used.process_interleaved(&mut history);
+        used.reset_state();
+
+        let mut fresh = EqualizerDsp::new(48_000, 1);
+        fresh.set_band_gain(5, 6.0);
+        let mut after_reset = [0.25_f32];
+        let mut from_fresh = after_reset;
+        used.process_interleaved(&mut after_reset);
+        fresh.process_interleaved(&mut from_fresh);
+
+        assert_eq!(after_reset, from_fresh);
+    }
+
+    #[test]
+    fn native_pipeline_applies_eq_to_interleaved_pcm_and_leaves_off_band_neutral() {
+        fn process_rms(freq_hz: f64, eq_enabled: bool) -> f64 {
+            let sample_rate = 48_000;
+            let channels = 2usize;
+            let format = PcmFormat {
+                sample_rate,
+                channels: channels as u16,
+            };
+            let mut gains = [0.0; EQ_BAND_COUNT];
+            gains[5] = 6.0;
+            let mut pipeline = NativeDspPipeline::new(
+                format,
+                DspPipelineConfig {
+                    eq_enabled,
+                    eq_gains_db: gains,
+                    limiter_enabled: false,
+                    ..Default::default()
+                },
+            );
+            let frame_count = sample_rate as usize;
+            let mut pcm = Vec::with_capacity(frame_count * channels);
+            for frame in 0..frame_count {
+                let sample =
+                    (2.0 * PI * freq_hz * frame as f64 / sample_rate as f64).sin() as f32 * 0.1;
+                pcm.extend([sample, sample]);
+            }
+
+            pipeline.process_interleaved(&mut pcm);
+
+            // Ignore filter startup so the assertion measures steady-state response.
+            let stable_samples = &pcm[(sample_rate as usize / 4) * channels..];
+            (stable_samples
+                .iter()
+                .map(|sample| f64::from(*sample).powi(2))
+                .sum::<f64>()
+                / stable_samples.len() as f64)
+                .sqrt()
+        }
+
+        let target_baseline = process_rms(1000.0, false);
+        let target_boosted = process_rms(1000.0, true);
+        assert!(
+            target_boosted / target_baseline > 1.7,
+            "1 kHz band should be audibly boosted, baseline={target_baseline}, boosted={target_boosted}"
+        );
+
+        let off_band_baseline = process_rms(100.0, false);
+        let off_band_processed = process_rms(100.0, true);
+        assert!(
+            (off_band_processed / off_band_baseline - 1.0).abs() < 0.01,
+            "1 kHz band should leave 100 Hz nearly unchanged, baseline={off_band_baseline}, processed={off_band_processed}"
+        );
     }
 
     #[test]

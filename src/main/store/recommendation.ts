@@ -14,8 +14,6 @@ interface RecommendationRow {
   source: string
   song_json: string
   tags_json: string | null
-  genre: string | null
-  bpm: number | null
   play_count: number
   completion_count: number
   skip_count: number
@@ -47,7 +45,7 @@ function parseTags(value: string | null): string[] {
 export function queryRecommendationSongs(limit = 5000): RecommendationSong[] {
   const rows = getDb()
     .prepare(
-      `SELECT s.song_id, s.source, s.song_json, m.tags_json, m.genre, m.bpm,
+      `SELECT s.song_id, s.source, s.song_json, m.tags_json,
               COALESCE(stats.play_count, 0) AS play_count,
               COALESCE(stats.completion_count, 0) AS completion_count,
               COALESCE(stats.skip_count, 0) AS skip_count,
@@ -83,8 +81,6 @@ export function queryRecommendationSongs(limit = 5000): RecommendationSong[] {
       source: item.type,
       songId: item.id,
       tags: parseTags(row.tags_json ?? JSON.stringify(item.tags ?? [])),
-      genre: row.genre ?? undefined,
-      bpm: row.bpm ?? undefined,
       playCount: row.play_count,
       completionCount: row.completion_count,
       skipCount: row.skip_count,

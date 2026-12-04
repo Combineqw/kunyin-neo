@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { closeSync, existsSync, openSync, readSync, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { randomBytes } from 'node:crypto'
 import type { NativeAudioSnapshot } from '@common'
@@ -22,6 +22,36 @@ import {
   type NativeDspPipelineConfig,
   type NativeSinkSnapshot
 } from '../native/bridge-runtime.js'
+
+/** 单个本地音轨的读取上限：避免一次性把整首无损文件读进内存 */
+export const MAX_LOCAL_TRACK_BYTES = 256 * 1024 * 1024
+const LOCAL_READ_CHUNK_BYTES = 4 * 1024 * 1024
+
+/**
+ * 分块把本地文件写进原生 StreamCache，避免 readFileSync 一次性占用整首文件的内存。
+ * 任一分块写入失败都会抛出，由调用方负责关闭已创建的缓存。
+ */
+function streamLocalFileIntoCache(filePath: string, cacheId: string, size: number): void {
+  const fd = openSync(filePath, 'r')
+  try {
+    const chunk = Buffer.allocUnsafe(Math.min(LOCAL_READ_CHUNK_BYTES, Math.max(size, 1)))
+    let offset = 0
+    while (offset < size) {
+      const want = Math.min(chunk.length, size - offset)
+      const read = readSync(fd, chunk, 0, want, offset)
+      if (read <= 0) {
+        throw new Error(`读取文件在偏移 ${offset} 处提前结束`)
+      }
+      const written = nativeStreamCacheWriteChunk(cacheId, offset, chunk.subarray(0, read))
+      if (written < read) {
+        throw new Error(`写入流缓存失败（偏移 ${offset}，期望 ${read} 字节，实际 ${written}）`)
+      }
+      offset += read
+    }
+  } finally {
+    closeSync(fd)
+  }
+}
 
 export interface LoadTrackOptions {
   filePath?: string
@@ -92,15 +122,29 @@ export class NativePlayerOrchestrator {
           containerHint = ext
         }
         const fileStat = statSync(options.filePath)
-        const fileBuf = readFileSync(options.filePath)
+        if (!fileStat.isFile()) {
+          return { ok: false, error: `不是有效的音频文件: ${options.filePath}` }
+        }
+        if (fileStat.size > MAX_LOCAL_TRACK_BYTES) {
+          return {
+            ok: false,
+            error: `音频文件过大（${fileStat.size} 字节，上限 ${MAX_LOCAL_TRACK_BYTES}）`
+          }
+        }
         cacheId = `local_cache_${randomBytes(6).toString('hex')}`
-        ownsCache = true
 
         const cacheCapacity = Math.max(fileStat.size, 8 * 1024 * 1024)
-        nativeStreamCacheCreate(cacheId, cacheCapacity, null)
-        nativeStreamCacheWriteChunk(cacheId, 0, fileBuf)
+        if (!nativeStreamCacheCreate(cacheId, cacheCapacity, null)) {
+          throw new Error('创建流缓存失败')
+        }
+        // 只有创建成功才认领：否则 catch 分支会去关一个从未存在的缓存。
+        ownsCache = true
+        streamLocalFileIntoCache(options.filePath, cacheId, fileStat.size)
         nativeStreamCacheSetTotalLength(cacheId, fileStat.size)
       } catch (err: unknown) {
+        if (ownsCache && cacheId) {
+          nativeStreamCacheClose(cacheId)
+        }
         return { ok: false, error: `读取本地音频文件失败: ${(err as Error).message}` }
       }
     }
@@ -265,9 +309,9 @@ export class NativePlayerOrchestrator {
     }
     if (this.ownsCache && this.currentCacheId) {
       nativeStreamCacheClose(this.currentCacheId)
-      this.currentCacheId = null
-      this.ownsCache = false
     }
+    this.currentCacheId = null
+    this.ownsCache = false
   }
 
   /**
@@ -275,6 +319,10 @@ export class NativePlayerOrchestrator {
    */
   public isActive(): boolean {
     return this.currentSinkId !== null
+  }
+
+  public usesCache(cacheId: string): boolean {
+    return this.currentCacheId === cacheId
   }
 }
 

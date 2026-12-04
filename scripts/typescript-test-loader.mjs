@@ -13,13 +13,17 @@ export async function resolve(specifier, context, nextResolve) {
     return await nextResolve(specifier, context)
   } catch (error) {
     if (!specifier.startsWith('.') || !context.parentURL) throw error
-    for (const suffix of ['.ts', '/index.ts']) {
+    // Material Color Utilities 0.4 includes extensionless JavaScript imports.
+    const suffixes = context.parentURL.includes('/node_modules/@material/material-color-utilities/')
+      ? ['.js']
+      : ['.ts', '/index.ts']
+    for (const suffix of suffixes) {
       const candidate = new URL(`${specifier}${suffix}`, context.parentURL)
       try {
         await access(fileURLToPath(candidate))
         return { url: candidate.href, shortCircuit: true }
       } catch {
-        // Continue with the next compatible TypeScript candidate.
+        // Continue with the next compatible candidate.
       }
     }
     throw error

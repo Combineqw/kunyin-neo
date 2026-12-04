@@ -6,6 +6,7 @@
  */
 import iconv from 'iconv-lite'
 import type { Lyric } from '@common'
+import { ttmlToElrc } from '../../lyric/ttmlElrc'
 
 const timeFieldExp = /^(?:\[[\d:.]+\])+/g
 const timeExp = /\d{1,3}(:\d{1,3}){0,2}(?:\.\d{1,3})/g
@@ -80,6 +81,14 @@ export function buildLyrics(
   downloadTlrc: boolean,
   downloadRlrc: boolean
 ): string {
+  let inlineAwlrc = downloadAwlrc
+  if (lrcData.ttml) {
+    const body = ttmlToElrc(lrcData.ttml, downloadAwlrc)
+    if (body) {
+      lrcData = { ...lrcData, lrc: body, char: '' }
+      inlineAwlrc = false
+    }
+  }
   if (!lrcData.trans && !lrcData.roma && !lrcData.char) return lrcData.lrc
 
   const lrcTimeLabels = parseLrcTimeLabel(lrcData.lrc)
@@ -91,7 +100,7 @@ export function buildLyrics(
   if (downloadRlrc && lrcData.roma) {
     lrc = lrc.trim() + `\n\n${filterExtendedLyricLabel(lrcTimeLabels, lrcData.roma)}\n`
   }
-  if (downloadAwlrc) {
+  if (inlineAwlrc) {
     const awlrc = buildAwlyric(lrcData)
     if (awlrc) lrc = lrc.trim() + `\n\n${awlrc}\n`
   }

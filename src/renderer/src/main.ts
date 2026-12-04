@@ -53,13 +53,13 @@ if (initialAppearance) {
   applyAnimationPack('ios', { ...DEFAULT_CUSTOM_ANIMATION_PACK })
 }
 
-// 按压弹回的全局委托监听（3 个 window 监听器，不随元件数量增长）
+// 全局委托按压状态，监听器数量与控件数量无关。
 installPressFeedback()
 
 const app = createApp(App).use(createPinia()).use(router)
 
 // 恢复上次停留的页面（在挂载前排队导航，router.isReady 会以它为准）
 const lastRoute = getLastRoute()
-if (lastRoute) void router.replace(lastRoute)
+if (lastRoute && (!location.hash || location.hash === '#/')) void router.replace(lastRoute)
 app.mount('#app')
 document.getElementById('app')?.setAttribute('data-mounted', 'true')

@@ -1,0 +1,16 @@
+[package]
+name = "aurora-source"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Host-neutral bounded LX Music URL-script runtime for KUNYIN Neo"
+
+[dependencies]
+base64 = "0.22"
+md5 = "0.7"
+ring = "0.17"
+rquickjs = { version = "0.14", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["raw_value"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+url = "2.5"

@@ -3,7 +3,7 @@ import { basename, dirname, extname, join } from 'node:path'
 import type { Lyric, MusicItem, MusicSource, LocalMusicItem } from '@common'
 import { EMPTY_LYRIC } from '@common'
 import { getProvider } from '../../providers'
-import { setCachedLyric } from '../../cache/lyricCache'
+import { setCachedLyric, setCachedLyricMiss } from '../../cache/lyricCache'
 import { selectEnrichmentCandidate } from './match'
 import { nativeReadAudioTags } from '../../native/bridge-runtime.js'
 
@@ -126,13 +126,18 @@ export async function completeLocalSong(
 
   let next: LocalMusicItem = { ...item }
   let updated = false
+  let lyricCached = false
   if (!next.album && tags.album) {
     next = { ...next, album: tags.album }
     updated = true
   }
 
   const localLyric = tags.lyrics || readSidecarLyrics(item.filePath)
-  if (localLyric) setCachedLyric(item, { ...EMPTY_LYRIC, lrc: localLyric })
+  // 本地自带歌词时没有回退可跑，直接记成完成，播放时不必再白搜一次
+  if (localLyric) {
+    setCachedLyric(item, { ...EMPTY_LYRIC, lrc: localLyric })
+    lyricCached = true
+  }
 
   const needsRemote = !next.cover || !next.album || !localLyric
   if (needsRemote) {
@@ -148,13 +153,18 @@ export async function completeLocalSong(
       }
       if (!localLyric) {
         const lyric = await deps.getLyric(candidate).catch(() => ({ ...EMPTY_LYRIC }))
-        if (lyricHasContent(lyric)) updated = true
-        // Also store an empty result as a negative cache so offline playback does not retry forever.
-        setCachedLyric(item, lyric)
+        if (lyricHasContent(lyric)) {
+          updated = true
+          setCachedLyric(item, lyric)
+          lyricCached = true
+        }
       }
     }
   }
-  if (!localLyric) setCachedLyric(item, { ...EMPTY_LYRIC })
+  // 这一轮没拿到真词才写负缓存（离线播放别反复重试）。这里只问过原平台、酷狗回退还没跑，
+  // 所以写「待回退」而不是「已完成」；且 setCachedLyricMiss 不会覆盖缓存里已有的真歌词，
+  // 补全不再像旧代码那样在末尾无条件下写一份空词把好词冲掉。
+  if (!lyricCached) setCachedLyricMiss(item)
   return { item: next, updated, skipped: !updated && !localLyric }
 }
 

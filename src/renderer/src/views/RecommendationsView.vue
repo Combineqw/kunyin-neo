@@ -60,7 +60,7 @@ async function saveAsPlaylist(): Promise<void> {
   if (!entries.value.length) return
   const name = `每日推荐 ${new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(generatedAt.value || Date.now())}`
   const playlistId = await library.createPlaylist(name)
-  for (const entry of entries.value) await library.addToPlaylist(playlistId, entry.song.item)
+  await library.addToPlaylistBatch(playlistId, entries.value.map((entry) => entry.song.item))
   window.alert(`已固化为普通歌单「${name}」`)
 }
 

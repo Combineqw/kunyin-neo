@@ -1,8 +1,22 @@
 import { createRequire } from 'node:module'
 import { existsSync } from 'node:fs'
-import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { join, sep } from 'node:path'
 
 type NativeBinding = {
+  lxSourceInspect?(script: string): Promise<string>
+  prepareLibraryIndex?(path: string): Promise<number[]>
+  readLibraryPage?(path: string, playlist: number, query: string, limit: number, offset: number, id?: number, source?: string): Promise<string>
+  lxSourceResolve?(
+    script: string,
+    source: string,
+    musicInfoJson: string,
+    quality: string
+  ): Promise<string>
+  providerParseJooxTrack?(itemJson: string): string
+  providerParseJooxSearchPage?(responseJson: string, page: number, size: number): Promise<string>
+  customSourceBuildHttpRequest?(itemJson: string, quality: string): string
+  customSourceParseHttpResponse?(bytes: Uint8Array, nowMs: number): Promise<string>
   scanDirectory(dir: string): string
   parseTrack(path: string): string
   scanLyrics(dir: string): string
@@ -181,11 +195,8 @@ type NativeBinding = {
     rangeStart?: number | null,
     rangeEnd?: number | null
   ): string
-  networkPlanStreamRange?(
-    startByte: number,
-    totalBytes: number,
-    chunkSize: number
-  ): string
+  networkPlanStreamRange?(startByte: number, totalBytes: number, chunkSize: number): string
+  networkParseContentRange?(header: string): NativeContentRange | null | undefined
   networkValidateProxy?(enable: boolean, host: string, port: number): string
   lyricsParseSyllables?(lrcText: string): string
   lyricsComputeSyllableProgress?(lineJson: string, timeMs: number): string
@@ -198,7 +209,10 @@ type NativeBinding = {
     bgOpacity: number,
     textOpacity: number,
     fontSize: number,
-    isPlaying: boolean
+    isPlaying: boolean,
+    weight: number,
+    shadowOpacity: number,
+    strokeWidth: number
   ): string
   matcherNormalizeMusicText?(text: string): string
   matcherArtistsMatch?(left: string, right: string): boolean
@@ -215,18 +229,11 @@ type NativeBinding = {
     candidateArtist: string,
     candidateDurationMs: number
   ): number
-  matcherRankCandidates?(
-    tagsJson: string,
-    durationMs: number,
-    candidatesJson: string
-  ): string
+  matcherRankCandidates?(tagsJson: string, durationMs: number, candidatesJson: string): string
   downloadSniffAudioExtension?(filePath: string): string | null
   downloadParseFlacQualityTag?(filePath: string): string | null
   downloadNormalizeTitle?(title: string): string
-  downloadSelectAlternativeCandidate?(
-    targetTitle: string,
-    candidatesJson: string
-  ): string | null
+  downloadSelectAlternativeCandidate?(targetTitle: string, candidatesJson: string): string | null
 }
 
 export type NativeAudioDeviceInfo = {
@@ -248,12 +255,14 @@ export type NativeSinkSnapshot = {
   sourceFormat: { sampleRate: number; channels: number } | null
   outputFormat: { sampleRate: number; channels: number }
   queuedFrames: number
+  consumedFrames?: number
   droppedFrames: number
   deviceName: string | null
   dsp: NativeDspPipelineSnapshot
   underflowCount: number
   isVirtual: boolean
   isExclusive: boolean
+  lastError?: string | null
 }
 
 export type NativeDspPipelineConfig = {
@@ -440,11 +449,33 @@ let binding: NativeBinding | null | undefined
 
 function nativeCandidates(): string[] {
   const file = 'aurora-native.win32-x64-msvc.node'
-  return [
-    join(process.resourcesPath, 'assets', file),
-    join(process.cwd(), 'crates', 'aurora-native', file),
-    join(__dirname, '..', '..', 'crates', 'aurora-native', file)
-  ]
+  const candidates: string[] = []
+  // process.resourcesPath 只有 Electron 主进程有；纯 Node（测试、CI）里是 undefined，
+  // join(undefined, ...) 会抛 TypeError，同样从 loadBinding 的 try 之外炸出去。
+  if (typeof process.resourcesPath === 'string') {
+    candidates.push(join(process.resourcesPath, 'assets', file))
+  }
+  candidates.push(join(process.cwd(), 'crates', 'aurora-native', file))
+  // 本文件是 ESM，__dirname 不存在。直接引用会抛 ReferenceError，而这一行在
+  // loadBinding 的 try 之外，于是每次加载都从 nativeCandidates 里炸出去，
+  // 103 个原生入口全部静默退回 TypeScript 兜底。bridge-runtime.js 早已用
+  // typeof 判断规避，这里必须保持一致。
+  const dirname = typeof __dirname === 'string' ? __dirname : dirnameOfImportMeta(import.meta.url)
+  candidates.push(join(dirname, '..', '..', 'crates', 'aurora-native', file))
+  return candidates
+}
+
+/** ESM 下取本文件所在目录，替代 CommonJS 的 __dirname。 */
+function dirnameOfImportMeta(url: string): string {
+  const path = fileURLToPath(url)
+  const cut = path.lastIndexOf(sep)
+  return cut > 0 ? path.slice(0, cut) : path
+}
+
+export function getNativeLibraryIndex(): Required<Pick<NativeBinding, 'prepareLibraryIndex' | 'readLibraryPage'>> | null {
+  const binding = loadBinding()
+  if (!binding?.prepareLibraryIndex || !binding.readLibraryPage) return null
+  return { prepareLibraryIndex: binding.prepareLibraryIndex, readLibraryPage: binding.readLibraryPage }
 }
 
 function loadBinding(): NativeBinding | null {
@@ -460,6 +491,24 @@ function loadBinding(): NativeBinding | null {
   }
   binding = null
   return null
+}
+
+/** LX scripts have no JavaScript/Node fallback: an absent bounded runtime is explicit. */
+export async function nativeLxSourceInspect(script: string): Promise<string> {
+  const call = loadBinding()?.lxSourceInspect
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script)
+}
+
+export async function nativeLxSourceResolve(
+  script: string,
+  source: string,
+  musicInfo: unknown,
+  quality: string
+): Promise<string> {
+  const call = loadBinding()?.lxSourceResolve
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script, source, JSON.stringify(musicInfo), quality)
 }
 
 export function nativeReadSettings(path: string): string | null {
@@ -864,6 +913,66 @@ export function nativeParseKwTrack<T extends object>(item: unknown): T | null {
   }
 }
 
+/** Optional Rust JOOX item mapping. */
+export function nativeParseJooxTrack<T extends object>(item: unknown): T | null {
+  const payload = JSON.stringify(item ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  try {
+    const call = loadBinding()?.providerParseJooxTrack
+    if (typeof call !== 'function') return null
+    const raw = call(payload)
+    return raw ? (JSON.parse(raw) as T | null) : null
+  } catch {
+    return null
+  }
+}
+
+/** Batch mapping errors propagate; only unavailable native support returns null. */
+export async function nativeParseJooxSearchPage<T extends object>(
+  response: unknown,
+  page: number,
+  size: number
+): Promise<T | null> {
+  const payload = JSON.stringify(response ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  const call = loadBinding()?.providerParseJooxSearchPage
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(payload, page, size)) as T
+}
+
+/** Custom HTTP codecs never receive application credentials or own transport. */
+export function nativeBuildCustomHttpRequest<T extends object>(
+  item: { type: string; id: number; mid?: string; hash?: string },
+  quality: string
+): T | null {
+  const call = loadBinding()?.customSourceBuildHttpRequest
+  if (typeof call !== 'function') return null
+  const { type, id, mid, hash } = item
+  return JSON.parse(call(JSON.stringify({ type, id, mid, hash }), quality)) as T
+}
+
+export async function nativeParseCustomHttpResponse<T extends object>(
+  bytes: Uint8Array,
+  nowMs: number
+): Promise<T | null> {
+  const call = loadBinding()?.customSourceParseHttpResponse
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(Buffer.from(bytes), nowMs)) as T
+}
+
+export interface NativeContentRange {
+  start: number
+  end: number
+  total: number
+}
+
+/** An absent binding is distinct from an invalid response header. */
+export function nativeParseContentRange(header: string): NativeContentRange | null | undefined {
+  const call = loadBinding()?.networkParseContentRange
+  if (typeof call !== 'function') return undefined
+  return call(header) ?? null
+}
+
 /** Optional Rust KuGou MD5 request signature calculation. */
 export function nativeKgSign(params: Record<string, string>, body = ''): string | null {
   try {
@@ -903,6 +1012,32 @@ export function nativeExtractBackendMusicId(
   }
 }
 
+/**
+ * Rust `select_optimal_quality`（crates/aurora-core/src/provider.rs:863-908）的等级表。
+ * 兜底必须与它同口径：只做「精确命中、否则取第一个」会让
+ * `['128k','320k','flac'] + 'hires'` 得到 `'128k'`，而原生得到 `'flac'`——
+ * 没构建 `.node` 的机器上 `scripts/m57-rust-ui-migration-tests.mjs:74` 会直接红。
+ */
+function qualityRank(q: string): number {
+  switch (q) {
+    case 'master':
+    case 'atmos_plus':
+    case 'atmos':
+    case 'dolby':
+      return 50
+    case 'hires':
+      return 40
+    case 'flac':
+      return 30
+    case '320k':
+      return 20
+    case '128k':
+      return 10
+    default:
+      return 0
+  }
+}
+
 /** Optional Rust audio quality resolution with graceful fallback. */
 export function nativeSelectOptimalQuality(
   availableQualities: string[],
@@ -918,7 +1053,23 @@ export function nativeSelectOptimalQuality(
   }
   if (!availableQualities.length) return '128k'
   if (availableQualities.includes(preferredQuality)) return preferredQuality
-  return availableQualities[0]
+  const targetRank = qualityRank(preferredQuality)
+  let bestSub: string | null = null
+  let bestSubRank = -1
+  let bestOverall = availableQualities[0]
+  let bestOverallRank = qualityRank(bestOverall)
+  for (const q of availableQualities) {
+    const rank = qualityRank(q)
+    if (rank <= targetRank && rank > bestSubRank) {
+      bestSub = q
+      bestSubRank = rank
+    }
+    if (rank > bestOverallRank) {
+      bestOverall = q
+      bestOverallRank = rank
+    }
+  }
+  return bestSub ?? bestOverall
 }
 
 /** Optional Rust getUrl response parser. */
@@ -967,7 +1118,10 @@ export interface NativeArtistEntry {
   musicSize: number
 }
 
-export function nativeParsePlaylistEntry(source: string, entry: unknown): NativePlaylistEntry | null {
+export function nativeParsePlaylistEntry(
+  source: string,
+  entry: unknown
+): NativePlaylistEntry | null {
   try {
     const call = loadBinding()?.providerParsePlaylistEntry
     if (typeof call !== 'function') return null
@@ -999,7 +1153,6 @@ export function nativeParseArtistEntry(source: string, entry: unknown): NativeAr
     return null
   }
 }
-
 
 /** Optional native remote stream format negotiation. */
 export function nativeRemoteStreamNegotiateFormat(
@@ -1413,10 +1566,7 @@ export function nativeDspPipelineConfigure(
 }
 
 /** Optional in-place DSP processing for interleaved PCM f32 buffer. */
-export function nativeDspPipelineProcess(
-  pipelineId: string,
-  chunk: Uint8Array
-): Uint8Array | null {
+export function nativeDspPipelineProcess(pipelineId: string, chunk: Uint8Array): Uint8Array | null {
   try {
     const call = loadBinding()?.dspPipelineProcess
     if (typeof call !== 'function') return null
@@ -1519,7 +1669,9 @@ export function nativeAudioSinkStop(sinkId: string): boolean {
 export function nativeAudioSinkSeek(sinkId: string, targetMs: number): boolean {
   try {
     const call = loadBinding()?.audioSinkSeek
-    return typeof call === 'function' ? call(sinkId, Math.max(0, Math.round(targetMs))) === true : false
+    return typeof call === 'function'
+      ? call(sinkId, Math.max(0, Math.round(targetMs))) === true
+      : false
   } catch {
     return false
   }
@@ -1708,14 +1860,19 @@ export function nativeDesktopLyricComputeAppearance(
   }
   const bg = Math.max(0, Math.min(1, bgOpacity))
   const text = Math.max(0.06, Math.min(1, textOpacity / 100))
+  // 必须与 crates/aurora-core/src/lyrics.rs:590-591 的
+  // shadow_opacity.clamp(0.0, 1.0) / stroke_width.clamp(0, 12) 一致：
+  // 降级路径少夹这一层，同一组入参在原生可用与不可用时就会渲染出两种外观。
+  const shadow = Math.max(0, Math.min(1, shadowOpacity))
+  const stroke = Math.max(0, Math.min(12, Math.round(strokeWidth)))
   return {
     bg_opacity: bg,
     text_opacity: text,
     font_weight: Math.max(100, Math.min(900, fontWeight)),
     background_rgba: `rgba(9, 12, 11, ${bg.toFixed(2)})`,
     text_opacity_str: text.toFixed(2),
-    shadow_rgba: `rgba(0, 0, 0, ${shadowOpacity.toFixed(2)})`,
-    stroke_width_px: strokeWidth
+    shadow_rgba: `rgba(0, 0, 0, ${shadow.toFixed(2)})`,
+    stroke_width_px: stroke
   }
 }
 
@@ -1738,7 +1895,15 @@ export function nativeMiniPlayerComputeAppearance(
   }
 }
 
-/** Generate platform-specific headers for online stream and lyric requests. */
+/**
+ * Generate platform-specific headers for online stream and lyric requests.
+ *
+ * 实际生效的请求头不在这里：统一 UA 在 src/main/net/request.ts，各音源专属头在
+ * src/main/providers/*。本函数当前无调用点，它的存在只为给 N-API 的
+ * network_build_headers 留一个 TypeScript 孪生；因此兜底必须与
+ * crates/aurora-core/src/network.rs::build_network_headers 逐值一致，
+ * 否则同一份契约会有两个答案。
+ */
 export function nativeNetworkBuildHeaders(
   provider: string,
   targetUrl: string,
@@ -1751,22 +1916,72 @@ export function nativeNetworkBuildHeaders(
   } catch {
     // fallback
   }
+  // 镜像 crates/aurora-core/src/network.rs::build_network_headers 与
+  // OnlineProvider::from_str_loose：先 trim、再按 ASCII 小写折叠，并接受别名。
+  const key = provider.trim().replace(/[A-Z]/g, (c) => c.toLowerCase())
+  const canonical =
+    key === 'tx' || key === 'tencent'
+      ? 'qq'
+      : key === '163' || key === 'netease'
+        ? 'wy'
+        : key === 'kugou'
+          ? 'kg'
+          : key === 'kuwo'
+            ? 'kw'
+            : key === 'migu'
+              ? 'mg'
+              : key === 'bilibili'
+                ? 'bili'
+                : key
+  const providerId = ['qq', 'wy', 'kg', 'kw', 'mg', 'bili'].includes(canonical)
+    ? canonical
+    : 'general'
   const headers: Record<string, string> = {
     Accept: '*/*',
-    'Connection': 'keep-alive',
-    'User-Agent':
-      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
+    'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+    Connection: 'keep-alive'
   }
-  if (provider === 'qq') {
-    headers['Referer'] = 'https://y.qq.com/'
-  } else if (provider === 'wy') {
-    headers['Referer'] = 'https://music.163.com/'
+  switch (providerId) {
+    case 'qq':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36 Edg/126.0.0.0'
+      headers['Referer'] = 'https://y.qq.com/'
+      headers['Origin'] = 'https://y.qq.com'
+      break
+    case 'wy':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
+      headers['Referer'] = 'https://music.163.com/'
+      headers['Origin'] = 'https://music.163.com'
+      break
+    case 'kg':
+      headers['User-Agent'] = 'KuGou2012-9020-Metadata'
+      headers['Referer'] = 'https://www.kugou.com/'
+      break
+    case 'kw':
+      headers['User-Agent'] = 'kwplayer_ar_10.5.2.0_auto.apk'
+      headers['Referer'] = 'https://www.kuwo.cn/'
+      headers['csrf'] = 'KUWO_DESKTOP_AURORA'
+      break
+    case 'mg':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)'
+      headers['Referer'] = 'https://music.migu.cn/'
+      break
+    case 'bili':
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
+      headers['Referer'] = 'https://www.bilibili.com/'
+      break
+    default:
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36'
   }
   if (rangeStart != null) {
     headers['Range'] = rangeEnd != null ? `bytes=${rangeStart}-${rangeEnd}` : `bytes=${rangeStart}-`
   }
   return {
-    provider,
+    provider: providerId,
     target_url: targetUrl,
     headers
   }
@@ -1785,7 +2000,21 @@ export function nativeNetworkPlanStreamRange(
     // fallback
   }
   const step = Math.max(64 * 1024, chunkSize)
-  const end = totalBytes > 0 ? Math.min(startByte + step - 1, totalBytes - 1) : startByte + step - 1
+  // Mirrors crates/aurora-core/src/network.rs::plan_stream_range; the two must
+  // stay arithmetically identical or the N-API contract has two answers.
+  if (totalBytes > 0 && startByte >= totalBytes) {
+    return {
+      start: startByte,
+      end: startByte,
+      length: 0,
+      range_header: '',
+      is_final: true
+    }
+  }
+  const end =
+    totalBytes > 0
+      ? Math.max(startByte, Math.min(startByte + step - 1, totalBytes - 1))
+      : startByte + step - 1
   return {
     start: startByte,
     end,
@@ -1876,7 +2105,12 @@ export function nativeLyricsComputeSyllableProgress(
   }
 }
 
-/** Render structured desktop lyric frame with typography and appearance via Rust. */
+/**
+ * Render structured desktop lyric frame with typography and appearance via Rust.
+ *
+ * weight/shadowOpacity/strokeWidth 以前在 Rust 里写死 600/0.72/2，JS 侧改不了；
+ * 现在显式透传，默认值保持与写死时完全一致，越界由 Rust 侧统一 clamp。
+ */
 export function nativeLyricsRenderDesktopFrame(
   mainLine: string,
   subLine: string | null | undefined,
@@ -1886,7 +2120,10 @@ export function nativeLyricsRenderDesktopFrame(
   bgOpacity: number,
   textOpacity: number,
   fontSize: number,
-  isPlaying: boolean
+  isPlaying: boolean,
+  weight: number = 600,
+  shadowOpacity: number = 0.72,
+  strokeWidth: number = 2
 ): NativeDesktopLyricRenderFrame {
   try {
     const raw = loadBinding()?.lyricsRenderDesktopFrame?.(
@@ -1898,21 +2135,27 @@ export function nativeLyricsRenderDesktopFrame(
       bgOpacity,
       textOpacity,
       fontSize,
-      isPlaying
+      isPlaying,
+      weight,
+      shadowOpacity,
+      strokeWidth
     )
     if (raw) return JSON.parse(raw) as NativeDesktopLyricRenderFrame
   } catch {
     // fallback
   }
+  // 降级路径也要走同一套 clamp：bgOpacity 原样 toFixed 会写出 rgba(..., 1.50) 这种
+  // 浏览器直接丢弃的非法颜色；font_weight 写死 600 则让透传进来的 weight 在无原生时失效。
+  const bg = Math.max(0, Math.min(1, bgOpacity))
   return {
     main_text: mainLine,
     sub_text: subLine,
     highlight_ratio: Math.max(0, Math.min(1, progress)),
     active_color: activeColor,
     normal_color: normalColor,
-    background_rgba: `rgba(9, 12, 11, ${bgOpacity.toFixed(2)})`,
+    background_rgba: `rgba(9, 12, 11, ${bg.toFixed(2)})`,
     font_size: fontSize,
-    font_weight: 600,
+    font_weight: Math.max(100, Math.min(900, weight)),
     is_playing: isPlaying
   }
 }
@@ -1930,7 +2173,17 @@ export interface NativeScoredCandidate<T = unknown> {
   durationDiffMs: number
 }
 
-/** Normalize music text using Rust unicode-aware normalizer. */
+/**
+ * 与 crates/aurora-core/src/matcher.rs:29-80 的 normalize_music_text 同口径。
+ *
+ * Rust 只把 U+3000 折成空格、把 U+FF01–U+FF5E 的整角 ASCII 折回半角，**没有**做完整
+ * NFKC。降级路径此前用 String.prototype.normalize('NFKC')，会把带圈数字（①→1）、
+ * 连字（ﬁ→fi）、半角假名（ｶﾞ→ガ）、Ⅳ→iv、㎡→m2、℃→c、㈱→株 全部折叠成另一个
+ * 字符串，于是同一对标题在原生可用与不可用时被判成不同的歌。实测 16 组样例里
+ * 12 组两侧结果不同，本函数有 24 个调用点。
+ *
+ * toLowerCase 而非 toLocaleLowerCase：Rust 的 to_lowercase 与系统区域设置无关。
+ */
 export function nativeMatcherNormalizeMusicText(text: string): string {
   try {
     const raw = loadBinding()?.matcherNormalizeMusicText?.(text)
@@ -1938,9 +2191,15 @@ export function nativeMatcherNormalizeMusicText(text: string): string {
   } catch {
     // fallback
   }
-  return text
-    .normalize('NFKC')
-    .toLocaleLowerCase()
+  let folded = ''
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0x3000) folded += ' '
+    else if (code >= 0xff01 && code <= 0xff5e) folded += String.fromCodePoint(code - 0xfee0)
+    else folded += ch
+  }
+  return folded
+    .toLowerCase()
     .replace(/\b(?:feat|ft)\.?\b/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
 }
@@ -1989,6 +2248,42 @@ export function nativeMatcherSelectEnrichmentCandidate<
   return matches.length === 1 ? matches[0] : null
 }
 
+/**
+ * 与 crates/aurora-core/src/matcher.rs:139-167 的 levenshtein_similarity 一致：
+ * 按字符（不是 UTF-16 码元）算编辑距离再归一化到 0..=1。降级路径少这一层，
+ * 拼写近似但不相等的标题就会从 0.8 掉到 0，排序随之翻转。
+ */
+function levenshteinSimilarity(a: string, b: string): number {
+  const aChars = Array.from(a)
+  const bChars = Array.from(b)
+  const m = aChars.length
+  const n = bChars.length
+  if (m === 0 && n === 0) return 1
+  if (m === 0 || n === 0) return 0
+  const dp: number[] = new Array(n + 1)
+  for (let j = 0; j <= n; j++) dp[j] = j
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j]
+      const cost = aChars[i - 1] === bChars[j - 1] ? 0 : 1
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+      prev = temp
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n)
+}
+
+/**
+ * Rust 的 ratio 用 str::len()，即 UTF-8 字节数；JS 的 String.length 是 UTF-16 码元数。
+ * 纯 ASCII 两者相同，中文差三倍：`夜曲` 字节 6 / 码元 2，于是同一条候选在
+ * 原生可用时得 0.85、走兜底时得 0.7833，排序会翻。这里按 UTF-8 字节数取长。
+ */
+function utf8Length(value: string): number {
+  return Buffer.byteLength(value, 'utf8')
+}
+
 /** Compute fuzzy match score between local track tags and an online candidate. */
 export function nativeMatcherScoreMusicMatch(
   tagTitle: string,
@@ -2015,19 +2310,33 @@ export function nativeMatcherScoreMusicMatch(
   const cNorm = nativeMatcherNormalizeMusicText(candidateTitle)
   if (!tNorm || !cNorm) return 0
   let score = 0
-  if (tNorm === cNorm) score += 0.6
-  else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) score += 0.4
+  // 下面三段权重逐项对齐 crates/aurora-core/src/matcher.rs:189-227。
+  // 降级路径此前把「包含关系」写死成 0.4、把「拼写近似」直接记 0、
+  // 时长缺失也不给保底分，于是原生可用与不可用时同一组候选排序会翻转。
+  if (tNorm === cNorm) {
+    score += 0.6
+  } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
+    const ratio =
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) /
+      Math.max(utf8Length(tNorm), utf8Length(cNorm))
+    score += 0.3 + 0.25 * ratio
+  } else {
+    score += 0.5 * levenshteinSimilarity(tNorm, cNorm)
+  }
   const aNorm = nativeMatcherNormalizeMusicText(tagArtist)
   const caNorm = nativeMatcherNormalizeMusicText(candidateArtist)
   if (aNorm && caNorm) {
     if (aNorm === caNorm) score += 0.3
     else if (aNorm.includes(caNorm) || caNorm.includes(aNorm)) score += 0.2
+    else score += 0.2 * levenshteinSimilarity(aNorm, caNorm)
   }
   if (tagDuration > 0 && candidateDuration > 0) {
     const diff = Math.abs(tagDuration - candidateDuration)
     if (diff <= 2000) score += 0.1
     else if (diff <= 5000) score += 0.05
     else if (diff > 15000) score -= 0.15
+  } else {
+    score += 0.05
   }
   return Math.max(0, Math.min(1, score))
 }
@@ -2104,7 +2413,10 @@ export function nativeDownloadNormalizeTitle(title: string): string {
   } catch {
     // fallback
   }
-  return title.toLowerCase().replace(/[\s()（）【】\-—_·,.，。'"'""?!:：;；]/g, '')
+  // 字符集必须与 crates/aurora-core/src/download.rs:259 的 chars_to_remove 完全一致
+  // （Rust 侧另外用 is_whitespace 覆盖空白，这里用 \s）；差一个字符，换源匹配在
+  // 原生可用与不可用时就会给出不同结果。
+  return title.toLowerCase().replace(/[\s()（）【】\-—_·,.，。'"?!:：;；/\\]/g, '')
 }
 
 /** Search alternative candidates for first matching title. */

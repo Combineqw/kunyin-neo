@@ -27,6 +27,10 @@ export interface ProviderCredentials {
   [key: string]: unknown
 }
 
+export interface SongSearchOptions {
+  throwOnError?: boolean
+}
+
 export abstract class BaseProvider {
   abstract readonly source: MusicSource
   abstract readonly displayName: string
@@ -35,7 +39,12 @@ export abstract class BaseProvider {
   credentials: ProviderCredentials | null = null
 
   // —— 搜索 ——
-  abstract search(keyword: string, page?: number, size?: number): Promise<MusicListResult>
+  abstract search(
+    keyword: string,
+    page?: number,
+    size?: number,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult>
   async getHotSearch(): Promise<string[]> {
     return []
   }
@@ -129,6 +138,15 @@ export abstract class BaseProvider {
   }
 
   // —— helpers ——
+  protected failedSongSearch(
+    page: number,
+    size: number,
+    options?: SongSearchOptions
+  ): MusicListResult {
+    if (options?.throwOnError) throw new Error(`${this.displayName} 暂时无法搜索歌曲，请稍后重试`)
+    return this.emptyList(page, size)
+  }
+
   protected emptyList(page = 0, size = 20): MusicListResult {
     return { source: this.source, hasNext: false, page, size, result: [] }
   }

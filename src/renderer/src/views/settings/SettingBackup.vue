@@ -18,6 +18,7 @@ async function exportFullBackup(): Promise<void> {
 }
 
 async function restoreBackup(): Promise<void> {
+  backupMsg.value = ''
   const path = await api.backup.pickOpen([{ name: '备份文件', extensions: ['json'] }])
   if (!path) return
   const summary = await api.backup.parse(path).catch(() => null)
@@ -25,12 +26,18 @@ async function restoreBackup(): Promise<void> {
     backupMsg.value = '无法解析该备份文件'
     return
   }
-  const r = await api.backup.restore(path, { restoreSettings: true, restorePlaylists: true })
-  backupMsg.value = `恢复完成：收藏 +${r.favoritesAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
-  await store.load()
+  try {
+    const r = await api.backup.restore(path, { restoreSettings: true, restorePlaylists: true })
+    backupMsg.value = `恢复完成：收藏 +${r.favoritesAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
+    await store.load()
+  } catch {
+    backupMsg.value = '备份恢复中断，可能已有部分内容恢复'
+    await store.load().catch(() => undefined)
+  }
 }
 
 async function importLxFile(): Promise<void> {
+  backupMsg.value = ''
   const path = await api.backup.pickOpen([{ name: 'LX 歌单', extensions: ['lxmc', 'json', 'txt'] }])
   if (!path) return
   const summary = await api.backup.lxParse(path).catch(() => null)
@@ -38,12 +45,16 @@ async function importLxFile(): Promise<void> {
     backupMsg.value = '无法识别该 LX 歌单文件'
     return
   }
-  const r = await api.backup.lxImport(path)
-  if (!r) {
-    backupMsg.value = 'LX 导入失败'
-    return
+  try {
+    const r = await api.backup.lxImport(path)
+    if (!r) {
+      backupMsg.value = 'LX 导入失败'
+      return
+    }
+    backupMsg.value = `LX 导入完成：收藏 +${r.favoritesAdded}，试听 +${r.trialAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
+  } catch {
+    backupMsg.value = 'LX 导入中断，可能已有部分歌曲导入'
   }
-  backupMsg.value = `LX 导入完成：收藏 +${r.favoritesAdded}，试听 +${r.trialAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
 }
 </script>
 

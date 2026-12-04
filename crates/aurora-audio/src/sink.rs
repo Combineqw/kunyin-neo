@@ -39,12 +39,20 @@ pub struct NativeSinkSnapshot {
     pub source_format: Option<PcmFormat>,
     pub output_format: PcmFormat,
     pub queued_frames: usize,
+    pub consumed_frames: u64,
     pub dropped_frames: u64,
     pub device_name: Option<String>,
     pub dsp: DspPipelineSnapshot,
     pub underflow_count: u64,
     pub is_virtual: bool,
     pub is_exclusive: bool,
+    /// Why the sink entered [`NativeSinkStatus::Error`].
+    ///
+    /// Without this the status enum is the only record of a failure and the
+    /// decoder's message is dropped on the floor, leaving the caller with an
+    /// unfalsifiable "error" and no way to act on it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 pub enum AudioOutputEndpoint {
@@ -214,6 +222,7 @@ struct SinkInternalState {
     position_frames: u64,
     source_format: Option<PcmFormat>,
     duration_frames: Option<u64>,
+    last_error: Option<String>,
 }
 
 /// End-to-end native streaming audio sink:
@@ -227,8 +236,34 @@ pub struct NativeAudioSink {
     state: Arc<(Mutex<SinkInternalState>, Condvar)>,
     stop: Arc<AtomicBool>,
     underflow_count: Arc<AtomicU64>,
+    /// Bumped by every seek. The worker samples it before decoding and drops
+    /// any chunk whose sample is stale, so samples decoded from the old
+    /// position can never be appended to the queue a seek just flushed.
+    seek_generation: Arc<AtomicU64>,
+    #[cfg(test)]
+    before_eof_commit: Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>,
     worker: Option<JoinHandle<()>>,
 }
+
+/// True when a seek landed after `sampled` was read.
+///
+/// Single source of truth for the check the decode worker performs; keeping it
+/// a free function lets the tests exercise the exact predicate the worker uses
+/// instead of a copy of it.
+fn seek_invalidated(seek_generation: &AtomicU64, sampled: u64) -> bool {
+    seek_generation.load(Ordering::Acquire) != sampled
+}
+
+/// Consecutive decode failures the worker tolerates before it stops.
+///
+/// The worker parks as soon as it reports a decode failure, and every
+/// `play()` wakes it for one more attempt, so a caller retrying against a
+/// stream that can never decode kept the loop alive indefinitely: each
+/// attempt rewrote `last_error` with a newer message and the snapshot never
+/// settled on the reason playback actually gave up. The counter is cleared by
+/// every successfully decoded chunk, so it only ever counts an unbroken run of
+/// failures, and reaching the cap ends the worker for good.
+const MAX_CONSECUTIVE_DECODE_ERRORS: u32 = 8;
 
 impl NativeAudioSink {
     pub fn new(
@@ -264,11 +299,13 @@ impl NativeAudioSink {
                 position_frames: 0,
                 source_format: None,
                 duration_frames: None,
+                last_error: None,
             }),
             Condvar::new(),
         ));
         let stop = Arc::new(AtomicBool::new(false));
         let underflow_count = Arc::new(AtomicU64::new(0));
+        let seek_generation = Arc::new(AtomicU64::new(0));
 
         let decoder_arc = Arc::new(Mutex::new(decoder));
         let dsp_arc = Arc::new(Mutex::new(dsp));
@@ -283,6 +320,9 @@ impl NativeAudioSink {
             state,
             stop,
             underflow_count,
+            seek_generation,
+            #[cfg(test)]
+            before_eof_commit: Arc::new(Mutex::new(None)),
             worker: None,
         };
 
@@ -313,6 +353,7 @@ impl NativeAudioSink {
                 return Err("playback has ended, seek to replay".to_string());
             }
             state.status = NativeSinkStatus::Playing;
+            state.last_error = None;
         }
         wake.notify_all();
         Ok(())
@@ -354,12 +395,27 @@ impl NativeAudioSink {
             let mut state = lock.lock().map_err(|_| "state lock poisoned".to_string())?;
             state.status = NativeSinkStatus::Idle;
             state.position_frames = 0;
+            state.last_error = None;
         }
         wake.notify_all();
         Ok(())
     }
 
     pub fn seek_ms(&self, target_ms: u64) -> Result<(), String> {
+        // Invalidate in-flight decode work *first*. The worker may already hold
+        // a chunk decoded from the old position; bumping the generation before
+        // the flush below makes it drop that chunk instead of pushing it into
+        // the freshly cleared queue, which is what made a seek leave up to one
+        // packet of pre-seek audio playing (and polluted the reset DSP state).
+        {
+            // Serialize invalidation with the EOF status commit. An atomic
+            // generation check alone leaves a check-to-write window in which
+            // an old EOF can overwrite the playback state of a new seek.
+            let (lock, _) = &*self.state;
+            let _state = lock.lock().map_err(|_| "state lock poisoned".to_string())?;
+            self.seek_generation.fetch_add(1, Ordering::AcqRel);
+        }
+
         // Pause output queue & flush
         {
             let endpoint = self
@@ -392,6 +448,21 @@ impl NativeAudioSink {
                 .map(|f| f.sample_rate)
                 .unwrap_or(48000) as u64;
             state.position_frames = (target_ms * sample_rate) / 1000;
+            // A successful seek leaves the old position behind, so the reason
+            // a previous attempt failed must not survive it: play and stop
+            // already clear this field, and without it the snapshot kept
+            // reporting a failure for audio the caller had just moved away
+            // from.
+            state.last_error = None;
+            // A seek is the replay path the play gate promises. `Ended` used to
+            // be a one-way door — only stop() cleared it — so play() kept
+            // answering "seek to replay" for a seek that could never leave
+            // `Ended`. Land on Paused, not Playing: play() keeps its gate, the
+            // caller still has to ask for playback. Every other state is left
+            // alone, so seeking during playback never pauses the stream.
+            if state.status == NativeSinkStatus::Ended {
+                state.status = NativeSinkStatus::Paused;
+            }
         }
         wake.notify_all();
         Ok(())
@@ -441,6 +512,7 @@ impl NativeAudioSink {
 
         let output_format = endpoint.format();
         let queued_frames = endpoint.queued_frames();
+        let consumed_frames = endpoint.consumed_frames();
         let dropped_frames = endpoint.dropped_frames();
         let device_name = endpoint.device_name();
         let is_virtual = endpoint.is_virtual();
@@ -450,7 +522,7 @@ impl NativeAudioSink {
             .source_format
             .map(|f| f.sample_rate)
             .unwrap_or(output_format.sample_rate);
-        let consumed_source = (endpoint.consumed_frames() as u128)
+        let consumed_source = (consumed_frames as u128)
             .saturating_mul(u128::from(source_rate))
             .saturating_div(u128::from(output_format.sample_rate.max(1))) as u64;
         let total_frames = state.position_frames.saturating_add(consumed_source);
@@ -489,12 +561,14 @@ impl NativeAudioSink {
             source_format: state.source_format,
             output_format,
             queued_frames,
+            consumed_frames,
             dropped_frames,
             device_name,
             dsp: dsp_snap,
             underflow_count: self.underflow_count.load(Ordering::Relaxed),
             is_virtual,
             is_exclusive,
+            last_error: state.last_error.clone(),
         }
     }
 
@@ -505,9 +579,15 @@ impl NativeAudioSink {
         let dsp_arc = Arc::clone(&self.dsp);
         let endpoint_arc = Arc::clone(&self.endpoint);
         let underflow_count = Arc::clone(&self.underflow_count);
+        let seek_generation = Arc::clone(&self.seek_generation);
+        #[cfg(test)]
+        let before_eof_commit = Arc::clone(&self.before_eof_commit);
 
         self.worker = Some(thread::spawn(move || {
             let (lock, wake) = &*state;
+            // Consecutive failures only: any decoded chunk proves the stream
+            // is still readable and resets the run.
+            let mut consecutive_decode_errors: u32 = 0;
 
             while !stop.load(Ordering::Acquire) {
                 // Check play status
@@ -535,19 +615,44 @@ impl NativeAudioSink {
                     continue;
                 }
 
-                // Step decode
-                let decode_step = {
+                // Sample the seek generation *before* decoding: if a seek
+                // lands while the decoder is busy, the resulting chunk belongs
+                // to the old position and must be discarded.
+                let generation = seek_generation.load(Ordering::Acquire);
+
+                // Step decode. The probed duration is read inside this same
+                // lock: snapshot() derives durationMs from state.duration_frames
+                // and nothing ever wrote that field, so every sink reported a
+                // null duration and the UI had to fall back on track metadata
+                // (0 for untagged or downloaded files). Reading it here keeps a
+                // single lock order (decoder -> state) instead of nesting them.
+                let (decode_step, decoded_duration_frames) = {
                     let mut dec = decoder_arc.lock().unwrap_or_else(|p| p.into_inner());
-                    dec.decode_next_chunk()
+                    let step = dec.decode_next_chunk();
+                    let duration_frames = dec.info().and_then(|info| info.duration_frames);
+                    (step, duration_frames)
                 };
 
                 match decode_step {
                     Ok(StreamDecodeOutput::Chunk(chunk)) => {
+                        // Real progress: the failure run is over.
+                        consecutive_decode_errors = 0;
+                        if seek_invalidated(&seek_generation, generation) {
+                            // A seek flushed the queue after this chunk was
+                            // decoded. Drop it: pushing it would re-introduce
+                            // pre-seek audio and feed the reset DSP with stale
+                            // samples.
+                            continue;
+                        }
+
                         // Successfully received decoded chunk
                         {
                             let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
                             if guard.source_format.is_none() {
                                 guard.source_format = Some(chunk.format);
+                            }
+                            if guard.duration_frames.is_none() {
+                                guard.duration_frames = decoded_duration_frames;
                             }
                             if guard.status == NativeSinkStatus::Buffering {
                                 guard.status = NativeSinkStatus::Playing;
@@ -593,7 +698,9 @@ impl NativeAudioSink {
                     }
                     Ok(StreamDecodeOutput::EndOfStream) => {
                         // Wait for endpoint queued frames to drain
-                        while !stop.load(Ordering::Acquire) {
+                        while !stop.load(Ordering::Acquire)
+                            && !seek_invalidated(&seek_generation, generation)
+                        {
                             let remaining = {
                                 let ep = endpoint_arc.lock().unwrap_or_else(|p| p.into_inner());
                                 ep.queued_frames()
@@ -607,14 +714,44 @@ impl NativeAudioSink {
                             break;
                         }
 
+                        #[cfg(test)]
+                        {
+                            let hook = before_eof_commit
+                                .lock()
+                                .unwrap_or_else(|p| p.into_inner())
+                                .take();
+                            if let Some(hook) = hook {
+                                hook();
+                            }
+                        }
+
                         let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
+                        if seek_invalidated(&seek_generation, generation) {
+                            // A seek owns the next decoder position. Its
+                            // invalidation uses this same state lock, so the
+                            // check and Ended write are one serialized commit.
+                            continue;
+                        }
                         guard.status = NativeSinkStatus::Ended;
                         wake.notify_all();
                     }
-                    Err(_) => {
+                    Err(error) => {
+                        consecutive_decode_errors =
+                            consecutive_decode_errors.saturating_add(1);
                         let mut guard = lock.lock().unwrap_or_else(|p| p.into_inner());
                         guard.status = NativeSinkStatus::Error;
+                        // Keep the reason: `Error` alone tells the caller that
+                        // something broke but not what, and the decoder's text
+                        // is the only place that detail exists.
+                        guard.last_error = Some(error.to_string());
                         wake.notify_all();
+                        if consecutive_decode_errors >= MAX_CONSECUTIVE_DECODE_ERRORS {
+                            // Stop retrying instead of rewriting the same
+                            // status forever. `last_error` already holds the
+                            // message of the final attempt, so the reason
+                            // playback gave up survives the exit.
+                            break;
+                        }
                         thread::sleep(Duration::from_millis(15));
                     }
                 }
@@ -716,5 +853,311 @@ mod tests {
         let snap6 = sink.snapshot();
         assert_eq!(snap6.device_name.as_deref(), Some("dac-exclusive-device"));
         assert!(snap6.is_exclusive);
+    }
+
+    #[test]
+    fn seek_generation_invalidates_chunks_decoded_before_the_seek() {
+        let wav_data = build_wav_bytes(800);
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            "test-seek-generation",
+            1024 * 1024,
+            None,
+        )));
+        {
+            let mut c = cache.lock().unwrap();
+            c.set_total_length(wav_data.len() as u64);
+            c.write_chunk(0, &wav_data).unwrap();
+        }
+
+        let sink = NativeAudioSink::new(
+            "test-seek-generation",
+            cache,
+            Some("wav".to_string()),
+            None,
+            None,
+            true,
+        );
+        sink.play().unwrap();
+        thread::sleep(Duration::from_millis(30));
+
+        // A chunk decoded before any seek is current, never stale.
+        let sampled = sink.seek_generation.load(Ordering::Acquire);
+        assert!(!seek_invalidated(&sink.seek_generation, sampled));
+
+        // The worker only accepts a seek once it has probed the container.
+        let mut attempts = 0;
+        loop {
+            match sink.seek_ms(0) {
+                Ok(()) => break,
+                Err(error) => {
+                    attempts += 1;
+                    assert!(attempts < 100, "seek never became available: {error}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        // The seek bumped the generation, so the chunk the worker may have been
+        // holding at that moment is now recognisably stale and gets dropped.
+        assert!(seek_invalidated(&sink.seek_generation, sampled));
+        assert_eq!(sink.snapshot().position_ms, 0);
+    }
+
+    fn m94_virtual_wav_sink(id: &str) -> NativeAudioSink {
+        let wav_data = build_wav_bytes(800);
+        let cache = Arc::new(Mutex::new(StreamCache::new(id, 1024 * 1024, None)));
+        {
+            let mut cache = cache.lock().unwrap();
+            cache.set_total_length(wav_data.len() as u64);
+            cache.write_chunk(0, &wav_data).unwrap();
+        }
+        NativeAudioSink::new(id, cache, Some("wav".to_string()), None, None, true)
+    }
+
+    fn m94_consume_virtual_audio(sink: &NativeAudioSink) {
+        let endpoint = sink.endpoint.lock().unwrap();
+        match &*endpoint {
+            AudioOutputEndpoint::Virtual { queue, .. } => {
+                queue.pop_interleaved(&mut [0.0; 8192]);
+            }
+            AudioOutputEndpoint::Hardware(_) => panic!("test must not use a real device"),
+        }
+    }
+
+    #[test]
+    fn m94_seek_after_eof_drain_discards_the_old_ended_commit() {
+        use std::sync::mpsc;
+        use std::time::Instant;
+
+        let sink = m94_virtual_wav_sink("m94-eof-seek");
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let (resume_tx, resume_rx) = mpsc::sync_channel(1);
+        *sink.before_eof_commit.lock().unwrap() = Some(Box::new(move || {
+            ready_tx.send(()).unwrap();
+            resume_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        }));
+        sink.play().unwrap();
+
+        // Consume real decoded WAV frames until the worker has received EOF
+        // and drained the old queue, then park it immediately before commit.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            if ready_rx.try_recv().is_ok() {
+                break;
+            }
+            assert!(Instant::now() < deadline, "worker never reached drained EOF");
+            m94_consume_virtual_audio(&sink);
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(sink.snapshot().queued_frames, 0);
+
+        // This is a real seek against the already-probed decoder, not a
+        // synthetic status/generation edit. The old EOF must not end replay.
+        sink.seek_ms(0).unwrap();
+        sink.play().unwrap();
+        resume_tx.send(()).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = sink.snapshot();
+            assert_ne!(snapshot.status, NativeSinkStatus::Ended, "old EOF ended the new seek");
+            assert_ne!(snapshot.status, NativeSinkStatus::Error, "{:?}", snapshot.last_error);
+            if snapshot.queued_frames > 0 {
+                assert_eq!(snapshot.status, NativeSinkStatus::Playing);
+                assert!(snapshot.is_virtual);
+                break;
+            }
+            assert!(Instant::now() < deadline, "new seek never decoded replay audio");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn m94_eof_without_seek_still_ends_after_drain() {
+        use std::time::Instant;
+
+        let sink = m94_virtual_wav_sink("m94-eof-normal");
+        assert_eq!(sink.snapshot().consumed_frames, 0);
+        sink.play().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        loop {
+            let snapshot = sink.snapshot();
+            if snapshot.status == NativeSinkStatus::Ended {
+                assert_eq!(snapshot.queued_frames, 0);
+                assert!(snapshot.consumed_frames > 0);
+                assert!(snapshot.is_virtual);
+                break;
+            }
+            assert_ne!(snapshot.status, NativeSinkStatus::Error, "{:?}", snapshot.last_error);
+            assert!(Instant::now() < deadline, "normal EOF never reached Ended");
+            m94_consume_virtual_audio(&sink);
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn sink_error_status_keeps_the_decoder_message() {
+        // Not a container at all, with a known total length so the probe is
+        // allowed to fail loudly instead of asking for more data.
+        let garbage = vec![0x5Au8; 512];
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            "test-sink-error",
+            1024 * 1024,
+            None,
+        )));
+        {
+            let mut c = cache.lock().unwrap();
+            c.set_total_length(garbage.len() as u64);
+            c.write_chunk(0, &garbage).unwrap();
+        }
+
+        let sink = NativeAudioSink::new("test-sink-error", cache, None, None, None, true);
+        sink.play().unwrap();
+
+        let mut snapshot = sink.snapshot();
+        for _ in 0..200 {
+            if snapshot.status == NativeSinkStatus::Error {
+                break;
+            }
+            thread::sleep(Duration::from_millis(5));
+            snapshot = sink.snapshot();
+        }
+
+        assert_eq!(
+            snapshot.status,
+            NativeSinkStatus::Error,
+            "a failed probe must surface as Error, not as Ended"
+        );
+        let message = snapshot
+            .last_error
+            .as_deref()
+            .expect("the failure reason must survive into the snapshot");
+        assert!(
+            !message.is_empty(),
+            "the failure reason must not be an empty string"
+        );
+
+        // Starting over clears the stale reason.
+        sink.stop().unwrap();
+        let after_stop = sink.snapshot();
+        assert_eq!(after_stop.status, NativeSinkStatus::Idle);
+        assert!(after_stop.last_error.is_none());
+    }
+
+    /// A worker that can never decode anything used to retry forever, so a
+    /// snapshot taken later showed whatever the most recent attempt said and
+    /// the thread was still burning CPU. Once the failure run hits the
+    /// threshold the worker exits: the proof is that a subsequent `play()` is
+    /// no longer overwritten by a retry that sets `Error` again.
+    #[test]
+    fn repeated_decode_failures_stop_the_worker() {
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            "test-decode-failure-stop",
+            1024 * 1024,
+            None,
+        )));
+        {
+            let mut c = cache.lock().unwrap();
+            // Not a container the decoder can probe, so every attempt fails.
+            c.set_total_length(64);
+            c.write_chunk(0, &[0xAAu8; 64]).unwrap();
+        }
+
+        let sink = NativeAudioSink::new(
+            "test-decode-failure-stop",
+            cache,
+            Some("wav".to_string()),
+            Some("audio/wav".to_string()),
+            None,
+            true,
+        );
+
+        // A failed attempt parks the worker again, so one `play()` buys exactly
+        // one attempt: the run needs the full threshold to reach the cap.
+        for attempt in 1..=MAX_CONSECUTIVE_DECODE_ERRORS {
+            sink.play().expect("play must start an attempt");
+            let mut observed_error = false;
+            for _ in 0..300 {
+                if sink.snapshot().status == NativeSinkStatus::Error {
+                    observed_error = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                observed_error,
+                "attempt {attempt} must report the decode failure"
+            );
+        }
+
+        let after_cap = sink.snapshot();
+        assert_eq!(after_cap.status, NativeSinkStatus::Error);
+        let message = after_cap
+            .last_error
+            .expect("the final failure reason must be kept");
+        assert!(!message.is_empty(), "the kept reason must not be empty");
+
+        // The worker is gone, so nothing rewrites the status any more.
+        sink.play().expect("play after the cap must still be accepted");
+        thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            sink.snapshot().status,
+            NativeSinkStatus::Playing,
+            "the worker must stop retrying once the failure run hits the threshold"
+        );
+    }
+
+    /// A seek moves the caller to different audio, so the reason the previous
+    /// position failed must not survive it. `play` and `stop` already clear the
+    /// field; this is the seek path.
+    #[test]
+    fn successful_seek_clears_the_previous_failure_reason() {
+        let wav_data = build_wav_bytes(800);
+        let cache = Arc::new(Mutex::new(StreamCache::new(
+            "test-seek-clears-error",
+            1024 * 1024,
+            None,
+        )));
+        {
+            let mut c = cache.lock().unwrap();
+            c.set_total_length(wav_data.len() as u64);
+            c.write_chunk(0, &wav_data).unwrap();
+        }
+
+        let sink = NativeAudioSink::new(
+            "test-seek-clears-error",
+            cache,
+            Some("wav".to_string()),
+            None,
+            None,
+            true,
+        );
+        sink.play().unwrap();
+
+        // The worker only accepts a seek once it has probed the container.
+        let mut attempts = 0;
+        loop {
+            match sink.seek_ms(0) {
+                Ok(()) => break,
+                Err(error) => {
+                    attempts += 1;
+                    assert!(attempts < 100, "seek never became available: {error}");
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+        }
+
+        {
+            let (lock, _) = &*sink.state;
+            let mut state = lock.lock().unwrap();
+            state.last_error = Some("stale failure from the previous position".to_string());
+        }
+        assert!(sink.snapshot().last_error.is_some());
+
+        sink.seek_ms(0).unwrap();
+        assert!(
+            sink.snapshot().last_error.is_none(),
+            "a successful seek must clear the reason a previous attempt failed"
+        );
     }
 }

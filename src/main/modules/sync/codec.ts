@@ -180,7 +180,14 @@ function parseKgQualities(qs: Json | undefined): Record<string, Quality> {
     const disp = str(obj.size)
     const sz = disp ? parseSizeString(disp) : 0
     const mk = (id: string, name: string, bitrate?: number): void => {
-      out[id] = { id, name, filesize: sz, bitrate, displaySize: disp ?? undefined }
+      out[id] = {
+        id,
+        name,
+        filesize: sz,
+        bitrate,
+        hash: strNonBlank(obj.hash),
+        displaySize: disp ?? undefined
+      }
     }
     switch (k) {
       case '128k':
@@ -276,6 +283,9 @@ function parseInterval(s: string | null | undefined): number {
 
 // ─────────────── 编码（MusicItem → LX）───────────────
 
+/** LX 同步线格式只表达 qq/kg/wy/kw 四源。local、joox 与 am 没有对应分支，调用方必须按
+ *  「没有 id/source 就跳过」处理（songsAsLx:233、replacePlaylist:319、lxIdMap:581），
+ *  这里用 never 断言把穷尽性钉在类型上，成员增加时会直接编译失败而不是悄悄退化成 {}。 */
 export function songToJson(item: MusicItem): Json {
   switch (item.type) {
     case 'qq':
@@ -286,8 +296,14 @@ export function songToJson(item: MusicItem): Json {
       return wyToJson(item)
     case 'kw':
       return kwToJson(item)
-    default:
+    case 'local':
+    case 'joox':
+    case 'am':
       return {}
+    default: {
+      const _never: never = item
+      return _never
+    }
   }
 }
 
@@ -377,14 +393,15 @@ function sizeLabel(bytes: number): string | null {
   return mb >= 1 ? `${mb.toFixed(2)} MB` : `${kb.toFixed(2)} KB`
 }
 
+/** 逐档转成 LX 的 `{ size }` 形态。尺寸未知时继续下发空串而不是跳过：
+ *  LX 侧的音质档是 id 列表，丢一档等于让用户在远端看到「没有 HiRes」，
+ *  而 filesize 为 0 只是「这份数据没带 size」，不是「没有这一档」。 */
 function eachQuality(
   qs: Record<string, Quality>,
   fn: (id: string, q: Quality, disp: string) => void
 ): void {
   for (const [id, q] of Object.entries(qs)) {
-    const disp = q.displaySize ?? sizeLabel(q.filesize)
-    if (!disp) continue
-    fn(id, q, disp)
+    fn(id, q, q.displaySize?.trim() || sizeLabel(q.filesize) || '')
   }
 }
 
@@ -409,7 +426,7 @@ function kgQualitiesJson(qs: Record<string, Quality>): Json {
   const out: Json = {}
   eachQuality(qs, (id, q, disp) => {
     const obj: Json = { size: disp }
-    if (q.mediaInfo) obj.hash = q.mediaInfo
+    if (q.hash) obj.hash = q.hash
     out[id] = obj
   })
   return out
@@ -418,7 +435,7 @@ function kgQualityListJson(qs: Record<string, Quality>): Json[] {
   const arr: Json[] = []
   eachQuality(qs, (id, q, disp) => {
     const obj: Json = { size: disp, type: id }
-    if (q.mediaInfo) obj.hash = q.mediaInfo
+    if (q.hash) obj.hash = q.hash
     arr.push(obj)
   })
   return arr
@@ -453,10 +470,16 @@ function strNonBlank(v: unknown): string | undefined {
   const s = str(v)
   return s && s.trim() ? s : undefined
 }
+/** 只认有限数字与「整串是数字」的字符串。`Number('')`/`Number(false)`/`Number([])` 都是 0，
+ *  若照旧放行，丢 id 的远端歌曲会集体退化成 `wy_0` 同一把键，replacePlaylist 的 seen 集合
+ *  会把它们当重复项静默丢掉（LX 客户端 Js 侧传空串是常见形态）。 */
 function asLong(v: unknown): number | null {
-  if (v == null) return null
-  const n = typeof v === 'number' ? v : Number(v)
-  return Number.isFinite(n) ? Math.trunc(n) : null
+  if (typeof v === 'number') return Number.isSafeInteger(v) ? v : null
+  if (typeof v !== 'string') return null
+  const s = v.trim()
+  if (!/^-?\d+$/.test(s)) return null
+  const n = Number(s)
+  return Number.isSafeInteger(n) ? n : null
 }
 /** 数字 → 非"0"字符串，字符串 → 非空，否则 undefined（对应 Kotlin asString）。 */
 function asIdString(v: unknown): string | undefined {
@@ -465,6 +488,9 @@ function asIdString(v: unknown): string | undefined {
     const s = String(Math.trunc(v))
     return s !== '0' ? s : undefined
   }
-  if (typeof v === 'string') return v.trim() ? v : undefined
+  if (typeof v === 'string') {
+    const s = v.trim()
+    return s ? s : undefined
+  }
   return undefined
 }

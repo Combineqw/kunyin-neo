@@ -24,7 +24,7 @@ import {
   type QQMusicItem,
   type UserInfo
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type SongSearchOptions } from '../base'
 import { requestJson } from '../../net/request'
 import { num, parseTrackInfo, stripEm } from './item'
 import { zzcSign } from './sign'
@@ -46,6 +46,11 @@ function pcSearchId(): string {
 function qqFormatSize(bytes: number): string {
   const mb = bytes / 1024 / 1024
   return mb >= 1024 ? `${(mb / 1024).toFixed(2)}GB` : `${mb.toFixed(1)}MB`
+}
+
+/** 服务端结构变动时的兜底：取到的不是数组就退化成空数组，避免 `.map is not a function` 抛到 IPC。 */
+function asArray<T>(value: unknown): T[] {
+  return Array.isArray(value) ? (value as T[]) : []
 }
 
 /** 清洗发行日期：`0000-…`（QQ 的未知日期占位）与空值归一为 undefined，年份由渲染层截取。 */
@@ -100,7 +105,12 @@ export class QqProvider extends BaseProvider {
     })
   }
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     // 源码走 musicu.fcg 的 music.search.SearchCgiService（旧 client_search_cp 端点对数据中心 IP 常年空）。
     const req = {
       comm: this.authComm({
@@ -135,8 +145,8 @@ export class QqProvider extends BaseProvider {
     }
     const json = await zzcRequest<any>(req).catch(() => null)
     const data = json?.['music.search.SearchCgiService']?.data ?? json?.req?.data
-    if (!data) return this.emptyList(page, size)
-    const list = data.body?.song?.list ?? data.body?.item_song ?? []
+    if (!data) return this.failedSongSearch(page, size, options)
+    const list = asArray<any>(data.body?.song?.list ?? data.body?.item_song)
     const seen = new Set<number>()
     const result = list
       .map((x: any) => parseTrackInfo(x))
@@ -280,11 +290,11 @@ export class QqProvider extends BaseProvider {
         }
       }
     }
-    const json = await zzcRequest<any>(req).catch(() => null)
+    const json = await zzcRequest<any>(req)
     const data = json?.['music.search.SearchCgiService']?.data
-    if (!data) return this.emptyPage(page, size)
+    if (!data) throw new Error('QQ 音乐歌单目录暂不可用')
     const total = num(data.meta?.sum, 0)
-    const result = (data.body?.songlist?.list ?? data.body?.songlist ?? [])
+    const result = asArray<any>(data.body?.songlist?.list ?? data.body?.songlist)
       .map((pl: any) => this.parsePlaylistEntry(pl))
       .filter((x: any): x is PlayListInfoResult => !!x)
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }

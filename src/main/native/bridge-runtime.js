@@ -32,6 +32,18 @@ function loadBinding() {
   return null
 }
 
+export async function nativeLxSourceInspect(script) {
+  const call = loadBinding()?.lxSourceInspect
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script)
+}
+
+export async function nativeLxSourceResolve(script, source, musicInfo, quality) {
+  const call = loadBinding()?.lxSourceResolve
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script, source, JSON.stringify(musicInfo), quality)
+}
+
 export function nativeReadAudioTags(path) {
   try {
     const raw = loadBinding()?.readAudioTags(path)
@@ -710,7 +722,9 @@ export function nativeAudioSinkSeek(sinkId, targetMs) {
 export function nativeAudioSinkSetVolume(sinkId, volume, muted) {
   try {
     const call = loadBinding()?.audioSinkSetVolume
-    return typeof call === 'function' ? call(sinkId, Number(volume), Boolean(muted)) === true : false
+    return typeof call === 'function'
+      ? call(sinkId, Number(volume), Boolean(muted)) === true
+      : false
   } catch {
     return false
   }
@@ -791,6 +805,46 @@ export function nativeParseKwTrack(item) {
   }
 }
 
+export function nativeParseJooxTrack(item) {
+  const payload = JSON.stringify(item ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  try {
+    const call = loadBinding()?.providerParseJooxTrack
+    if (typeof call !== 'function') return null
+    const raw = call(payload)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+export async function nativeParseJooxSearchPage(response, page, size) {
+  const payload = JSON.stringify(response ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  const call = loadBinding()?.providerParseJooxSearchPage
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(payload, page, size))
+}
+
+export function nativeBuildCustomHttpRequest(item, quality) {
+  const call = loadBinding()?.customSourceBuildHttpRequest
+  if (typeof call !== 'function') return null
+  const { type, id, mid, hash } = item
+  return JSON.parse(call(JSON.stringify({ type, id, mid, hash }), quality))
+}
+
+export async function nativeParseCustomHttpResponse(bytes, nowMs) {
+  const call = loadBinding()?.customSourceParseHttpResponse
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(Buffer.from(bytes), nowMs))
+}
+
+export function nativeParseContentRange(header) {
+  const call = loadBinding()?.networkParseContentRange
+  if (typeof call !== 'function') return undefined
+  return call(header) ?? null
+}
+
 export function nativeKgSign(params, body = '') {
   try {
     const call = loadBinding()?.providerKgSign
@@ -823,6 +877,30 @@ export function nativeExtractBackendMusicId(platform, id, mid, hash) {
   }
 }
 
+// Rust select_optimal_quality（crates/aurora-core/src/provider.rs:863-908）的等级表。
+// 兜底必须与它同口径：只做「精确命中、否则取第一个」会让
+// ['128k','320k','flac'] + 'hires' 得到 '128k'，而原生得到 'flac'——
+// 没构建 .node 的机器上 scripts/m57-rust-ui-migration-tests.mjs:74 会直接红。
+function qualityRank(q) {
+  switch (q) {
+    case 'master':
+    case 'atmos_plus':
+    case 'atmos':
+    case 'dolby':
+      return 50
+    case 'hires':
+      return 40
+    case 'flac':
+      return 30
+    case '320k':
+      return 20
+    case '128k':
+      return 10
+    default:
+      return 0
+  }
+}
+
 export function nativeSelectOptimalQuality(availableQualities, preferredQuality) {
   try {
     const call = loadBinding()?.providerSelectOptimalQuality
@@ -834,7 +912,23 @@ export function nativeSelectOptimalQuality(availableQualities, preferredQuality)
   }
   if (!availableQualities.length) return '128k'
   if (availableQualities.includes(preferredQuality)) return preferredQuality
-  return availableQualities[0]
+  const targetRank = qualityRank(preferredQuality)
+  let bestSub = null
+  let bestSubRank = -1
+  let bestOverall = availableQualities[0]
+  let bestOverallRank = qualityRank(bestOverall)
+  for (const q of availableQualities) {
+    const rank = qualityRank(q)
+    if (rank <= targetRank && rank > bestSubRank) {
+      bestSub = q
+      bestSubRank = rank
+    }
+    if (rank > bestOverallRank) {
+      bestOverall = q
+      bestOverallRank = rank
+    }
+  }
+  return bestSub ?? bestOverall
 }
 
 export function nativeParseMediaInfoResponse(source, qualityId, response, nowMs = Date.now()) {
@@ -888,9 +982,18 @@ export function nativeMatcherNormalizeMusicText(text) {
   } catch {
     // fallback
   }
-  return text
-    .normalize('NFKC')
-    .toLocaleLowerCase()
+  // 口径必须与 crates/aurora-core/src/matcher.rs:29-80 一致：Rust 只折 U+3000 与
+  // U+FF01–U+FF5E，不做 NFKC。用 normalize('NFKC') 会把 ①→1、ﬁ→fi、ｶﾞ→ガ、
+  // Ⅳ→iv、㎡→m2 折掉，同一对标题在原生可用与不可用时判成不同的歌。
+  let folded = ''
+  for (const ch of text) {
+    const code = ch.codePointAt(0) ?? 0
+    if (code === 0x3000) folded += ' '
+    else if (code >= 0xff01 && code <= 0xff5e) folded += String.fromCodePoint(code - 0xfee0)
+    else folded += ch
+  }
+  return folded
+    .toLowerCase()
     .replace(/\b(?:feat|ft)\.?\b/gu, '')
     .replace(/[^\p{L}\p{N}]+/gu, '')
 }
@@ -935,6 +1038,41 @@ export function nativeMatcherSelectEnrichmentCandidate(tags, duration, candidate
   return matches.length === 1 ? matches[0] : null
 }
 
+/**
+ * 与 crates/aurora-core/src/matcher.rs:139-167 的 levenshtein_similarity 一致：
+ * 按字符（不是 UTF-16 码元）算编辑距离再归一化到 0..=1。降级路径少这一层，
+ * 拼写近似但不相等的标题就会从 0.8 掉到 0，排序随之翻转。
+ */
+function levenshteinSimilarity(a, b) {
+  const aChars = Array.from(a)
+  const bChars = Array.from(b)
+  const m = aChars.length
+  const n = bChars.length
+  if (m === 0 && n === 0) return 1
+  if (m === 0 || n === 0) return 0
+  const dp = new Array(n + 1)
+  for (let j = 0; j <= n; j++) dp[j] = j
+  for (let i = 1; i <= m; i++) {
+    let prev = dp[0]
+    dp[0] = i
+    for (let j = 1; j <= n; j++) {
+      const temp = dp[j]
+      const cost = aChars[i - 1] === bChars[j - 1] ? 0 : 1
+      dp[j] = Math.min(dp[j] + 1, dp[j - 1] + 1, prev + cost)
+      prev = temp
+    }
+  }
+  return 1 - dp[n] / Math.max(m, n)
+}
+
+/**
+ * Rust 的 ratio 用 str::len()，即 UTF-8 字节数；JS 的 String.length 是 UTF-16 码元数。
+ * 纯 ASCII 两者相同，中文差三倍：`夜曲` 字节 6 / 码元 2，于是同一条候选在
+ * 原生可用时得 0.85、走兜底时得 0.7833，排序会翻。这里按 UTF-8 字节数取长。
+ */
+function utf8Length(value) {
+  return Buffer.byteLength(value, 'utf8')
+}
 export function nativeMatcherScoreMusicMatch(
   tagTitle,
   tagArtist,
@@ -960,19 +1098,33 @@ export function nativeMatcherScoreMusicMatch(
   const cNorm = nativeMatcherNormalizeMusicText(candidateTitle)
   if (!tNorm || !cNorm) return 0
   let score = 0
-  if (tNorm === cNorm) score += 0.6
-  else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) score += 0.4
+  // 下面三段权重逐项对齐 crates/aurora-core/src/matcher.rs:189-227。
+  // 降级路径此前把「包含关系」写死成 0.4、把「拼写近似」直接记 0、
+  // 时长缺失也不给保底分，于是原生可用与不可用时同一组候选排序会翻转。
+  if (tNorm === cNorm) {
+    score += 0.6
+  } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
+    const ratio =
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) /
+      Math.max(utf8Length(tNorm), utf8Length(cNorm))
+    score += 0.3 + 0.25 * ratio
+  } else {
+    score += 0.5 * levenshteinSimilarity(tNorm, cNorm)
+  }
   const aNorm = nativeMatcherNormalizeMusicText(tagArtist)
   const caNorm = nativeMatcherNormalizeMusicText(candidateArtist)
   if (aNorm && caNorm) {
     if (aNorm === caNorm) score += 0.3
     else if (aNorm.includes(caNorm) || caNorm.includes(aNorm)) score += 0.2
+    else score += 0.2 * levenshteinSimilarity(aNorm, caNorm)
   }
   if (tagDuration > 0 && candidateDuration > 0) {
     const diff = Math.abs(tagDuration - candidateDuration)
     if (diff <= 2000) score += 0.1
     else if (diff <= 5000) score += 0.05
     else if (diff > 15000) score -= 0.15
+  } else {
+    score += 0.05
   }
   return Math.max(0, Math.min(1, score))
 }

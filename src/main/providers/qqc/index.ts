@@ -9,7 +9,7 @@
  * 故按 id 批量调 CgiGetTrackInfo 补全（types 每首歌一个 1，对齐后端 tencent.GetMusicInfo）。
  */
 import type { MusicItem, MusicListResult, QQMusicItem } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type SongSearchOptions } from '../base'
 import { requestJson } from '../../net/request'
 import { parseTrackInfo } from '../qq/item'
 import { zzcRequest } from '../qq'
@@ -36,14 +36,19 @@ export class QqcProvider extends BaseProvider {
   readonly source = 'qqc' as const
   readonly displayName = 'QQ音乐云'
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     const json = await requestJson<QqcSearchResponse>(SEARCH_ENDPOINT, {
       method: 'POST',
       body: { keyword, page: page + 1, limit: size }
     }).catch(() => null)
 
     if (!json || json.code !== 200 || !Array.isArray(json.data)) {
-      return this.emptyList(page, size)
+      return this.failedSongSearch(page, size, options)
     }
 
     const list = json.data

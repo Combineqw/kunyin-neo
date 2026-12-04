@@ -6,7 +6,9 @@
 
 **多平台在线音乐 + 面向发烧友的本地曲库。**
 
-坤音 neo 基于 KunYin Desktop 持续演进，保留在线搜索、播放、歌单和歌词能力，逐步补齐本地音乐管理、音量均衡与桌面体验。当前客户端使用 Electron + Vue 3 + TypeScript；Rust 核心已由 Electron N-API 适配层接入，并维护独立的 Tauri v2 验证壳。真机主观体验仍由项目所有者验收。
+坤音 neo 基于 KunYin Desktop 持续演进，保留在线搜索、播放、歌单和歌词能力，逐步补齐本地音乐管理、音量均衡与桌面体验。**当前已交付产品是 Electron + Vue 3 + TypeScript 客户端**；共享 Rust 核心经 `crates/aurora-native` 的 N-API 适配层逐步接入，保留兼容回退。`crates/aurora-app` 是 Win32/GDI 原生壳实验，`src-tauri` 是 Tauri v2 验证壳，两者均不等价于完整产品。真机主观体验仍由项目所有者验收。
+
+接手前基线为 `ed74b84`，最新工程批次 M92；发布数据沿用该批历史记录。本轮只改文档，复跑 `npm run verify` 与 aurora-app 测试均通过；Tauri 构建检查未通过，详见交接手册。未重新打安装包或进行产品体验验收。
 
 - 项目仓库：[Combineqw/kunyin-neo](https://github.com/Combineqw/kunyin-neo)
 - 项目所有者：[南风知我意 (@Combineqw)](https://github.com/Combineqw)
@@ -16,7 +18,7 @@
 
 本项目衍生自 [ikunshare/kunyin-desktop](https://github.com/ikunshare/kunyin-desktop)，感谢原作者 **ikunshare** 及上游贡献者提供基础播放器与功能实现。
 
-上游提供了 Electron 桌面框架、多音源搜索播放、歌词、歌单、本地导入和主题等基础能力。本仓库以 `eef16b5` 为本地改动对照基线，独立维护后续修改，并保留原项目的 MIT 许可证和版权声明。
+上游提供了 Electron 桌面框架、多音源搜索播放、歌词、歌单、本地导入和主题等基础能力。本仓库可复现的根提交为 `c856e56`，更早记录中的 `eef16b5` 属于历史记账；本分支独立维护后续修改，并保留原项目的 MIT 许可证和版权声明。
 
 ## 作者与协作
 
@@ -29,7 +31,7 @@
 以下能力继承自上游，在本分支持续维护：
 
 - **在线音乐**：聚合网易云音乐、QQ 音乐、QQ 音乐云、酷狗、酷我和 JOOX 等来源，提供歌曲、专辑与歌手搜索。
-- **播放与歌单**：多档音质播放和下载、收藏、最近播放、自建歌单、在线歌单与专辑浏览。
+- **播放与歌单**：多档音质播放和下载、收藏、试听列表、自建歌单、在线歌单与专辑浏览。
 - **歌词**：逐行、逐字、翻译与音译歌词，以及桌面歌词悬浮窗。
 - **本地音乐**：导入本地音频、解析标签，读取失败时回退文件名。
 - **桌面设置**：多主题、字体与窗口设置、代理设置，以及歌单同步和导入导出。
@@ -38,7 +40,9 @@
 
 ## 本分支已做的修改
 
-| 方向          | 已完成内容                                                           | 当前状态                                        |
+下表保留 M2–M35 等早期批次的演进记录，阶段状态按当批记载；后续进展见其后的 M76–M92 摘要，不应把早期的“尚未接入”当作当前全仓结论。
+
+| 方向          | 已完成内容                                                           | 阶段状态与说明                                  |
 | ------------- | -------------------------------------------------------------------- | ----------------------------------------------- |
 | 桌面交互      | 极光分隔条、点击弹性回弹、歌词点击跳转                               | 实现已提交，真机体验仍待验收                    |
 | Rust 扫描模块 | 音频目录扫描、元数据解析，补充跳过文件、解析失败和遍历错误计数       | Electron 本地扫描优先调用 Rust，异常回退 Node |
@@ -60,7 +64,20 @@
 | 打包修复      | 修正平台级 `files` 覆盖顶层白名单，排除测试素材、Rust 工程和工具目录 | 历史 asar 从 2844.5 MB 降至 22.2 MB             |
 | FPS/GPU 调度  | Rust profile 支持自动显示器同步、连续 FPS 与静态回退；GPU 硬件优先并监控失败 | M34 过渡切片；设置滑杆与原生窗口仍在后续迁移     |
 | 合并桌面歌词  | `lyrics / combined` 模式；封面、曲目信息、歌词和播放控制共用一个桌面窗口 | M35 已接入；完整 Rust 原生窗口仍在后续迁移 |
-| 工程存档      | `MEMORY.md` 记录决策与里程碑事实，随升版提交                         | 当前档案版本 v5.36；验收结论由项目所有者作出     |
+| 工程存档      | `MEMORY.md` 记录决策与里程碑事实，随升版提交                         | 当前档案版本 v5.96；验收结论由项目所有者作出     |
+
+后续里程碑摘要（M76–M90 为 Rust 原生壳切片，M91 为守卫加固，M92 为 Electron 交付）：
+
+| 批次 | 已完成内容 | 边界与状态 |
+| --- | --- | --- |
+| M76–M84 Rust 本地切片 | 持久曲库、文件/目录导入、本地播放与队列、文件关联启动、本地索引搜索、歌词、Ctrl+V、十段 EQ 与 Rust NSIS 构建入口 | 属于 `aurora-app` 实验；Electron 曲库/设置迁移尚未完成，真实桌面交互与听音仍待验收 |
+| M85–M87 酷狗（KG） | 在线搜索、单曲解析与播放、64 KiB 首段缓冲后渐进播放 | 已接通切片；远程顺序流不支持 HTTP Range 快速 seek |
+| M88–M89 酷我（KW） | 在线搜索、单曲渐进播放、authst 的 Windows DPAPI 存取与设置页操作 | 未知加密流拒播；真实服务、窗口与设备验收仍待完成 |
+| M90 QQ 音乐 / 网易云（WY） | QQ 签名搜索、网易云搜索、搜索结果页与单曲渐进播放接线 | 已完成 provider 与 UI/播放两段接线；不代表完整账号、同步或全功能替代 |
+| M91 守卫加固 | 修正断言恒真、切片失配与格式敏感问题，补充隔离负向对照 | 历史验证与边界详见交接手册；未改产品代码 |
+| M92 包瘦身与启动延后 | 清除陈旧构建产物、收窄打包依赖/资源，按需加载更新器并将启动静默检查延后 5 秒 | 已闭环；Electron 安装包与装/启/卸记录见下方发布说明及交接手册 |
+
+逐批证据、未验收项和源码包交付说明见 [开发交接手册](./DEVELOPMENT_HANDOFF.md)。Rust 壳已有的搜索/播放切片与安装包不意味着完整 Rust 产品已交付。
 
 2026-09-04 的 Windows 安装包记录为 **97,099,765 字节**（按 1024 换算约 **92.6 MiB**）。这是指定历史构建的记录，后续构建需重新核验，不能据此推断当前机器的性能或体验。
 
@@ -87,15 +104,23 @@
 - **曲库基建**：增量扫描、SQLite FTS5、虚拟滚动与缓存，围绕大型曲库逐步验证。
 - **在线体验**：封面缓存、歌单虚拟滚动和下一首预加载。
 - **桌面体验**：继续完善扫描进度岛、封面取色、玻璃与光照、统一动效 tokens、极光返工及失焦暂停的真机验收。
-- **架构演进**：Electron 继续发版，Tauri 壳保持并行验证；功能对等和测试充分后再决定发布渠道切换。
+- **架构演进**：Electron 继续交付，共享 Rust 核心按模块逐步迁移；Win32/GDI 与 Tauri 壳作为独立实验分别评估，不预设替换主壳或切换发布渠道。
 
 性能目标需要基准与真机数据支持；不预先承诺内存下降幅度或具体完成时间。
 
+### Rust 迁移路线建议
+
+推荐保留 Electron 的现有交付链，将可复用的扫描、曲库、解析、音频与 Provider 边界逐步下沉到共享 Rust 核心，经 N-API 接回产品。每批按行为对等、错误处理、回退路径和性能数据验收，复用已有实现与守卫，避免仅以语言占比或实验安装包大小判断迁移完成度。
+
+壳层另行评估：对 `aurora-app` 的 Win32/GDI 路线与 `src-tauri` 的 Tauri 路线，分别核对功能缺口、中文输入/IME、无障碍、窗口与桌面歌词、数据迁移、打包更新和维护成本，再以真实服务与设备测试决定是否推进。现阶段不承诺从零重写，也不把任何实验壳视为 Electron 的完整替代。
+
 ## 获取与运行
 
-本仓库当前没有已发布的 GitHub Release，开发者可从源码构建；后续发布入口为 [本仓库 Releases](https://github.com/Combineqw/kunyin-neo/releases)。
+**已发布的 Electron Windows 安装包**：[Combineqw/kunyin-desktop · v1.1.0](https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0)，发布于 **2026-11-08**，安装包为 **94,004,088 字节**。这是 M92 的历史交付记录，安装包未签名；已记录该包的安装、启动与卸载检查，不等于干净机器、真实服务或听音体验全部验收。
 
-当前 `electron-builder.yml` 的发布目标仍指向上游 `ikunshare/kunyin-desktop`，本分支的自动更新渠道尚未完成切换；现有客户端的更新提示不能作为本仓库发布的依据。
+项目源码与身份仍为 [Combineqw/kunyin-neo](https://github.com/Combineqw/kunyin-neo)；上述 Release 位于另一个发布仓库。1.2.0 开发状态、验证命令和接手顺序见 [Alpha 7 交接方案](./docs/ALPHA_7_HANDOFF.md)。`electron-builder.yml` 的 `publish` 仍为 `owner: ikunshare` / `repo: kunyin-desktop`，**自动更新渠道尚未切换**，不能由 fork 上已有 Release 推断客户端会从该渠道更新。
+
+源码构建按下方步骤执行；交接记录与源码包范围、冻结版本及核验方式见 [开发交接手册的源码包章节](./DEVELOPMENT_HANDOFF.md#源码包交付物)。
 
 ### 开发环境
 
@@ -106,17 +131,26 @@
 ```bash
 git clone https://github.com/Combineqw/kunyin-neo.git
 cd kunyin-neo
-npm install
+npm ci
+npm run native:setup
+npm run native:build
+npm run build
+npm run verify
 npm run dev
 ```
+
+`native:setup` 为 `crates/aurora-native` 准备独立的 `@napi-rs/cli`，根目录 `npm ci` 不会代替这一步；`native:build` 编译 N-API 模块。按当前 `package.json` 与 `scripts/preflight.mjs`，`verify` 先检查 `crates/aurora-native/aurora-native.win32-x64-msvc.node` 和 `out/renderer/index.html`，因此干净检出必须先完成原生与前端构建。当前这条完整验证链以 Windows x64 为前提，其他平台需单独核对产物和测试前置。
 
 ### 检查与构建
 
 ```bash
-# ESLint、类型检查、核心域、主题对比度和动效约束
+# 前置产物就绪后：ESLint、类型检查与完整测试链
 npm run verify
 
-# 编译应用
+# 依赖已安装时，串行执行静态检查、native:setup/native:build、应用构建与测试
+npm run verify:full
+
+# 单独编译应用
 npm run build
 
 # Windows 安装包
@@ -129,7 +163,9 @@ macOS / Linux 构建入口分别为 `npm run build:mac` 和 `npm run build:linux
 
 `npm run native:compare` 用于 Node/Rust 影子比对，需先准备本机对应的原生模块产物及测试素材。扫描和歌词的边界样本可通过 `node scripts/boundary-fixtures.mjs` 生成；该命令只生成样本，不代表比对测试已经执行或通过。
 
-## Native Rust migration
+## Native Rust migration（M10–M33 历史逐批记录）
+
+> 以下英文保留各批次当时的实现边界与检查命令，文中的 “now / remains / later” 只描述对应历史阶段，不代表 `ed74b84` 的整体现状。当前产品形态、M76–M92 进展和迁移建议以上文为准；更多逐批事实与验证边界见 [开发交接手册](./DEVELOPMENT_HANDOFF.md)。本节仅保留历史检查命令，本轮实际复验结果以上文与交接手册为准；未全量重跑历史检查。
 
 M10 extends the Tauri slice with a Rust SQLite repository (`aurora-library`)
 that preserves schema v9, system playlists, ordering, redirects, and JSON song

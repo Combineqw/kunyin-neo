@@ -35,6 +35,23 @@ export function recordPlayEvent(input: PlayEventInput): void {
   const completion = durationMs > 0 ? Math.min(1, playedMs / durationMs) : input.ended ? 1 : 0
   const skipped = !input.ended && completion < SKIP_COMPLETION_THRESHOLD ? 1 : 0
   const db = getDb()
+  // 歌曲、标签、播放事件与裁剪必须同进同退，否则中途失败会留下半写状态。
+  const writePlayEvent = db.transaction(() => {
+    insertSong(db, input)
+    insertPlayEvent(db, input, { durationMs, playedMs, completion, skipped })
+    prunePlayEvents(db)
+  })
+  writePlayEvent()
+}
+
+type PlayEventStats = {
+  durationMs: number
+  playedMs: number
+  completion: number
+  skipped: number
+}
+
+function insertSong(db: ReturnType<typeof getDb>, input: PlayEventInput): void {
   db.prepare(`INSERT OR REPLACE INTO ${TABLE_SONGS} (song_id, source, song_json) VALUES (?, ?, ?)`).run(
     input.item.id,
     input.item.type,
@@ -45,11 +62,22 @@ export function recordPlayEvent(input: PlayEventInput): void {
      VALUES (?, ?, ?, ?)
      ON CONFLICT(song_id, source) DO UPDATE SET tags_json = excluded.tags_json, updated_at = excluded.updated_at`
   ).run(input.item.id, input.item.type, JSON.stringify(input.item.tags ?? []), input.playedAt)
+}
+
+function insertPlayEvent(
+  db: ReturnType<typeof getDb>,
+  input: PlayEventInput,
+  stats: PlayEventStats
+): void {
+  const { durationMs, playedMs, completion, skipped } = stats
   db.prepare(
     `INSERT INTO ${TABLE_PLAY_EVENTS}
       (song_id, source, played_at, duration_ms, played_ms, completion, skipped)
      VALUES (?, ?, ?, ?, ?, ?, ?)`
   ).run(input.item.id, input.item.type, input.playedAt, durationMs, playedMs, completion, skipped)
+}
+
+function prunePlayEvents(db: ReturnType<typeof getDb>): void {
   db.prepare(
     `DELETE FROM ${TABLE_PLAY_EVENTS} WHERE id <=
       (SELECT id FROM ${TABLE_PLAY_EVENTS} ORDER BY id DESC LIMIT 1 OFFSET ?)`

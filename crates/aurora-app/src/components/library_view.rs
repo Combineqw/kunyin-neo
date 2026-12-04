@@ -10,18 +10,13 @@
 use serde::{Deserialize, Serialize};
 use crate::state::AppTrack;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LibraryCategoryTab {
+    #[default]
     Tracks,
     Albums,
     Artists,
     Folders,
-}
-
-impl Default for LibraryCategoryTab {
-    fn default() -> Self {
-        Self::Tracks
-    }
 }
 
 impl LibraryCategoryTab {
@@ -35,18 +30,13 @@ impl LibraryCategoryTab {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum LibrarySortOrder {
+    #[default]
     DateAdded,
     Title,
     Artist,
     PlayCount,
-}
-
-impl Default for LibrarySortOrder {
-    fn default() -> Self {
-        Self::DateAdded
-    }
 }
 
 impl LibrarySortOrder {
@@ -136,6 +126,24 @@ impl LibraryViewModel {
         };
         model.recompute_summaries();
         model
+    }
+
+    pub fn replace_tracks(&mut self, tracks: Vec<AppTrack>) {
+        self.tracks = tracks;
+        self.recompute_summaries();
+    }
+
+    pub fn upsert_track(&mut self, track: AppTrack) {
+        if let Some(existing) = self
+            .tracks
+            .iter_mut()
+            .find(|item| item.id == track.id && item.source == track.source)
+        {
+            *existing = track;
+        } else {
+            self.tracks.push(track);
+        }
+        self.recompute_summaries();
     }
 
     pub fn new_with_samples() -> Self {
@@ -295,7 +303,7 @@ impl LibraryViewModel {
             }
             LibrarySortOrder::PlayCount => {
                 // Longer songs as simulated proxy or reverse id
-                list.sort_by(|a, b| b.duration_ms.cmp(&a.duration_ms));
+                list.sort_by_key(|t| std::cmp::Reverse(t.duration_ms));
             }
         }
 

@@ -10,9 +10,14 @@ aurora-core = { path = "../aurora-core" }
 aurora-player = { path = "../aurora-player" }
 aurora-library = { path = "../aurora-library" }
 aurora-audio = { path = "../aurora-audio" }
+aurora-source = { path = "../aurora-source" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
+url = "2.5"
+ring = "0.17"
+base64 = "0.22"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
@@ -20,6 +25,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_UI_WindowsAndMessaging",
     "Win32_Graphics_Gdi",
     "Win32_System_LibraryLoader",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Controls_Dialogs",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell_Common",
+    "Win32_System_Com",
+    "Win32_System_Ole",
 ] }
 
 [profile.release]

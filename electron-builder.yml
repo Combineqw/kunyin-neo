@@ -7,13 +7,31 @@ electronLanguages:
   - zh-CN
   - en-US
 afterPack: scripts/afterPack.js
+asarUnpack:
+  - node_modules/ffmpeg-static/ffmpeg*
 # 打包后主进程以 process.resourcesPath/assets/icons 读取窗口、托盘与缩略图图标。
 # 因此不能只依赖 app 内的源码资源，需显式复制至安装目录的 resources/assets/icons。
+#
+# 只复制运行时真正读取的图标：主窗口 icon.png（windows/main.ts）与托盘/任务栏缩略图
+# icon.ico、32x32.png、thumb-*.png（modules/media/index.ts）。其余 8 个尺寸的 PNG 与
+# icon.icns 在 src/ 内零引用（icns 只供 mac 打包用），留在这里等于白占安装包体积。
 extraResources:
-  - from: resources/icons
-    to: assets/icons
-  - from: resources/autoeq
-    to: assets/autoeq
+  - from: resources/licenses
+    to: licenses
+  - from: resources/icons/icon.png
+    to: assets/icons/icon.png
+  - from: resources/icons/icon.ico
+    to: assets/icons/icon.ico
+  - from: resources/icons/32x32.png
+    to: assets/icons/32x32.png
+  - from: resources/icons/thumb-prev.png
+    to: assets/icons/thumb-prev.png
+  - from: resources/icons/thumb-play.png
+    to: assets/icons/thumb-play.png
+  - from: resources/icons/thumb-pause.png
+    to: assets/icons/thumb-pause.png
+  - from: resources/icons/thumb-next.png
+    to: assets/icons/thumb-next.png
 files:
   # 白名单式收集：只打包编译产物、清单与生产依赖；项目内其余内容（src/.git/历史构建目录等）一律不收。
   - 'out/**'
@@ -25,6 +43,16 @@ files:
   - '!node_modules/better-sqlite3/build/**'
   # musl 版用不上：Electron 官方发行版依赖 glibc
   - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
+  # sourcemap 只服务于调试，运行期不会被读取（electron-updater 自带 32 个 .map，约 320 KB）
+  - '!**/*.map'
+  # opencc-js 只用到 t2cn；其余转换方向与词典运行期不会被 require（详见 win.files 同名注释）
+  - '!node_modules/opencc-js/dist/esm/**'
+  - '!node_modules/opencc-js/dist/esm-lib/**'
+  - '!node_modules/opencc-js/dist/umd/cn2t.js'
+  - '!node_modules/opencc-js/dist/umd/full.js'
+  - '!node_modules/opencc-js/README*.md'
+  - '!node_modules/opencc-js/CHANGELOG.md'
+  - '!node_modules/node-addon-api/**'
 win:
   executableName: kunyin-desktop
   icon: resources/icons/icon.ico
@@ -71,6 +99,17 @@ win:
     - '!node_modules/better-sqlite3/build/**'
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{darwin,linux}-*.node'
+    - '!**/*.map'
+    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
+    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    - '!node_modules/opencc-js/dist/esm/**'
+    - '!node_modules/opencc-js/dist/esm-lib/**'
+    - '!node_modules/opencc-js/dist/umd/cn2t.js'
+    - '!node_modules/opencc-js/dist/umd/full.js'
+    - '!node_modules/opencc-js/README*.md'
+    - '!node_modules/opencc-js/CHANGELOG.md'
+    # node-addon-api 只有编译期用的 C++ 头文件，运行期不会被 require（better-sqlite3 直接加载 prebuilds/*.node）。
+    - '!node_modules/node-addon-api/**'
 nsis:
   artifactName: ${name}-${version}-setup.${ext}
   # 安装向导的用户协议页（内容为 MIT License，见 build/license.txt）
@@ -108,6 +147,17 @@ mac:
     - '!node_modules/better-sqlite3/build/**'
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{linux,win32}-*.node'
+    - '!**/*.map'
+    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
+    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    - '!node_modules/opencc-js/dist/esm/**'
+    - '!node_modules/opencc-js/dist/esm-lib/**'
+    - '!node_modules/opencc-js/dist/umd/cn2t.js'
+    - '!node_modules/opencc-js/dist/umd/full.js'
+    - '!node_modules/opencc-js/README*.md'
+    - '!node_modules/opencc-js/CHANGELOG.md'
+    # node-addon-api 只有编译期用的 C++ 头文件，运行期不会被 require（better-sqlite3 直接加载 prebuilds/*.node）。
+    - '!node_modules/node-addon-api/**'
 dmg:
   artifactName: ${name}-${version}.${ext}
 linux:
@@ -128,6 +178,17 @@ linux:
     - '!node_modules/better-sqlite3/build/**'
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{darwin,win32}-*.node'
+    - '!**/*.map'
+    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
+    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    - '!node_modules/opencc-js/dist/esm/**'
+    - '!node_modules/opencc-js/dist/esm-lib/**'
+    - '!node_modules/opencc-js/dist/umd/cn2t.js'
+    - '!node_modules/opencc-js/dist/umd/full.js'
+    - '!node_modules/opencc-js/README*.md'
+    - '!node_modules/opencc-js/CHANGELOG.md'
+    # node-addon-api 只有编译期用的 C++ 头文件，运行期不会被 require（better-sqlite3 直接加载 prebuilds/*.node）。
+    - '!node_modules/node-addon-api/**'
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false

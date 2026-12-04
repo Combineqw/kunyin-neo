@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { nextTick, ref } from 'vue'
+import { ref } from 'vue'
 import AppIcon from '../../components/AppIcon.vue'
 import SettingBasic from './SettingBasic.vue'
 import SettingAnimation from './SettingAnimation.vue'
 import SettingPlay from './SettingPlay.vue'
+import SettingSources from './SettingSources.vue'
 import SettingRecommendation from './SettingRecommendation.vue'
 import SettingLyric from './SettingLyric.vue'
 import SettingDesktopLyric from './SettingDesktopLyric.vue'
@@ -22,6 +23,7 @@ const tocList = [
   { id: 'SettingBasic', title: '外观与界面', icon: 'settings' },
   { id: 'SettingAnimation', title: '动效实验室', icon: 'heartbeat' },
   { id: 'SettingPlay', title: '播放', icon: 'play' },
+  { id: 'SettingSources', title: '音源', icon: 'headphone' },
   { id: 'SettingRecommendation', title: '个性化推荐', icon: 'heart-mode' },
   { id: 'SettingLyric', title: '歌词', icon: 'lyric' },
   { id: 'SettingDesktopLyric', title: '桌面歌词', icon: 'translate' },
@@ -39,6 +41,7 @@ const components: Record<TocId, unknown> = {
   SettingBasic,
   SettingAnimation,
   SettingPlay,
+  SettingSources,
   SettingRecommendation,
   SettingLyric,
   SettingDesktopLyric,
@@ -51,13 +54,34 @@ const components: Record<TocId, unknown> = {
 }
 
 const activeId = ref<TocId>('SettingBasic')
-const contentRef = ref<HTMLElement>()
 
 function toggleTab(id: TocId): void {
   activeId.value = id
-  void nextTick(() => {
-    contentRef.value?.scrollTo({ top: 0, behavior: 'smooth' })
-  })
+}
+
+function moveTab(event: KeyboardEvent, index: number): void {
+  const last = tocList.length - 1
+  let target: number
+  switch (event.key) {
+    case 'ArrowDown':
+      target = index === last ? 0 : index + 1
+      break
+    case 'ArrowUp':
+      target = index === 0 ? last : index - 1
+      break
+    case 'Home':
+      target = 0
+      break
+    case 'End':
+      target = last
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  const { id } = tocList[target]
+  toggleTab(id)
+  document.getElementById(`tab-${id}`)?.focus()
 }
 </script>
 
@@ -65,28 +89,34 @@ function toggleTab(id: TocId): void {
   <div class="main">
     <aside class="toc scroll glass-surface glass-thin">
       <header class="toc-head">
-        <span class="eyebrow">PREFERENCES</span>
         <h1>设置</h1>
-        <p>让音乐按你的方式播放</p>
       </header>
-      <ul role="toolbar">
-        <li v-for="h2 in tocList" :key="h2.id">
+      <ul role="tablist" aria-label="设置分类" aria-orientation="vertical">
+        <li v-for="(h2, index) in tocList" :key="h2.id" role="presentation">
           <button
-            class="toc-h2 pressable pressable-subtle"
+            class="toc-h2 pressable pressable-subtle pressable-immediate"
             :class="{ active: activeId === h2.id }"
             role="tab"
+            :id="`tab-${h2.id}`"
+            aria-controls="settings-panel"
             :aria-selected="activeId === h2.id"
-            :aria-label="h2.title"
+            :tabindex="activeId === h2.id ? 0 : -1"
             @click="toggleTab(h2.id)"
+            @keydown="moveTab($event, index)"
           >
             <AppIcon :name="h2.icon" :size="17" />
             <span>{{ h2.title }}</span>
-            <AppIcon name="chevron-right" :size="14" class="active-icon" />
           </button>
         </li>
       </ul>
     </aside>
-    <div ref="contentRef" class="setting scroll">
+    <div
+      id="settings-panel"
+      :key="activeId"
+      class="setting scroll"
+      role="tabpanel"
+      :aria-labelledby="`tab-${activeId}`"
+    >
       <dl>
         <component :is="components[activeId]" />
       </dl>
@@ -107,9 +137,11 @@ function toggleTab(id: TocId): void {
 }
 .toc {
   flex: 0 0 218px;
+  margin: 12px;
   padding: 22px 14px 18px;
   overflow-y: auto;
-  border-right: 1px solid var(--color-border);
+  border: 1px solid var(--glass-border);
+  border-radius: var(--radius-md);
   background: var(--glass-thin-background);
   backdrop-filter: blur(var(--glass-thin-blur)) saturate(var(--glass-thin-saturation));
   -webkit-backdrop-filter: blur(var(--glass-thin-blur)) saturate(var(--glass-thin-saturation));
@@ -117,24 +149,11 @@ function toggleTab(id: TocId): void {
 .toc-head {
   padding: 0 10px 20px;
 }
-.eyebrow {
-  display: block;
-  margin-bottom: 5px;
-  color: var(--color-primary-font);
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: 0.18em;
-}
 .toc-head h1 {
   font-size: 25px;
   line-height: 1.15;
   font-weight: 720;
   letter-spacing: -0.04em;
-}
-.toc-head p {
-  margin-top: 7px;
-  color: var(--color-font-label);
-  font-size: 11px;
 }
 .toc ul {
   display: grid;
@@ -157,29 +176,37 @@ function toggleTab(id: TocId): void {
   background: transparent;
   padding: 10px 10px;
   cursor: pointer;
-  /* 形变（含 hover 横移与按压缩放）统一交给全局 .pressable，这里不再自己
-     声明 transform / transform 过渡——自己写会整条覆盖掉按压的 scale。 */
-  transition: background-color var(--anim-dur-fast) var(--anim-ease-standard);
 }
 .toc-h2:not(.active):hover {
   background-color: var(--color-button-background-hover);
-  /* 横移改喂 .pressable 的 --press-shift，与按下缩放复合 */
-  --press-shift: 2px;
 }
 .toc-h2.active {
   color: var(--color-primary-font);
   background: var(--color-primary-background);
-  font-weight: 650;
 }
-.active-icon {
-  margin-left: auto;
-  opacity: 0;
-  transform: translateX(-3px);
-  transition: 0.18s ease;
+
+.toc-h2:focus-visible {
+  outline: 2px solid var(--color-focus-ring, var(--color-primary));
+  outline-offset: -2px;
 }
-.toc-h2.active .active-icon {
-  opacity: 0.75;
-  transform: none;
+html.aurora-tonal .toc {
+  background: var(--color-content-background);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-theme^='aurora']:not(.theme-dark) .toc {
+  border-color: var(--glass-border);
+  box-shadow: none;
+}
+html.seasonal-scene .toc {
+  background: color-mix(in srgb, var(--color-main-background) 42%, transparent);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.aurora-tonal .toc-h2.active {
+  color: var(--color-button-font-selected);
+  background: var(--color-button-background-selected);
 }
 
 .setting {
@@ -219,6 +246,19 @@ function toggleTab(id: TocId): void {
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.05);
   backdrop-filter: blur(var(--glass-regular-blur)) saturate(var(--glass-regular-saturation));
   -webkit-backdrop-filter: blur(var(--glass-regular-blur)) saturate(var(--glass-regular-saturation));
+}
+html.aurora-tonal .setting :deep(dd) {
+  background: var(--color-player-background);
+  box-shadow: none;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html.seasonal-scene .setting :deep(dd) {
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-theme^='aurora']:not(.theme-dark) .setting :deep(dd) {
+  box-shadow: none;
 }
 .setting :deep(dd > div) {
   padding: 0;
@@ -264,7 +304,7 @@ function toggleTab(id: TocId): void {
 }
 .setting :deep(input[type='text']:focus),
 .setting :deep(input[type='number']:focus) {
-  border-color: var(--color-primary);
+  border-color: var(--color-focus-ring, var(--color-primary));
   box-shadow: 0 0 0 3px var(--color-primary-alpha-800);
 }
 .setting :deep(input[type='range']) {
@@ -278,12 +318,15 @@ function toggleTab(id: TocId): void {
   box-shadow: 0 0 0 1px var(--color-primary-alpha-800);
 }
 
+@media (prefers-reduced-transparency: reduce) {
+  html.seasonal-scene .toc {
+    background: var(--color-main-background);
+  }
+}
+
 @media (max-width: 760px) {
   .toc {
     flex-basis: 170px;
-  }
-  .toc-head p {
-    display: none;
   }
   .setting {
     padding-inline: 20px;

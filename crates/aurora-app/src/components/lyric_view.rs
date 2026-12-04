@@ -31,6 +31,10 @@ impl LyricViewModel {
         Self { lines }
     }
 
+    pub fn empty_state_message(&self) -> Option<&'static str> {
+        self.lines.is_empty().then_some("未找到本地歌词")
+    }
+
     pub fn format_time_badge(ms: u64) -> String {
         let total_sec = ms / 1000;
         let min = total_sec / 60;
@@ -112,5 +116,19 @@ pub mod tests {
         let prev_item = viewport.iter().find(|i| i.index == 0).unwrap();
         assert_eq!(prev_item.scale, 1.0);
         assert!((prev_item.opacity - 0.65).abs() < 0.01);
+    }
+
+    #[test]
+    fn lyric_view_shows_empty_state_only_without_lyrics() {
+        let empty_model = LyricViewModel::new(Vec::new());
+        assert_eq!(empty_model.empty_state_message(), Some("未找到本地歌词"));
+        assert!(empty_model.build_viewport(0, 7).is_empty());
+
+        let model_with_lyrics = LyricViewModel::new(vec![LyricLine {
+            start: 0,
+            end: 1000,
+            text: "本地歌词".to_string(),
+        }]);
+        assert_eq!(model_with_lyrics.empty_state_message(), None);
     }
 }

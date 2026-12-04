@@ -14,11 +14,12 @@ import {
   type MusicItem,
   type MusicListResult
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type SongSearchOptions } from '../base'
 import { requestJson } from '../../net/request'
 import { decryptQrc, parseTxQrc } from '../../crypto/lyric'
 import { jooxTrackUrl } from './sign'
-import { num, parseSongInfo } from './item'
+import { num, parseSongInfoFallback } from './item'
+import { nativeParseJooxSearchPage } from '../../native/bridge-runtime.js'
 
 const SEARCH_URL = 'http://avatar.api.joox.com/commonCgi/search/get'
 
@@ -61,7 +62,12 @@ export class JooxProvider extends BaseProvider {
   readonly source = 'joox' as const
   readonly displayName = 'JOOX'
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     const sin = page * size
     const body = {
       header: searchHeader(),
@@ -81,6 +87,10 @@ export class JooxProvider extends BaseProvider {
       body
     }).catch(() => null)
 
+    if (!json && options?.throwOnError) return this.failedSongSearch(page, size, options)
+    const native = await nativeParseJooxSearchPage<MusicListResult>(json, page, size)
+    if (native !== null) return native
+
     const sum = num(json?.sum, 0)
     const aggs = json?.song_aggregation_list
     if (!Array.isArray(aggs) || aggs.length === 0) return this.emptyList(page, size)
@@ -90,7 +100,7 @@ export class JooxProvider extends BaseProvider {
       const itemList = agg?.item_list
       if (!Array.isArray(itemList)) continue
       for (const it of itemList) {
-        const parsed = parseSongInfo(it?.song_info)
+        const parsed = parseSongInfoFallback(it?.song_info)
         if (parsed) result.push(parsed)
       }
     }

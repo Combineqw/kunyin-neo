@@ -46,8 +46,9 @@ function isFresh(value: DailyCache | null): value is DailyCache {
 export function getDailyRecommendations(force = false): DailyCache {
   const settings = getSettings().player
   if (!settings.dailyRecommendationEnabled) {
-    cache = { generatedAt: Date.now(), entries: [] }
-    return cache
+    // 关闭时只返回一个临时空结果，绝不写 cache / 落盘：否则重新打开开关后会命中
+    // 这份「刚生成、内容为空」的假缓存，24 小时内都拿不到真实推荐。
+    return { generatedAt: Date.now(), entries: [] }
   }
   if (!cache) cache = readCache<DailyCache>(DAILY_KEY)
   if (!history.length) {

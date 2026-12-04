@@ -13,6 +13,28 @@ const KRC_KEY = Buffer.from([64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 2
 const YEELION = Buffer.from('yeelion', 'latin1')
 
 /**
+ * 歌词解压的输出上限。
+ *
+ * 歌词是纯文本：逐字轨最长的 KRC 也就几百 KB，16MiB 足以放下任何正常歌词。
+ * 而 deflate 的压缩比可达上千倍，几 KB 输入就能膨胀出几百 MB，直接打死主进程。
+ * 歌词经 http 接口下发，且本项目默认放行无效证书，中间人完全有能力替换响应体。
+ */
+const MAX_INFLATED_BYTES = 16 * 1024 * 1024
+
+/** inflate 并限制输出大小；超限与数据损坏同样抛错，由调用方 catch 按「解不出」处理。 */
+function readInflated(buf: Buffer): Buffer {
+  return inflateSync(buf, { maxOutputLength: MAX_INFLATED_BYTES })
+}
+
+/**
+ * 拉丁正文判定：可打印 ASCII 且至少含一个字母。
+ * 音译行与英文唱词都满足它，区别只在「上一行是不是拉丁正文」——见 parseKuwo 的分类循环。
+ */
+function isLatinText(s: string): boolean {
+  return /^[\x20-\x7e\s]*$/.test(s) && /[A-Za-z]/.test(s)
+}
+
+/**
  * 行首时间标签 `[mm:ss.xxx]`（对齐安卓 LrcParser.msFormat / formatTime）。
  */
 function msFormat(ms: number): string {
@@ -44,8 +66,10 @@ export function decryptKrc(data: Buffer): string {
   const out = Buffer.allocUnsafe(body.length)
   for (let i = 0; i < body.length; i++) out[i] = body[i] ^ KRC_KEY[i % 16]
   try {
-    return inflateSync(out).toString('utf-8')
-  } catch {
+    return readInflated(out).toString('utf-8')
+  } catch (e) {
+    // 与 decryptQrc 同口径：解不出时留一条可查记录，否则歌词消失时无从定位。
+    console.warn(`[lyric] KRC 解密失败（输入 ${data.length} 字节）: ${(e as Error)?.message ?? e}`)
     return ''
   }
 }
@@ -59,7 +83,7 @@ export function decryptKuwo(data: Buffer, encoding = 'gb18030'): string {
   const start = sep !== -1 ? sep + 4 : 0
   let inflated: Buffer
   try {
-    inflated = inflateSync(data.subarray(start))
+    inflated = readInflated(data.subarray(start))
   } catch {
     return ''
   }
@@ -82,8 +106,13 @@ export function decryptQrc(hex: string): string {
   if (!data.length) return ''
   try {
     const dec = qqQrcDecrypt(data)
-    return inflateSync(dec).toString('utf-8')
-  } catch {
+    return readInflated(dec).toString('utf-8')
+  } catch (e) {
+    // 返回语义不变（仍是空歌词），但至少留下线索：否则 QQ/JOOX 歌词「消失」时
+    // 完全没有可查的信息。只报长度，不打印整段 hex。
+    console.warn(
+      `[lyric] QRC 解密失败（输入 hex ${hex.length} 字符）: ${e instanceof Error ? e.message : String(e)}`
+    )
     return ''
   }
 }
@@ -113,6 +142,7 @@ function parseKrcLanguage(b64: string): {
   const romaCharList: string[][] = []
   const transList: string[] = []
   const phoneticList: string[] = []
+  let transType: number | null = null
   try {
     const json = JSON.parse(Buffer.from(b64, 'base64').toString('utf-8'))
     const content: unknown[] = Array.isArray(json?.content) ? json.content : []
@@ -131,6 +161,11 @@ function parseKrcLanguage(b64: string): {
           }
         }
       } else {
+        // 多个非 0 类型是不同语种的译文。全部串进同一个数组会让第二语种的行
+        // 顶到第一语种的索引之后，按行号对齐时整体错行；只取第一个非 0 类型
+        // （与下方 contentV2 只取 type 2 同口径）。
+        if (transType === null) transType = item?.type ?? -1
+        if ((item?.type ?? -1) !== transType) continue
         for (const row of lc) {
           transList.push(
             Array.isArray(row) ? row.map((s) => String(s ?? '')).join('') : String(row ?? '')
@@ -181,6 +216,7 @@ export function parseKrc(rawText: string): KrcResult {
 
   const rxTime = /\[(\d+),(\d+)]/
   const rxWord = /<(\d+),(\d+),(\d+)>([^<]*)/g
+  const rxWordClean = /<-?\d+,-?\d+(?:,-?\d+)?>/g
   let idx = 0
 
   for (const raw of text.split('\n')) {
@@ -192,7 +228,6 @@ export function parseKrc(rawText: string): KrcResult {
     const cleanLine = line.replace(rxTime, '')
     const timeTag = msFormat(startMs)
 
-    let textContent = ''
     let chaseContent = ''
     let lastEnd = startMs
     const wordTimings: { absStart: number; absEnd: number }[] = []
@@ -203,7 +238,6 @@ export function parseKrc(rawText: string): KrcResult {
       const off = parseInt(wm[1], 10)
       const dur = parseInt(wm[2], 10)
       const word = wm[4]
-      textContent += word
       const absStart = startMs + off
       chaseContent += `<${formatElyricTime(absStart)}>${word}`
       lastEnd = absStart + dur
@@ -211,8 +245,12 @@ export function parseKrc(rawText: string): KrcResult {
     }
     if (chaseContent) chaseContent += `<${formatElyricTime(lastEnd)}>`
 
-    lrcOut.push(timeTag + textContent)
-    charOut.push(timeTag + chaseContent)
+    // 正文取「剥掉逐字标签后的原文」，不用逐字标签重建：rxWord 只吃 <off,dur,x> 之后的
+    // 散字，首个标签之前的文本、整行无标签的行都不在匹配范围内，重建会整段丢字。
+    // 与 parseKuwo（:449 用 d.clean）同口径。
+    const plainText = cleanLine.replace(rxWordClean, '').trim()
+    lrcOut.push(timeTag + plainText)
+    charOut.push(timeTag + (chaseContent || plainText))
 
     // 逐字音译（type 0 的按字数组）→ 挂到每字时间
     const romaChars = lang.romaCharList[idx]
@@ -351,7 +389,7 @@ export function parseKuwo(text: string): {
     if (lineHasWords && lastEnd > 0) chase += `<${formatElyricTime(lastEnd)}>`
 
     const clean = cleanContent.trim()
-    const isLatin = !!clean && /^[\x20-\x7e\s]+$/.test(clean) && /[A-Za-z]/.test(clean)
+    const isLatin = isLatinText(clean)
     timeMsList.push(lineStartMs)
     parsed.push({
       timeStr,
@@ -376,34 +414,40 @@ export function parseKuwo(text: string): {
     if (line.hasTags) hasWordTiming = true
     // 纯空行（无逐字标签，如结尾占位）不是唱词，跳过
     if (line.empty && !line.hasTags) continue
-    if (line.isRoma) {
-      // 音译行：挂到上一条主行（时间戳用该主行的，天然 1:1）
-      const last = mainIdx[mainIdx.length - 1]
-      if (last != null) {
-        romaOf.set(last, line.clean)
-        // 逐字音译：空格分隔的音节 1:1 挂到上一主行每字绝对时间（对齐安卓 parseKg 的 chroma）。
-        // 音节数≠字数（日文促音/长音连读）时按 min 截断，多余音节丢弃，酷狗同样处理。
-        const target = parsed[last]
-        if (target.wordTimings.length) {
-          const syllables = line.clean.trim().split(/\s+/)
-          const count = Math.min(syllables.length, target.wordTimings.length)
-          let chroma = ''
-          for (let w = 0; w < count; w++) {
-            chroma += `<${formatElyricTime(target.wordTimings[w].start)}>${syllables[w]}`
-          }
-          if (count > 0) chroma += `<${formatElyricTime(target.wordTimings[count - 1].end)}>`
-          if (chroma) chromaOf.set(last, chroma)
+    const last = mainIdx[mainIdx.length - 1]
+    // 音译行：挂到上一条主行（时间戳用该主行的，天然 1:1）。
+    // 「有标签 + 全零 + 拉丁」并不足以认定音译：英文唱词整行给 <0,0> 占位时同样满足。
+    // 真音译是逐音节一个标签（<0,0>yan <0,0>zin），整行占位只有一个标签，
+    // 所以再要求「标签数 ≥ 音节数」；并且上一主行本身是拉丁正文时这行就是真歌词。
+    const syllablesOfLine = line.clean.trim().split(/\s+/).length
+    const perSyllable = line.wordTimings.length >= syllablesOfLine
+    if (line.isRoma && perSyllable && last != null && !isLatinText(parsed[last].clean)) {
+      romaOf.set(last, line.clean)
+      // 逐字音译：空格分隔的音节 1:1 挂到上一主行每字绝对时间（对齐安卓 parseKg 的 chroma）。
+      // 音节数≠字数（日文促音/长音连读）时按 min 截断，多余音节丢弃，酷狗同样处理。
+      const target = parsed[last]
+      if (target.wordTimings.length) {
+        const syllables = line.clean.trim().split(/\s+/)
+        const count = Math.min(syllables.length, target.wordTimings.length)
+        let chroma = ''
+        for (let w = 0; w < count; w++) {
+          chroma += `<${formatElyricTime(target.wordTimings[w].start)}>${syllables[w]}`
         }
+        if (count > 0) chroma += `<${formatElyricTime(target.wordTimings[count - 1].end)}>`
+        if (chroma) chromaOf.set(last, chroma)
       }
       continue
     }
     if (i + 1 < parsed.length && timeMsList[i + 1] === timeMsList[i]) {
-      // 重复时间戳 [首行, 主唱词]：首行为上一主行的翻译/元信息（AI 音译声明、空占位等）
-      const last = mainIdx[mainIdx.length - 1]
-      if (last != null && !(line.hasTags && line.allZero && line.empty)) {
-        transOf.set(last, line.clean)
-      }
-      mainIdx.push(i + 1)
+      // 重复时间戳的两行是「主唱词 + 译文」。酷我的译文行不带逐字标签、主唱词行带，
+      // 所以带标签的那行才是主唱词；两行标签情况相同时退回「首行译文、次行主唱词」。
+      const next = parsed[i + 1]
+      const mainFirst = line.hasTags && !next.hasTags
+      const mainAt = mainFirst ? i : i + 1
+      const trans = mainFirst ? next : line
+      // 译文挂到自己这一对的主行，而不是上一条主行——否则第一对译文必然丢失。
+      if (!trans.empty) transOf.set(mainAt, trans.clean)
+      mainIdx.push(mainAt)
       i++
       continue
     }

@@ -5,6 +5,7 @@
  * BaseProvider 抽象类本身是主进程实现细节，放在 src/main/providers。
  */
 import type { MusicItem, MusicSource } from './music'
+import type { CustomSourceSelection } from './customSource'
 
 /** 搜索类型 */
 export enum SearchType {
@@ -48,6 +49,20 @@ export interface MediaInfoResult {
   musicItem?: MusicItem
   rejectReason?: string
   encryptionInfo?: EncryptionInfo
+  kind?: 'apple-hls'
+  adamId?: string
+  keyEndpoint?: string
+  codec?: string
+  audioGroup?: string
+  bitrate?: number
+  sampleRate?: number
+  bitDepth?: number
+}
+
+export interface AudioStreamOptions {
+  expectedCustomSource?: CustomSourceSelection
+  autoplay?: boolean
+  nativeRemote?: boolean
 }
 
 /** 本地音频代理结果：可直接喂 <audio> 的 127.0.0.1 URL */
@@ -60,8 +75,9 @@ export interface AudioStreamResult {
   /** 实际命中的音质 id */
   quality: string
   reason?: string
-  /** Native Windows output owns local playback when true; url remains empty. */
+  /** Native output owns playback when true; url remains empty. */
   native?: boolean
+  nativeRemoteSessionId?: string
 }
 
 /** 歌单信息 */

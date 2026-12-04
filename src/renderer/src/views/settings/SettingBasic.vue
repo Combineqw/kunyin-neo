@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 import { useApi } from '../../composables/useApi'
 import { listSystemFonts } from '../../composables/useFonts'
-import { FONT_SIZE_LIST, WINDOW_SIZE_LIST, type ComfortLevel } from '@common'
+import { FONT_SIZE_LIST, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, type ComfortLevel } from '@common'
 import { COMFORT_LEVELS } from '../../theme/comfort'
 import BaseCheckbox from '../../components/BaseCheckbox.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
@@ -13,6 +13,10 @@ import ThemePicker from './components/ThemePicker.vue'
 const store = useSettingsStore()
 const { settings } = storeToRefs(store)
 const api = useApi()
+const playlistPositions = [
+  { id: 'top', label: '顶部' },
+  { id: 'bottom', label: '末尾' }
+]
 
 const fontList = ref<{ id: string; label: string }[]>([{ id: '', label: '默认' }])
 onMounted(async () => {
@@ -26,6 +30,62 @@ onMounted(async () => {
 
 function setAppFont(font: string): void {
   void store.update({ appearance: { appFont: font } })
+}
+
+// 屏幕工作区可能小于常量上限（小屏笔记本常见）：滑杆只提供本机真正可达的值，
+// 否则用户能拖到 1200 px 而窗口被 OS 截断，界面就在说谎。
+const maxWidth = Math.max(
+  WINDOW_WIDTH_RANGE.min,
+  Math.min(WINDOW_WIDTH_RANGE.max, window.screen.availWidth)
+)
+const maxHeight = Math.max(
+  WINDOW_HEIGHT_RANGE.min,
+  Math.min(WINDOW_HEIGHT_RANGE.max, window.screen.availHeight)
+)
+
+/** 夹进滑杆可达区间：历史遗留的超大值不能原样显示成 px */
+function clampDraftSize(value: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, value))
+}
+
+// 拖动中的窗口尺寸草稿：拖动时实时调整窗口，松手才落盘
+const draftWidth = ref(
+  clampDraftSize(settings.value.appearance.windowSize.width, WINDOW_WIDTH_RANGE.min, maxWidth)
+)
+const draftHeight = ref(
+  clampDraftSize(settings.value.appearance.windowSize.height, WINDOW_HEIGHT_RANGE.min, maxHeight)
+)
+watch(
+  () => settings.value.appearance.windowSize,
+  (size) => {
+    draftWidth.value = clampDraftSize(size.width, WINDOW_WIDTH_RANGE.min, maxWidth)
+    draftHeight.value = clampDraftSize(size.height, WINDOW_HEIGHT_RANGE.min, maxHeight)
+  },
+  { deep: true }
+)
+
+function onWidthInput(event: Event): void {
+  draftWidth.value = clampDraftSize(
+    Number((event.target as HTMLInputElement).value),
+    WINDOW_WIDTH_RANGE.min,
+    maxWidth
+  )
+  void api.window.setSize(draftWidth.value, draftHeight.value)
+}
+
+function onHeightInput(event: Event): void {
+  draftHeight.value = clampDraftSize(
+    Number((event.target as HTMLInputElement).value),
+    WINDOW_HEIGHT_RANGE.min,
+    maxHeight
+  )
+  void api.window.setSize(draftWidth.value, draftHeight.value)
+}
+
+function commitWindowSize(): void {
+  void store.update({
+    appearance: { windowSize: { width: draftWidth.value, height: draftHeight.value } }
+  })
 }
 </script>
 
@@ -91,19 +151,35 @@ function setAppFont(font: string): void {
   </dd>
   <dd>
     <h3 id="basic_window_size">窗口尺寸</h3>
-    <div>
-      <BaseCheckbox
-        v-for="item in WINDOW_SIZE_LIST"
-        :id="`setting_window_size_${item.id}`"
-        :key="item.id"
-        class="gap-left"
-        name="setting_window_size"
-        need
-        :model-value="settings.appearance.windowSizeId"
-        :value="item.id"
-        :label="item.name"
-        @update:model-value="store.update({ appearance: { windowSizeId: $event as number } })"
-      />
+    <div class="range-grid">
+      <label class="range-item">
+        <span
+          >宽度 <b>{{ draftWidth }} px</b></span
+        >
+        <input
+          type="range"
+          :min="WINDOW_WIDTH_RANGE.min"
+          :max="maxWidth"
+          step="1"
+          :value="draftWidth"
+          @input="onWidthInput"
+          @change="commitWindowSize"
+        />
+      </label>
+      <label class="range-item">
+        <span
+          >高度 <b>{{ draftHeight }} px</b></span
+        >
+        <input
+          type="range"
+          :min="WINDOW_HEIGHT_RANGE.min"
+          :max="maxHeight"
+          step="1"
+          :value="draftHeight"
+          @input="onHeightInput"
+          @change="commitWindowSize"
+        />
+      </label>
     </div>
   </dd>
   <dd>
@@ -161,6 +237,20 @@ function setAppFont(font: string): void {
         @update:model-value="store.update({ list: { showOperationButtons: $event as boolean } })"
       />
     </div>
+    <div class="playlist-position">
+      <label id="setting_playlist_position_label" for="setting_playlist_position">
+        添加歌曲到列表时的位置
+      </label>
+      <BaseSelect
+        id="setting_playlist_position"
+        aria-labelledby="setting_playlist_position_label"
+        :model-value="settings.list.addToPlaylistPosition"
+        :list="playlistPositions"
+        @update:model-value="
+          store.update({ list: { addToPlaylistPosition: $event === 'top' ? 'top' : 'bottom' } })
+        "
+      />
+    </div>
   </dd>
 </template>
 
@@ -170,6 +260,13 @@ function setAppFont(font: string): void {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+}
+.playlist-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
 }
 .glass-setting {
   overflow: hidden;
@@ -223,6 +320,25 @@ function setAppFont(font: string): void {
 .glass-sample span {
   color: var(--color-font-label);
   font-size: 10px;
+}
+.range-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 32px;
+}
+.range-item {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--color-font-label);
+  font-size: 12px;
+}
+.range-item b {
+  color: var(--color-primary-font);
+  font-weight: 650;
+}
+.range-item input {
+  width: 220px;
 }
 @media (max-width: 560px) {
   .glass-state {

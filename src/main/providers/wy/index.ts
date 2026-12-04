@@ -21,7 +21,7 @@ import {
   type PlaylistSearchResult,
   type UserInfo
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type SongSearchOptions } from '../base'
 import { requestJson } from '../../net/request'
 import { eapiPost, extractMusicU, weapiPost } from '../../crypto/netease'
 import { parseYrc } from '../../crypto/lyric'
@@ -52,7 +52,12 @@ export class WyProvider extends BaseProvider {
   }
 
   // —— 搜索 ——
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     const apiPage = page + 1
     const json = await eapiPost('/api/search/song/list/page', {
       keyword,
@@ -63,7 +68,7 @@ export class WyProvider extends BaseProvider {
       total: apiPage === 1,
       limit: size
     }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyList(page, size)
+    if (!json || json.code !== 200) return this.failedSongSearch(page, size, options)
     const resources: any[] = json.data?.resources ?? []
     const totalCount = num(json.data?.totalCount, 0)
     const items = resources
@@ -142,8 +147,8 @@ export class WyProvider extends BaseProvider {
       checkToken: 'firstRequest',
       sub: 'false',
       e_r: false
-    }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyPage(page, size)
+    })
+    if (json?.code !== 200) throw new Error('网易云歌单目录暂不可用')
     const total = num(json.result?.playlistCount, 0)
     const result = (json.result?.playlists ?? [])
       .map((pl: any) => this.parsePlaylistEntry(pl))
@@ -247,6 +252,9 @@ export class WyProvider extends BaseProvider {
   }
 
   async getArtistSongs(artistId: string, page = 0, size = 30): Promise<MusicListResult> {
+    // 该接口只返回歌手热门榜的固定一批：offset / limit 被忽略（offset=30 仍返回同样那批），
+    // more 恒为 true。所以它无法翻页——若把 more 当「还有下一页」，前端加载更多会无限
+    // 追加同一批。这里恒定 hasNext: false 让前端停止；top 只控制条数，保留。
     const json = await eapiPost('/api/v1/artist/top/song', {
       id: String(artistId),
       order: 'hot',
@@ -259,7 +267,7 @@ export class WyProvider extends BaseProvider {
       .map((s: any) => parseTrackInfo(s))
       .filter((x: any): x is NeteaseMusicItem => !!x)
     const result = await this.enrichAll(items)
-    return { source: 'wy', hasNext: !!json.more, page, size, result }
+    return { source: 'wy', hasNext: false, page, size, result }
   }
 
   supportsArtistAlbums(): boolean {

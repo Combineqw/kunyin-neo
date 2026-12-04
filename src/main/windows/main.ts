@@ -5,8 +5,9 @@ import { app, BrowserWindow, Menu, shell } from 'electron'
 import { appendFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
-import { IpcChannels, WINDOW_SIZE_LIST } from '@common'
+import { IpcChannels, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE } from '@common'
 import { appEvent } from '../core/events'
+import { installWindowBoundary } from './navigation-guard'
 
 const windowIcon = app.isPackaged
   ? join(process.resourcesPath, 'assets', 'icons', 'icon.png')
@@ -63,13 +64,17 @@ export function createMainWindow(): BrowserWindow {
   }
 
   const settings = getSettings()
-  // 按设置中的窗口尺寸档位创建（对应设置页"窗口尺寸"选项）
-  const sizeConf =
-    WINDOW_SIZE_LIST.find((i) => i.id === settings.appearance.windowSizeId) ?? WINDOW_SIZE_LIST[3]
+  // 按设置中的无级窗口尺寸创建，并夹在允许的宽高区间内
+  const windowSize = settings.appearance.windowSize
+  const width = Math.max(WINDOW_WIDTH_RANGE.min, Math.min(WINDOW_WIDTH_RANGE.max, windowSize.width))
+  const height = Math.max(
+    WINDOW_HEIGHT_RANGE.min,
+    Math.min(WINDOW_HEIGHT_RANGE.max, windowSize.height)
+  )
 
   const win = new BrowserWindow({
-    width: sizeConf.width,
-    height: sizeConf.height,
+    width,
+    height,
     resizable: process.platform === 'linux' && settings.behavior.startInFullscreen,
     maximizable: false,
     fullscreenable: true,
@@ -133,9 +138,17 @@ export function createMainWindow(): BrowserWindow {
   const showFallback = setTimeout(showMainWindow, 8000)
   win.once('show', () => clearTimeout(showFallback))
 
-  win.webContents.setWindowOpenHandler((details) => {
-    shell.openExternal(details.url)
-    return { action: 'deny' }
+  // 导航边界：window.open 一律 deny，只有 http/https 才交给系统浏览器；
+  // 页面内的 location.href 与服务端 302 由 will-navigate / will-redirect 拦截。
+  // 本窗口是 contextIsolation:false + nodeIntegration:true，一旦被导航到远端页面，
+  // 该页面会直接继承完整 Node 权限，因此这里必须默认拒绝、只放行应用自己的页面。
+  installWindowBoundary(win, {
+    windowLabel: 'main',
+    isDev: is.dev,
+    devServerUrl: process.env['ELECTRON_RENDERER_URL'] ?? null,
+    rendererRoot: join(__dirname, '../renderer'),
+    openExternal: (url: string): Promise<void> => shell.openExternal(url),
+    onDiagnostic: writeWindowDiagnostic
   })
 
   const notifyFullscreen = (): void => {

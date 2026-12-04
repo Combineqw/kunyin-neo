@@ -16,6 +16,9 @@ import { createReadStream, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { createAudioDecryptor, type AudioDecryptor } from '../crypto/decryptor'
+import { parseContentRange } from '../net/contentRange'
+import { probeAv3aAudio } from './av3aProbe'
+import { PlaybackPrefetch } from './prefetch'
 import {
   nativeAudioDecryptQmc2Chunk,
   nativeAudioStreamClose,
@@ -78,8 +81,38 @@ function mimeFromUrl(url: string): string | undefined {
   }
 }
 
+/**
+ * 解析 Range 头，返回可满足的字节闭区间。
+ * - null：无 Range 或语法认不出来 → 按整文件回 200；
+ * - 'unsatisfiable'：语法合法但不可满足 → 回 416；
+ * - 其余为 [start, end]（含 end）→ 回 206。
+ *
+ * 后缀区间 bytes=-N 此前完全不认，会被静默当成整文件返回；
+ * 倒置区间（如 bytes=100-50）会一路走到 createReadStream 抛 ERR_OUT_OF_RANGE。
+ */
+export function resolveLocalRange(
+  range: string | null,
+  size: number
+): { start: number; end: number } | 'unsatisfiable' | null {
+  if (!range) return null
+  const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+  if (!m || (!m[1] && !m[2])) return null
+  let start: number
+  let end: number
+  if (!m[1]) {
+    // bytes=-N：只要末尾 N 字节
+    start = Math.max(0, size - parseInt(m[2], 10))
+    end = size - 1
+  } else {
+    start = parseInt(m[1], 10)
+    end = m[2] ? Math.min(parseInt(m[2], 10), size - 1) : size - 1
+  }
+  if (start >= size || end < start) return 'unsatisfiable'
+  return { start, end }
+}
+
 /** 本地文件响应：fs.createReadStream + 手工 206 Range（seek 全靠它） */
-function serveLocalFile(filePath: string, range: string | null): Response {
+export function serveLocalFile(filePath: string, range: string | null): Response {
   let size: number
   try {
     size = statSync(filePath).size
@@ -87,25 +120,29 @@ function serveLocalFile(filePath: string, range: string | null): Response {
     return new Response(null, { status: 404 })
   }
   const mime = LOCAL_MIME[extname(filePath).toLowerCase()] ?? 'application/octet-stream'
-  let start = 0
-  let end = size - 1
-  let status = 200
   const headers = new Headers({
     'Access-Control-Allow-Origin': '*',
     'Accept-Ranges': 'bytes',
     'Content-Type': mime
   })
-  const m = range ? /bytes=(\d+)-(\d*)/.exec(range) : null
-  if (m) {
-    start = parseInt(m[1], 10)
-    if (m[2]) end = Math.min(parseInt(m[2], 10), size - 1)
-    if (start >= size) {
-      headers.set('Content-Range', `bytes */${size}`)
+  if (size === 0) {
+    // 空文件：end 会算成 -1，createReadStream 直接抛 ERR_OUT_OF_RANGE。
+    if (range) {
+      headers.set('Content-Range', 'bytes */0')
       return new Response(null, { status: 416, headers })
     }
-    status = 206
-    headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
+    headers.set('Content-Length', '0')
+    return new Response(null, { status: 200, headers })
   }
+  const parsed = resolveLocalRange(range, size)
+  if (parsed === 'unsatisfiable') {
+    headers.set('Content-Range', `bytes */${size}`)
+    return new Response(null, { status: 416, headers })
+  }
+  const start = parsed ? parsed.start : 0
+  const end = parsed ? parsed.end : size - 1
+  const status = parsed ? 206 : 200
+  if (parsed) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
   headers.set('Content-Length', String(end - start + 1))
   const body = Readable.toWeb(
     createReadStream(filePath, { start, end })
@@ -116,6 +153,54 @@ function serveLocalFile(filePath: string, range: string | null): Response {
 const SCHEME = 'kunyin'
 const MAX_ENTRIES = 64
 const registry = new Map<string, AudioStreamSpec>()
+let activePrefetch: { token: string; session: PlaybackPrefetch | null } | undefined
+
+function prefetchFor(token: string, spec: AudioStreamSpec): PlaybackPrefetch | null {
+  if (activePrefetch?.token !== token) {
+    activePrefetch?.session?.close()
+    activePrefetch = {
+      token,
+      session:
+        spec.url && !spec.filePath && !spec.ekey
+          ? new PlaybackPrefetch(spec.url, (url, init) => net.fetch(url, init))
+          : null
+    }
+  }
+  return activePrefetch.session
+}
+
+const CACHE_BYPASS_HEADERS = [
+  'If-Range',
+  'If-Match',
+  'If-None-Match',
+  'If-Modified-Since',
+  'If-Unmodified-Since',
+  'Cache-Control'
+]
+
+function fromPrefetch(
+  prefetch: PlaybackPrefetch,
+  range: string | null,
+  signal: AbortSignal
+): Response | undefined {
+  const metadata = prefetch.metadata
+  if (!metadata || !range) return
+  const resolved = resolveLocalRange(range, metadata.total)
+  if (!resolved || resolved === 'unsatisfiable') return
+  const { start, end } = resolved
+  const body = prefetch.read(start, end, signal)
+  if (!body) return
+  return new Response(body as BodyInit, {
+    status: 206,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Accept-Ranges': 'bytes',
+      'Content-Type': metadata.contentType,
+      'Content-Length': String(end - start + 1),
+      'Content-Range': `bytes ${start}-${end}/${metadata.total}`
+    }
+  })
+}
 
 /**
  * 等响应头的超时（ms）。只覆盖「建连 + 收到响应头」这一段，不限制后续流式传输，
@@ -132,6 +217,30 @@ const UPSTREAM_HEADER_TIMEOUT = 20_000
  */
 const UPSTREAM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
+/** 限定到可能是 AV3A 的明文档位，使用正式播放器的网络栈与请求 UA。 */
+export function probeUnsupportedAv3a(
+  url: string,
+  source: string,
+  quality: string,
+  playbackSignal?: AbortSignal
+): Promise<boolean> | undefined {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return undefined
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return undefined
+  const panoramic = source === 'wy' && (quality === 'atmos' || quality === 'atmos_plus')
+  if (!panoramic && !parsed.pathname.toLowerCase().endsWith('.av3a')) return undefined
+  return probeAv3aAudio((headers, signal) =>
+    net.fetch(normalizeUpstreamUrl(url), {
+      headers: { 'User-Agent': UPSTREAM_UA, ...headers },
+      signal: playbackSignal ? AbortSignal.any([signal, playbackSignal]) : signal
+    })
+  )
+}
 
 /**
  * 快速失败且值得重试的网络错误：多见于 VPN/代理切换节点、Wi-Fi 切换的瞬间，
@@ -224,10 +333,26 @@ async function fetchUpstreamOnce(
   }
 }
 
-function parseRangeStart(range: string | null): number {
+export function fetchNativeAudioRange(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  return fetchUpstreamOnce(normalizeUpstreamUrl(url), { 'User-Agent': UPSTREAM_UA, ...headers }, signal)
+}
+
+/**
+ * 解析 Range 头的起始偏移。
+ * - 无 Range → 0（上游会从文件头开始给整段数据）；
+ * - `bytes=N-` / `bytes=N-M` → N；
+ * - 后缀区间 `bytes=-N`（只要文件末尾 N 字节）→ null：这段数据在文件里的真实偏移
+ *   只有上游知道，本地按 0 记账会让影子缓存命中错位数据；
+ * - 其它无法识别的形式 → null（宁可不动缓存，也不要写错位）。
+ */
+function parseRangeStart(range: string | null): number | null {
   if (!range) return 0
-  const m = /bytes=(\d+)-/.exec(range)
-  return m ? parseInt(m[1], 10) : 0
+  const m = /^bytes=(\d+)-/.exec(range.trim())
+  return m ? parseInt(m[1], 10) : null
 }
 
 /** 用 Web TransformStream 边下边解密（按文件偏移喂流密码，天然支持 Range） */
@@ -287,7 +412,30 @@ function decryptStream(
       closeNativeStream()
     }
   })
-  return src.pipeThrough(transform)
+  const out = src.pipeThrough(transform)
+  // 上游流中途报错时 TransformStream 的 flush 不会执行，原生会话会一直挂在 Rust 侧
+  // （MAX_QMC2_STREAMS 攒满后新歌直接放不出来），所以这里显式接管读取，三条出口都关会话。
+  const reader = out.getReader()
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { done, value } = await reader.read()
+        if (done) {
+          closeNativeStream()
+          controller.close()
+          return
+        }
+        controller.enqueue(value)
+      } catch (e) {
+        closeNativeStream()
+        controller.error(e)
+      }
+    },
+    cancel(reason) {
+      closeNativeStream()
+      return reader.cancel(reason)
+    }
+  })
 }
 
 function tapShadowStream(
@@ -341,20 +489,25 @@ export function installAudioProtocol(): void {
     registry.set(token, spec)
 
     const range = request.headers.get('Range')
+    const prefetch =
+      request.method === 'GET' && !request.signal.aborted ? prefetchFor(token, spec) : null
+    prefetch?.ownReader(request.signal)
 
     // 本地文件：直接 fs 流式响应，不走网络栈
     if (spec.filePath) return serveLocalFile(spec.filePath, range)
     if (!spec.url) return new Response(null, { status: 404 })
 
     const headers: Record<string, string> = { 'User-Agent': UPSTREAM_UA, ...(spec.headers ?? {}) }
-    let upstreamStart = 0
-    if (range) {
-      upstreamStart = parseRangeStart(range)
-      headers['Range'] = range
+    // Range 头始终原样转发给上游；只有拿到确定的起始偏移才谈得上本地记账。
+    const upstreamStart = range ? parseRangeStart(range) : 0
+    if (range) headers['Range'] = range
+    if (upstreamStart != null) nativeRemoteStreamPlanRange(token, upstreamStart)
+    if (prefetch && !CACHE_BYPASS_HEADERS.some((header) => request.headers.has(header))) {
+      const cached = fromPrefetch(prefetch, range, request.signal)
+      if (cached) return cached
     }
-    if (spec.url) {
-      nativeRemoteStreamPlanRange(token, upstreamStart)
-    }
+    // 偏移未知（后缀区间）时不写影子缓存，否则会把文件末尾的数据记在偏移 0 上。
+    const shadowToken = upstreamStart != null ? token : undefined
 
     let upstream: Response
     try {
@@ -397,8 +550,16 @@ export function installAudioProtocol(): void {
       }
     }
     if (upstream.status >= 400 || !upstream.body) {
+      // 错误响应同样带 body，不取消就会一直占着上游连接（连接池耗尽后新请求发不出去）
+      void upstream.body?.cancel().catch(() => {})
       return new Response(null, { status: upstream.status >= 400 ? upstream.status : 502 })
     }
+
+    // 上游忽略 Range（回了 200 全量）时数据其实从文件头开始：解密起点与影子缓存偏移
+    // 都必须回到 0，否则按请求的偏移记账会解出噪声、并把错位数据写进缓存。
+    const effectiveStart =
+      upstream.status === 200 && upstreamStart != null && upstreamStart > 0 ? 0 : upstreamStart
+    if (effectiveStart !== upstreamStart) nativeRemoteStreamPlanRange(token, 0)
 
     const out = new Headers()
     out.set('Access-Control-Allow-Origin', '*')
@@ -412,9 +573,10 @@ export function installAudioProtocol(): void {
     )
     const cl = upstream.headers.get('content-length')
     const cr = upstream.headers.get('content-range')
-    const status = upstream.status
+    // 206 必须带 Content-Range，否则是非法响应（<audio> 会直接放弃）；上游漏给时按整段 200 回。
+    const status = upstream.status === 206 && !cr ? 200 : upstream.status
     if (cl) out.set('Content-Length', cl)
-    if (cr) out.set('Content-Range', cr)
+    if (cr && status === 206) out.set('Content-Range', cr)
 
     const nativeStreamId = spec.ekey ? nativeAudioStreamCreate(spec.ekey) : null
     const fallbackFactory = spec.ekey ? () => createAudioDecryptor(spec.ekey!) : null
@@ -434,14 +596,31 @@ export function installAudioProtocol(): void {
       body = decryptStream(
         body,
         fallbackFactory,
-        upstreamStart,
+        // 后缀区间拿不到真实偏移，解密器只能按 0 起步（与改动前一致）；
+        // 但影子缓存此时不写，见上面的 shadowToken。
+        effectiveStart ?? 0,
         spec.ekey,
         nativeStreamId,
         request.signal,
-        token
+        shadowToken
       )
-    } else if (spec.url) {
-      body = tapShadowStream(body, upstreamStart, token)
+    } else if (effectiveStart != null) {
+      body = tapShadowStream(body, effectiveStart, token)
+    }
+
+    if (prefetch && activePrefetch?.session === prefetch && prefetch.owns(request.signal)) {
+      const segment = status === 206 ? parseContentRange(cr) : null
+      const resolved = segment ? resolveLocalRange(range, segment.total) : null
+      const verified =
+        segment &&
+        resolved &&
+        resolved !== 'unsatisfiable' &&
+        segment.start === resolved.start &&
+        segment.end === resolved.end
+          ? segment
+          : null
+      prefetch.observe(upstream, verified, out.get('Content-Type')!, headers)
+      if (prefetch.metadata && segment) body = prefetch.tap(body, segment, request.signal)
     }
 
     return new Response(body as BodyInit, { status, headers: out })
@@ -457,6 +636,10 @@ export function registerAudioStream(spec: AudioStreamSpec): string {
     const oldest = registry.keys().next().value
     if (oldest === undefined) break
     registry.delete(oldest)
+    if (activePrefetch?.token === oldest) {
+      activePrefetch.session?.close()
+      activePrefetch = undefined
+    }
     nativeRemotePlaybackShadowClose(oldest)
     nativeStreamCacheClose(oldest)
   }

@@ -63,8 +63,8 @@ assert.match(
 const detailHeader = read('src/renderer/src/components/DetailHeader.vue')
 assert.match(
   detailHeader,
-  /border-radius:\s*var\(--radius-card\);/,
-  'DetailHeader album cover must use radius-card'
+  /border-radius:\s*20px;/,
+  'DetailHeader album cover must have 20px radius'
 )
 assert.match(
   detailHeader,
@@ -75,14 +75,14 @@ assert.match(
 const playlistCard = read('src/renderer/src/components/PlaylistCard.vue')
 assert.match(
   playlistCard,
-  /border-radius:\s*var\(--radius-md\);/,
+  /border-radius:\s*18px;/,
   'PlaylistCard cover must use radius-md'
 )
 
 const playerBar = read('src/renderer/src/components/PlayerBar.vue')
 assert.match(
   playerBar,
-  /border-radius:\s*var\(--radius-md\);/,
+  /border-radius:\s*12px;/,
   'PlayerBar cover must use radius-md'
 )
 

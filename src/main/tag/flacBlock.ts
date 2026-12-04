@@ -44,19 +44,26 @@ export function buildVorbisComment(vendor: string, comments: string[]): Buffer {
 }
 
 export function parseVorbisComment(data: Buffer): VorbisComment {
+  // 长度字段全部来自文件本身：越界的 toString 不报错、只把结果钳到数据末尾，
+  // 残缺评论会被当成正常值写回文件，所以这里一律显式报错而不是返回截断串。
   let offset = 0
-  const vendorLength = data.readUInt32LE(offset)
-  offset += 4
-  const vendor = data.toString('utf8', offset, offset + vendorLength)
-  offset += vendorLength
-  const commentCount = data.readUInt32LE(offset)
-  offset += 4
+  const readLength = (): number => {
+    if (offset + 4 > data.length) throw new Error('Vorbis Comment 长度字段越界')
+    const value = data.readUInt32LE(offset)
+    offset += 4
+    return value
+  }
+  const readString = (length: number): string => {
+    if (offset + length > data.length) throw new Error('Vorbis Comment 字符串越界')
+    const value = data.toString('utf8', offset, offset + length)
+    offset += length
+    return value
+  }
+  const vendor = readString(readLength())
+  const commentCount = readLength()
   const comments: string[] = []
   for (let i = 0; i < commentCount; i++) {
-    const len = data.readUInt32LE(offset)
-    offset += 4
-    comments.push(data.toString('utf8', offset, offset + len))
-    offset += len
+    comments.push(readString(readLength()))
   }
   return { vendor, comments }
 }
@@ -97,28 +104,47 @@ export function buildPictureBlock(pic: FlacPictureBlock): Buffer {
   return out
 }
 
-export function parsePictureBlock(data: Buffer): FlacPictureBlock {
+/**
+ * 解析 PICTURE 块 payload；dataLen 越界返回 null。
+ *
+ * subarray 遇到越界 end 不报错、静默截断到剩余字节，调用方会把残缺封面当成完整封面写出去。
+ */
+export function parsePictureBlock(data: Buffer): FlacPictureBlock | null {
+  // 每一次读都要先确认够 4 字节：readUInt32BE 越界会抛 RangeError，而调用方
+  // （flac.ts / ogg.ts）没有 try/catch，一个残缺的 PICTURE 块就会中断整份标签写入。
   let offset = 0
-  const pictureType = data.readUInt32BE(offset)
-  offset += 4
-  const mimeLen = data.readUInt32BE(offset)
-  offset += 4
+  const readU32 = (): number | null => {
+    if (offset + 4 > data.length) return null
+    const v = data.readUInt32BE(offset)
+    offset += 4
+    return v
+  }
+  const pictureType = readU32()
+  const mimeLen = readU32()
+  if (pictureType == null || mimeLen == null) return null
+  if (offset + mimeLen > data.length) return null
   const mimeType = data.toString('utf8', offset, offset + mimeLen)
   offset += mimeLen
-  const descLen = data.readUInt32BE(offset)
-  offset += 4
+  const descLen = readU32()
+  if (descLen == null) return null
+  if (offset + descLen > data.length) return null
   const description = data.toString('utf8', offset, offset + descLen)
   offset += descLen
-  const width = data.readUInt32BE(offset)
-  offset += 4
-  const height = data.readUInt32BE(offset)
-  offset += 4
-  const bitsPerPixel = data.readUInt32BE(offset)
-  offset += 4
-  const colors = data.readUInt32BE(offset)
-  offset += 4
-  const dataLen = data.readUInt32BE(offset)
-  offset += 4
+  const width = readU32()
+  const height = readU32()
+  const bitsPerPixel = readU32()
+  const colors = readU32()
+  const dataLen = readU32()
+  if (
+    width == null ||
+    height == null ||
+    bitsPerPixel == null ||
+    colors == null ||
+    dataLen == null
+  ) {
+    return null
+  }
+  if (offset + dataLen > data.length) return null
   const pictureData = data.subarray(offset, offset + dataLen)
   return { pictureType, mimeType, description, width, height, bitsPerPixel, colors, pictureData }
 }

@@ -1,4 +1,11 @@
 import { net } from 'electron'
+import {
+  IdleWatcher,
+  createAbortError,
+  onAbortSignal,
+  throwIfAborted,
+  watchBody
+} from './abortable'
 
 /**
  * 主进程 HTTP 请求封装（音源用）。
@@ -10,12 +17,31 @@ import { net } from 'electron'
 
 export interface RequestOptions {
   method?: string
+  /** Bulk Range requests stay on their original host. Normal calls default to follow. */
+  redirect?: RequestRedirect
   headers?: Record<string, string>
   query?: Record<string, string | number | boolean | undefined>
   /** 对象 → JSON；字符串/URLSearchParams 原样发送 */
   body?: string | URLSearchParams | Record<string, unknown>
   cookie?: string
+  /** 整体超时：从发出到拿到响应头（requestRaw）或读完全部 body（requestRawWithHeaders） */
   timeout?: number
+  /**
+   * 外部取消信号。已中止的 signal 会同步失败，不再发出请求。
+   *
+   * 边界：requestRaw 的 signal 覆盖「发出 → 响应头 → body 读完」，调用方把 signal 传进来
+   * 后必须自己消费 body（requestJson/Text/Buffer 与下载管理器都是这么用的）；若拿到
+   * Response 却不读 body 也不取消，监听会挂到 body 流关闭为止。
+   */
+  signal?: AbortSignal
+  /**
+   * 响应体空闲超时（毫秒）：body 每收到一段数据就重新计时，超时未收到数据即中断。
+   *
+   * 边界：requestRaw 把 body 交给调用方流式消费（下载管理器边下边写盘），「多久没数据
+   * 算卡死」只有调用方知道，因此这里只提供能力、默认关闭（不传 = 维持原行为）；而
+   * requestRawWithHeaders 自己把 body 读完后再返回，空闲看门狗直接作用于整段读取。
+   */
+  idleTimeout?: number
 }
 
 const DEFAULT_UA =
@@ -46,17 +72,45 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
     }
   }
 
+  // 已取消的任务不该再上一次网（下载取消后调用方仍可能走到这里）
+  throwIfAborted(options.signal)
+
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), options.timeout ?? 15000)
+  // 外部 signal 只做转发：内部 controller 还要承载 timeout 与 body 空闲看门狗，二者不能互相顶掉
+  const detach = onAbortSignal(options.signal, () => controller.abort())
   try {
-    return await net.fetch(buildUrl(url, options.query), {
+    const response = await net.fetch(buildUrl(url, options.query), {
       method: options.method ?? 'GET',
       headers,
       body,
+      redirect: options.redirect,
       signal: controller.signal
     })
-  } finally {
+    // 响应头已到，整体超时到此为止：下载动辄几分钟，继续用 timeout 会把正常下载掐断
     clearTimeout(timer)
+    if (!response.body) {
+      detach()
+      return response
+    }
+    // body 交给调用方流式消费；空闲超时与外部取消都在流这一层生效，正常结束/取消/出错都会解绑
+    const bodyStream = watchBody(response.body, {
+      idleTimeout: options.idleTimeout ?? 0,
+      onIdle: () => controller.abort(),
+      signal: options.signal,
+      onSettled: detach
+    })
+    return new Response(bodyStream, {
+      status: response.status,
+      statusText: response.statusText,
+      headers: response.headers
+    })
+  } catch (error) {
+    clearTimeout(timer)
+    detach()
+    // 外部取消统一成 AbortError：底层可能报 net::ERR_ABORTED 之类，调用方只能按 name 判断
+    if (options.signal?.aborted) throw createAbortError()
+    throw error
   }
 }
 
@@ -74,7 +128,7 @@ export interface RawNodeResponse {
  */
 export async function requestRawWithHeaders(
   url: string,
-  options: RequestOptions = {}
+  options: RequestOptions & { maxBytes?: number } = {}
 ): Promise<RawNodeResponse> {
   const headers: Record<string, string> = { 'User-Agent': DEFAULT_UA, ...options.headers }
   if (options.cookie) headers['Cookie'] = options.cookie
@@ -91,30 +145,56 @@ export async function requestRawWithHeaders(
     }
   }
 
+  throwIfAborted(options.signal)
+
   return await new Promise<RawNodeResponse>((resolve, reject) => {
     const req = net.request({
       method: options.method ?? 'GET',
-      url: buildUrl(url, options.query)
+      url: buildUrl(url, options.query),
+      redirect: options.redirect
     })
     for (const [k, v] of Object.entries(headers)) req.setHeader(k, v)
 
+    // 这里由本函数把 body 读完再返回，没有流式消费方：整体超时与空闲超时都直接掐请求。
+    // 三个计时器/监听必须与 promise 同寿，任何一条结束路径都走 finish() 收敛。
     const timer = setTimeout(() => req.abort(), options.timeout ?? 15000)
+    const idle = new IdleWatcher(options.idleTimeout ?? 0, () => req.abort())
+    const detach = onAbortSignal(options.signal, () => req.abort())
+    let settled = false
+    const finish = (run: () => void): void => {
+      if (settled) return
+      settled = true
+      idle.stop()
+      clearTimeout(timer)
+      detach()
+      run()
+    }
+    // req.abort() 只会给出 net::ERR_ABORTED 之类的错误，外部取消要还原成 AbortError
+    const toError = (e: Error): Error => (options.signal?.aborted ? createAbortError() : e)
+
     req.on('response', (res) => {
       const chunks: Buffer[] = []
-      res.on('data', (c: Buffer) => chunks.push(c))
+      let bytes = 0
+      idle.touch()
+      res.on('data', (c: Buffer) => {
+        bytes += c.length
+        if (options.maxBytes !== undefined && bytes > options.maxBytes) {
+          finish(() => reject(new Error('Response body exceeds its size limit')))
+          req.abort()
+          return
+        }
+        chunks.push(c)
+        idle.touch()
+      })
       res.on('end', () => {
-        clearTimeout(timer)
-        resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+        finish(() =>
+          resolve({ status: res.statusCode, headers: res.headers, body: Buffer.concat(chunks) })
+        )
       })
-      res.on('error', (e: Error) => {
-        clearTimeout(timer)
-        reject(e)
-      })
+      res.on('error', (e: Error) => finish(() => reject(toError(e))))
     })
-    req.on('error', (e: Error) => {
-      clearTimeout(timer)
-      reject(e)
-    })
+    req.on('abort', () => finish(() => reject(createAbortError())))
+    req.on('error', (e: Error) => finish(() => reject(toError(e))))
     if (body != null) req.write(body)
     req.end()
   })

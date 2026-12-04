@@ -11,6 +11,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
 import { getMainWindow } from '../../windows/main'
 import { handle } from '../../ipc/helpers'
+import { applySettingsChanged } from '../../ipc/handlers/settings'
 import { getSettings, updateSettings } from '../../store/settings'
 import * as store from '../../store/library'
 import { songFromJson } from '../sync/codec'
@@ -169,45 +170,58 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
   }
 
   if (options.restoreSettings && root.settings) {
-    updateSettings(root.settings)
+    const restored = updateSettings(root.settings)
+    // 恢复是全量覆盖，等价于整份 settings 的 patch：广播与代理重设必须和普通设置变更走同一个出口
+    applySettingsChanged(restored, root.settings)
     result.settingsRestored = true
   }
 
   if (options.restorePlaylists) {
-    const favPid = store.getFavoritesPlaylistId()
-    for (const entry of root.favorites ?? []) {
-      const item = safeParse(entry.song_json)
-      if (!item) {
-        result.songsSkipped++
-        continue
+    try {
+      const favPid = store.getFavoritesPlaylistId()
+      for (const entry of root.favorites ?? []) {
+        const item = safeParse(entry.song_json)
+        if (!item) {
+          result.songsSkipped++
+          continue
+        }
+        if (store.isFavorite(item)) {
+          result.favoritesSkipped++
+        } else if (favPid > 0) {
+          if (store.appendSongDirect(favPid, entry.song_json, entry.added_at)) {
+            result.favoritesAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
-      if (store.isFavorite(item)) {
-        result.favoritesSkipped++
-      } else if (favPid > 0) {
-        store.appendSongDirect(favPid, entry.song_json, entry.added_at)
-        result.favoritesAdded++
-      }
-    }
 
-    for (const pl of root.playlists ?? []) {
-      const newPid = store.createPlaylistDirect(pl.name, pl.created_at)
-      if (newPid <= 0) continue
-      result.playlistsCreated++
-      for (const song of pl.songs) {
-        store.addToPlaylistDirect(newPid, song.song_json, song.added_at, song.position)
-        result.songsAdded++
+      for (const pl of root.playlists ?? []) {
+        const newPid = store.createPlaylistDirect(pl.name, pl.created_at)
+        if (newPid <= 0) continue
+        result.playlistsCreated++
+        for (const song of pl.songs) {
+          if (store.addToPlaylistDirect(newPid, song.song_json, song.added_at, song.position)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
-    }
 
-    const trialId = store.getTrialPlaylistId()
-    if (trialId > 0) {
-      for (const song of root.trial ?? []) {
-        store.addToPlaylistDirect(trialId, song.song_json, song.added_at, song.position)
-        result.songsAdded++
+      const trialId = store.getTrialPlaylistId()
+      if (trialId > 0) {
+        for (const song of root.trial ?? []) {
+          if (store.addToPlaylistDirect(trialId, song.song_json, song.added_at, song.position)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        }
       }
+    } finally {
+      store.refreshAfterRestore()
     }
-
-    store.refreshAfterRestore()
   }
 
   return result
@@ -227,14 +241,28 @@ export interface LxImportSummary {
   detail: string
 }
 
+/** 导入的 .lxmc / playList_v2 备份是外部文件，可能是用户随手下载的任意 gzip，
+ *  解压前没有任何可信的长度声明——必须给 zlib 一个硬上限，否则一个几百 KB 的
+ *  高压缩比文件就能把主进程内存吃满。64MiB 覆盖得住十万首级歌单的备份。 */
+const MAX_LX_BACKUP_BYTES = 64 * 1024 * 1024
+
 function decompressIfGzip(bytes: Buffer): Buffer {
-  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) return gunzipSync(bytes)
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    return gunzipSync(bytes, { maxOutputLength: MAX_LX_BACKUP_BYTES })
+  }
   return bytes
 }
 
 function parseLxPlaylists(filePath: string): LxPlaylist[] | null {
   const raw = readFileSync(filePath)
-  const text = decompressIfGzip(raw).toString('utf-8').trim()
+  let text: string
+  try {
+    text = decompressIfGzip(raw).toString('utf-8').trim()
+  } catch {
+    // 解压超限或 gzip 损坏：与「不是有效的 LX 备份」同一条处理路径（返回 null，
+    // 由 IPC 层回给渲染层「格式不支持」），不要把 zlib 的 ERR_BUFFER_TOO_LARGE 抛到界面上。
+    return null
+  }
   let root: any
   try {
     root = JSON.parse(text)
@@ -309,59 +337,71 @@ export function importLx(filePath: string): LxImportResult | null {
   }
   const now = Date.now()
 
-  for (const pl of lists) {
-    if (pl.systemKind === 'trial') {
-      const pid = store.getTrialPlaylistId()
-      if (pid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
-      }
-      const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
-      let pos = existing.size
-      pl.songs.forEach((song, idx) => {
-        const k = keyOf(song)
-        if (existing.has(k)) {
-          result.songsSkipped++
-          return
+  try {
+    for (const pl of lists) {
+      if (pl.systemKind === 'trial') {
+        const pid = store.getTrialPlaylistId()
+        if (pid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
         }
-        store.addToPlaylistDirect(pid, JSON.stringify(song), now + idx, pos++)
-        existing.add(k)
-        result.trialAdded++
-        result.songsAdded++
-      })
-    } else if (pl.systemKind === 'favorites') {
-      const pid = store.getFavoritesPlaylistId()
-      if (pid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
-      }
-      const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
-      pl.songs.forEach((song, idx) => {
-        const k = keyOf(song)
-        if (existing.has(k)) {
-          result.songsSkipped++
-          return
+        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        pl.songs.forEach((song, idx) => {
+          const k = keyOf(song)
+          if (existing.has(k)) {
+            result.songsSkipped++
+            return
+          }
+          // 删除歌曲会留下 position 空洞，追加位置必须取当前最大值而不是歌曲数量。
+          if (!store.appendSongDirect(pid, JSON.stringify(song), now + idx)) {
+            result.songsSkipped++
+            return
+          }
+          existing.add(k)
+          result.trialAdded++
+          result.songsAdded++
+        })
+      } else if (pl.systemKind === 'favorites') {
+        const pid = store.getFavoritesPlaylistId()
+        if (pid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
         }
-        store.appendSongDirect(pid, JSON.stringify(song), now + idx)
-        existing.add(k)
-        result.favoritesAdded++
-        result.songsAdded++
-      })
-    } else {
-      const newPid = store.createPlaylistDirect(pl.displayName, now)
-      if (newPid <= 0) {
-        result.songsSkipped += pl.songs.length
-        continue
+        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        pl.songs.forEach((song, idx) => {
+          const k = keyOf(song)
+          if (existing.has(k)) {
+            result.songsSkipped++
+            return
+          }
+          if (!store.appendSongDirect(pid, JSON.stringify(song), now + idx)) {
+            result.songsSkipped++
+            return
+          }
+          existing.add(k)
+          result.favoritesAdded++
+          result.songsAdded++
+        })
+      } else {
+        const newPid = store.createPlaylistDirect(pl.displayName, now)
+        if (newPid <= 0) {
+          result.songsSkipped += pl.songs.length
+          continue
+        }
+        result.playlistsCreated++
+        pl.songs.forEach((song, idx) => {
+          if (store.addToPlaylistDirect(newPid, JSON.stringify(song), now + idx, idx)) {
+            result.songsAdded++
+          } else {
+            result.songsSkipped++
+          }
+        })
       }
-      result.playlistsCreated++
-      pl.songs.forEach((song, idx) => {
-        store.addToPlaylistDirect(newPid, JSON.stringify(song), now + idx, idx)
-        result.songsAdded++
-      })
     }
+  } finally {
+    store.refreshAfterRestore()
   }
 
-  store.refreshAfterRestore()
   return result
 }
 

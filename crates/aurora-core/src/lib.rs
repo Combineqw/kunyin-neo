@@ -2,6 +2,7 @@
 
 pub mod download;
 pub mod error;
+pub mod joox;
 pub mod lyrics;
 pub mod matcher;
 pub mod metadata;

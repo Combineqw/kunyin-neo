@@ -363,9 +363,9 @@ function updateFps(event: Event): void {
       <p class="hint">
         {{
           fpsMode === 'adaptive'
-            ? '跟随显示器物理刷新率平滑渲染；窗口失焦或 GPU 降级时自动转为静态节能。'
+            ? '窗口可见时播放极光动效，隐藏或最小化时暂停。'
             : fpsMode === 'static'
-              ? '背景停止 WebGL/Shader 逐帧绘制，保持静态极光材质，最大程度节省 CPU 与 GPU。'
+              ? '关闭背景流动，保留静态极光配色。'
               : `自定义锁定在最高 ${customFpsValue} FPS，平衡流畅体验与能耗。`
         }}
       </p>

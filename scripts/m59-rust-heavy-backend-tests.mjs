@@ -142,6 +142,14 @@ flacHeader[0] = 0x66 // f
 flacHeader[1] = 0x4c // L
 flacHeader[2] = 0x61 // a
 flacHeader[3] = 0x43 // C
+// 块头：末块标志 0 + 类型 0（STREAMINFO）+ 24 bit 大端长度 34。
+// 少了这三个长度字节，解析器按契约拒收（parse_flac_streaminfo_tag_bytes 的
+// buf[4..8] 校验），这组断言就会永远读回 null——之前正是漏了这段头才让
+// 一个被拒收的假样本看起来「解析成功」。
+flacHeader[4] = 0x00
+flacHeader[5] = 0x00
+flacHeader[6] = 0x00
+flacHeader[7] = 34
 // 44100 Hz (0xAC44), 16 Bit:
 flacHeader[18] = 10
 flacHeader[19] = 196

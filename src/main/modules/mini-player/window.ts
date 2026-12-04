@@ -1,4 +1,4 @@
-import { BrowserWindow, ipcMain, screen, type Rectangle } from 'electron'
+import { BrowserWindow, ipcMain, screen, shell, type Rectangle } from 'electron'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
 import {
@@ -11,6 +11,7 @@ import { appEvent } from '../../core/events'
 import { sendToAllRenderers } from '../../ipc/helpers'
 import { getSettings, updateSettings } from '../../store/settings'
 import { getMainWindow } from '../../windows/main'
+import { installWindowBoundary } from '../../windows/navigation-guard'
 
 let miniPlayerWindow: BrowserWindow | null = null
 let lastState: MiniPlayerState | null = null
@@ -78,6 +79,19 @@ function createMiniPlayerWindow(): BrowserWindow {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: false,
       backgroundThrottling: false
+    }
+  })
+
+  // 导航边界：本窗口加载同源本地页面，页面内跳转/服务端重定向一律默认拒绝，
+  // 外链只放行 http/https 并交给系统浏览器（原先这里没有任何 window.open 守卫）。
+  installWindowBoundary(win, {
+    windowLabel: 'mini-player',
+    isDev: is.dev,
+    devServerUrl: process.env['ELECTRON_RENDERER_URL'] ?? null,
+    rendererRoot: join(__dirname, '../renderer'),
+    openExternal: (url: string): Promise<void> => shell.openExternal(url),
+    onDiagnostic: (event: string, details: Record<string, unknown>): void => {
+      console.error('[mini-player]', event, details)
     }
   })
 

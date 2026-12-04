@@ -1,4 +1,4 @@
-import { watch } from 'vue'
+import { onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePlayerStore } from '../stores/player'
 import { coverUrl } from '../utils/cover'
@@ -82,12 +82,15 @@ export function useMediaSession(): void {
     player.seek(currentTime.value + off)
   })
 
-  // 主进程全局媒体键 / 托盘命令 → player
-  window.api.media.onCommand((cmd) => {
+  // 主进程全局媒体键 / 托盘命令 → player。
+  // preload 的 on* 都返回退订函数，这里必须接住并在卸载时调用：HMR 或组件重建会再挂一次
+  // handler，叠加后一次媒体键会触发多次切歌。
+  const offMediaCommand = window.api.media.onCommand((cmd) => {
     if (cmd === 'playpause') player.toggle()
     else if (cmd === 'next') player.next()
     else if (cmd === 'prev') player.prev()
   })
+  onUnmounted(offMediaCommand)
 
   watch(current, updateMetadata, { immediate: true })
   // immediate：启动恢复/首曲播放时立刻同步播放态，保证 SMTC 一开始就处于正确状态

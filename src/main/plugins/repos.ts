@@ -37,11 +37,20 @@ export async function readRepos(): Promise<PluginRepoConfig[]> {
   try {
     const raw = JSON.parse(await readFile(reposPath(), 'utf8'))
     if (!Array.isArray(raw)) return []
-    return raw.filter(isRepoRecord).map((item) => ({
-      ...item,
-      // 地址每次读回都重新规范化：手改过文件也不会把非法协议带进来
-      url: normalizeRepoUrl(item.url).url
-    }))
+    const out: PluginRepoConfig[] = []
+    raw.forEach((item, index) => {
+      if (!isRepoRecord(item)) return
+      try {
+        // 地址每次读回都重新规范化：手改过文件也不会把非法协议带进来
+        out.push({ ...item, url: normalizeRepoUrl(item.url).url })
+      } catch (err) {
+        // 单条坏记录只丢它自己。整段 map 抛错会被外层 catch 吞成 []，
+        // 结果是「一个非法地址让用户所有插件源静默消失」，而文件其实还在。
+        const reason = err instanceof Error ? err.message : String(err)
+        console.warn(`[plugins] 跳过第 ${index} 条插件源（${item.url}）：${reason}`)
+      }
+    })
+    return out
   } catch {
     // 文件不存在或损坏都按「没有源」处理，不影响本地安装
     return []

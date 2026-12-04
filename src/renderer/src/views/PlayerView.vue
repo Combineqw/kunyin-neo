@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { QUALITY_IDS, QUALITY_NAMES, blockedQualityIds, type QualityId } from '@common'
 import AppIcon from '../components/AppIcon.vue'
 import AmllBackground from '../components/AmllBackground.vue'
@@ -12,8 +12,10 @@ import { useLyricPlayer } from '../composables/useLyricPlayer'
 import { useApi } from '../composables/useApi'
 import { useSettingsStore } from '../stores/settings'
 import { coverUrl } from '../utils/cover'
+import { getLastRoute, PLAYER_ORIGIN_KEY } from '../router'
 
 const router = useRouter()
+const route = useRoute()
 const player = usePlayerStore()
 const library = useLibraryStore()
 const settings = useSettingsStore()
@@ -23,6 +25,10 @@ const { current, queue, index, playing, currentTime, duration, volume, muted, pl
 
 const track = computed(() => current.value)
 const playerFullscreen = ref(false)
+const closeButton = ref<HTMLButtonElement>()
+const queueButton = ref<HTMLButtonElement>()
+const moreButton = ref<HTMLButtonElement>()
+let closing = false
 let unsubscribeFullscreen: (() => void) | null = null
 
 let windowDrag: { pointerId: number; lastX: number; lastY: number } | null = null
@@ -30,9 +36,7 @@ let windowDrag: { pointerId: number; lastX: number; lastY: number } | null = nul
 function isWindowDragBlocked(target: EventTarget | null): boolean {
   return (
     target instanceof Element &&
-    !!target.closest(
-      'button, input, select, textarea, .window-no-drag, [data-role="line-normal"]'
-    )
+    !!target.closest('button, input, select, textarea, .window-no-drag, [data-role="line-normal"]')
   )
 }
 
@@ -191,13 +195,78 @@ function toggleTrans(): void {
 
 // ============ 更多菜单（收藏 / 下载 / 播放音质） ============
 const moreOpen = ref(false)
-const queueOpen = ref(false)
+const queueOpen = ref(route.query.queue === '1')
+const queueList = ref<HTMLElement>()
+const queueScrollTop = ref(0)
+const queueViewportHeight = ref(560)
+const QUEUE_ROW_HEIGHT = 53
+const queueWindowStart = computed(() =>
+  Math.max(0, Math.floor(queueScrollTop.value / QUEUE_ROW_HEIGHT) - 6)
+)
+const queueWindowEnd = computed(() =>
+  Math.min(
+    queue.value.length,
+    queueWindowStart.value + Math.ceil(queueViewportHeight.value / QUEUE_ROW_HEIGHT) + 12
+  )
+)
+const queueWindow = computed(() => queue.value.slice(queueWindowStart.value, queueWindowEnd.value))
+
+function readQueueScroll(): void {
+  const list = queueList.value
+  if (!list) return
+  queueScrollTop.value = list.scrollTop
+  queueViewportHeight.value = list.clientHeight || queueViewportHeight.value
+}
+
+watch(queueList, (list, _, cleanup) => {
+  if (!list) return
+  const observer = new ResizeObserver(readQueueScroll)
+  observer.observe(list)
+  cleanup(() => observer.disconnect())
+  if (route.query.queue === '1' && index.value >= 0) {
+    list.scrollTop = index.value * QUEUE_ROW_HEIGHT - Math.floor(list.clientHeight / 2)
+  }
+  readQueueScroll()
+})
 const showQualityDialog = ref(false)
 
-function playQueueItem(item: (typeof queue.value)[number]): void {
+function closePlayer(): void {
+  if (closing) return
+  closing = true
+  const state = window.history.state
+  if (typeof state?.[PLAYER_ORIGIN_KEY] === 'string' && state.back === state[PLAYER_ORIGIN_KEY]) {
+    router.back()
+  } else {
+    void router.replace(getLastRoute() ?? '/search')
+  }
+}
+
+function closeQueue(): void {
   queueOpen.value = false
-  // playItem 按歌曲身份重新定位索引，避免直接写入响应式索引造成重复项错位。
-  player.playItem(item, queue.value, { source: player.queueSource ?? undefined })
+  queueButton.value?.focus({ preventScroll: true })
+}
+
+function onPlayerKeydown(event: KeyboardEvent): void {
+  if (
+    event.key !== 'Escape' ||
+    event.defaultPrevented ||
+    event.isComposing ||
+    showQualityDialog.value
+  )
+    return
+  event.preventDefault()
+  if (event.repeat) return
+  if (moreOpen.value) {
+    moreOpen.value = false
+    moreButton.value?.focus({ preventScroll: true })
+  } else if (queueOpen.value) closeQueue()
+  else closePlayer()
+}
+
+function playQueueItem(position: number): void {
+  queueOpen.value = false
+  const source = player.queueSource ?? undefined
+  player.playPlaylist(queue.value, position, source?.preferredSource, source)
 }
 
 function queueItemLabel(item: (typeof queue.value)[number]): string {
@@ -259,17 +328,23 @@ async function loadLyric(): Promise<void> {
     const ly = await api.player.lyric(plain)
     if (token !== loadToken) return
     const original = ly.char || ly.lrc
-    if (original) {
-      hasTranslation.value = hasLyricText(ly.trans)
+    const ttml = ly.ttml ?? ''
+    if (original || ttml.trim()) {
       // 先露出宿主（visibility 而非 display:none），再加载，避免行高测成 0 叠行
       hasLyric.value = true
       await nextTick()
       if (token !== loadToken) return
       const roman = ly.chroma || ly.roma
-      lyric.loadLyric(original, ly.trans, roman, {
-        name: plain.title,
-        singer: plain.artist ? [plain.artist] : []
-      })
+      hasLyric.value = lyric.loadLyric(
+        original,
+        ly.trans,
+        roman,
+        { name: plain.title, singer: plain.artist ? [plain.artist] : [] },
+        ttml
+      )
+      hasTranslation.value =
+        hasLyric.value && (hasLyricText(ly.trans) || lyric.hasTtmlTranslation.value)
+      if (!hasLyric.value) return
       await nextTick()
       if (token !== loadToken) return
       requestAnimationFrame(() => lyric.relayout())
@@ -354,6 +429,7 @@ function requestLyricSeek(ms: number): void {
 }
 
 onMounted(() => {
+  closeButton.value?.focus({ preventScroll: true })
   syncPlayerFullscreen()
   unsubscribeFullscreen = api.window.onFullscreenChange(applyPlayerFullscreen)
   window.addEventListener('resize', syncPlayerFullscreen)
@@ -411,28 +487,41 @@ watch(currentTime, (t) => {
        （封面/控件/歌词字号）不应跟随界面字号档位变化 -->
   <Teleport to="body">
     <div
+      id="lyrics-player"
       class="player-page"
+      role="region"
+      aria-label="歌词播放器"
       :class="{ fullscreen: playerFullscreen }"
       :data-track-key="track ? `${track.type}:${track.id}` : 'empty'"
       @pointerdown="onWindowDragDown"
       @pointermove="onWindowDragMove"
       @pointerup="onWindowDragUp"
       @pointercancel="onWindowDragUp"
+      @keydown="onPlayerKeydown"
     >
       <AmllBackground :cover="cover" />
       <div class="depth-blur" :style="{ backgroundImage: cover ? `url(${cover})` : undefined }" />
       <div class="scrim" />
 
-      <button class="close no-drag pressable" title="收起" @click="router.back()">
+      <button
+        ref="closeButton"
+        class="close no-drag pressable"
+        type="button"
+        title="收起"
+        aria-label="收起歌词"
+        @click="closePlayer"
+      >
         <AppIcon name="chevron-down" :size="24" />
       </button>
 
       <div class="content" :class="{ 'no-lyric-panel': !lyricVisible }">
         <div class="left">
-          <div class="cover">
+          <div class="cover" data-player-cover-target>
             <Transition name="cover-shared" mode="out-in">
               <img v-if="cover" :key="cover" :src="cover" alt="" />
-              <div v-else key="cover-empty" class="cover-empty"><AppIcon name="library" :size="40" /></div>
+              <div v-else key="cover-empty" class="cover-empty">
+                <AppIcon name="library" :size="40" />
+              </div>
             </Transition>
           </div>
           <div class="track-info">
@@ -475,7 +564,11 @@ watch(currentTime, (t) => {
           </div>
 
           <div class="volume window-no-drag">
-            <button class="vbtn pressable" :title="muted ? '取消静音' : '静音'" @click="player.toggleMute()">
+            <button
+              class="vbtn pressable"
+              :title="muted ? '取消静音' : '静音'"
+              @click="player.toggleMute()"
+            >
               <AppIcon :name="volIcon" :size="16" />
             </button>
             <div
@@ -507,9 +600,11 @@ watch(currentTime, (t) => {
               <AppIcon name="lyric" :size="20" />
             </button>
             <button
+              ref="queueButton"
               class="abtn pressable"
               :class="{ on: queueOpen }"
               :title="queueOpen ? '关闭播放队列' : '打开播放队列'"
+              :aria-expanded="queueOpen"
               @click="queueOpen = !queueOpen"
             >
               <AppIcon name="library" :size="20" />
@@ -524,17 +619,32 @@ watch(currentTime, (t) => {
               <AppIcon name="translate" :size="20" />
             </button>
             <div class="more-wrap">
-              <button class="abtn pressable" title="更多" @click="moreOpen = !moreOpen">
+              <button
+                ref="moreButton"
+                class="abtn pressable"
+                title="更多"
+                :aria-expanded="moreOpen"
+                @click="moreOpen = !moreOpen"
+              >
                 <AppIcon name="more" :size="20" />
               </button>
               <template v-if="moreOpen">
                 <div class="more-mask" @click="moreOpen = false" />
                 <div class="more-menu">
-                  <button class="mitem pressable pressable-subtle" :class="{ liked }" :disabled="!track" @click="likeFromMenu">
+                  <button
+                    class="mitem pressable pressable-subtle"
+                    :class="{ liked }"
+                    :disabled="!track"
+                    @click="likeFromMenu"
+                  >
                     <AppIcon :name="liked ? 'heart-filled' : 'heart'" :size="16" />
                     <span>{{ liked ? '已收藏' : '收藏' }}</span>
                   </button>
-                  <button class="mitem pressable pressable-subtle" :disabled="!track" @click="openDownload">
+                  <button
+                    class="mitem pressable pressable-subtle"
+                    :disabled="!track"
+                    @click="openDownload"
+                  >
                     <AppIcon name="download" :size="16" />
                     <span>下载</span>
                   </button>
@@ -573,26 +683,40 @@ watch(currentTime, (t) => {
           <div class="queue-head">
             <div>
               <b>播放队列</b>
-              <small>{{ queue.length }} 首{{ player.queueSource?.name ? ` · ${player.queueSource.name}` : '' }}</small>
+              <small
+                >{{ queue.length }} 首{{
+                  player.queueSource?.name ? ` · ${player.queueSource.name}` : ''
+                }}</small
+              >
             </div>
-            <button class="queue-close pressable" title="关闭播放队列" @click="queueOpen = false">
+            <button class="queue-close pressable" title="关闭播放队列" @click="closeQueue">
               <AppIcon name="close" :size="18" />
             </button>
           </div>
-          <div class="queue-list scroll">
+          <div ref="queueList" class="queue-list scroll" @scroll.passive="readQueueScroll">
+            <div
+              :style="{ height: `${queueWindowStart * QUEUE_ROW_HEIGHT}px` }"
+              aria-hidden="true"
+            />
             <button
-              v-for="(item, queueIndex) in queue"
-              :key="`${item.type}:${item.id}:${queueIndex}`"
+              v-for="(item, offset) in queueWindow"
+              :key="`${item.type}:${item.id}:${queueWindowStart + offset}`"
               class="queue-item pressable pressable-subtle"
-              :class="{ current: queueIndex === index }"
-              @click="playQueueItem(item)"
+              :class="{ current: queueWindowStart + offset === index }"
+              @click="playQueueItem(queueWindowStart + offset)"
             >
-              <span class="queue-index">{{ queueIndex === index ? '正在播放' : queueIndex + 1 }}</span>
+              <span class="queue-index">{{
+                queueWindowStart + offset === index ? '正在播放' : queueWindowStart + offset + 1
+              }}</span>
               <span class="queue-copy">
                 <b class="ellipsis">{{ item.title }}</b>
                 <small class="ellipsis">{{ queueItemLabel(item) }}</small>
               </span>
             </button>
+            <div
+              :style="{ height: `${(queue.length - queueWindowEnd) * QUEUE_ROW_HEIGHT}px` }"
+              aria-hidden="true"
+            />
             <div v-if="!queue.length" class="queue-empty">暂无播放队列</div>
           </div>
         </aside>
@@ -611,7 +735,7 @@ watch(currentTime, (t) => {
 .player-page {
   --player-panel-width: 240px;
   --player-cover-size: 240px;
-  animation: player-page-in var(--anim-dur-base) var(--anim-ease-standard) both;
+  --anim-dur-player-enter: 140ms;
   position: fixed;
   inset: 0;
   z-index: 2000;
@@ -625,11 +749,14 @@ watch(currentTime, (t) => {
 @keyframes player-page-in {
   from {
     opacity: 0;
-    transform: scale(0.985);
   }
   to {
     opacity: 1;
-    transform: scale(1);
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .player-page {
+    animation: player-page-in var(--anim-dur-player-enter) var(--anim-ease-smooth) both;
   }
 }
 .depth-blur {
@@ -641,7 +768,9 @@ watch(currentTime, (t) => {
   background-position: center;
   background-size: cover;
   transform: scale(1.08);
-  transition: opacity var(--anim-dur-base) var(--anim-ease-smooth), filter var(--anim-dur-slow) var(--anim-ease-smooth);
+  transition:
+    opacity var(--anim-dur-base) var(--anim-ease-smooth),
+    filter var(--anim-dur-slow) var(--anim-ease-smooth);
   pointer-events: none;
 }
 .scrim {
@@ -712,7 +841,9 @@ watch(currentTime, (t) => {
 }
 .cover-shared-enter-active,
 .cover-shared-leave-active {
-  transition: opacity var(--anim-dur-base) var(--anim-ease-smooth), transform var(--anim-dur-base) var(--anim-ease-standard);
+  transition:
+    opacity var(--anim-dur-base) var(--anim-ease-smooth),
+    transform var(--anim-dur-base) var(--anim-ease-standard);
 }
 .cover-shared-enter-from {
   opacity: 0;
@@ -986,12 +1117,14 @@ watch(currentTime, (t) => {
   flex: 1;
   min-height: 0;
   padding-right: 2px;
+  overflow-anchor: none;
 }
 .queue-item {
   display: flex;
   align-items: center;
   gap: 10px;
   width: 100%;
+  height: 53px;
   padding: 10px 8px;
   border-radius: 8px;
   color: rgba(255, 255, 255, 0.82);
@@ -1033,6 +1166,58 @@ watch(currentTime, (t) => {
   color: rgba(255, 255, 255, 0.52);
   font-size: 12px;
   text-align: center;
+}
+html.theme-dark.aurora-tonal .queue-drawer {
+  color: var(--color-font);
+  background: var(--glass-thick-background);
+  backdrop-filter: none;
+}
+html.theme-dark.aurora-tonal
+  :is(.queue-head small, .queue-copy small, .queue-index, .queue-empty, .queue-close) {
+  color: var(--color-font-label);
+}
+html.theme-dark.aurora-tonal .queue-item {
+  color: var(--color-font);
+}
+html.theme-dark.aurora-tonal .queue-item.current {
+  color: var(--color-button-font-selected);
+  background: var(--color-button-background-selected);
+}
+html.theme-dark.aurora-tonal .queue-item.current :is(.queue-index, small) {
+  color: var(--color-button-font-selected);
+}
+html.theme-dark.aurora-tonal :is(.queue-item, .queue-close):focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+html[data-theme='aurora_polar_night'] .queue-drawer {
+  border-inline-start: 1px solid var(--glass-border);
+  box-shadow: -8px 0 28px rgb(0 0 0 / 30%);
+}
+html[data-theme='aurora_polar_night'] .more-menu {
+  background: var(--glass-thick-background);
+  border: 1px solid var(--glass-border);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+  backdrop-filter: none;
+}
+html[data-theme='aurora_polar_night'] .mitem {
+  color: var(--color-font);
+}
+html[data-theme='aurora_polar_night'] .mitem.liked {
+  color: #f59a9e;
+}
+html[data-theme='aurora_polar_night'] .mitem:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
+}
+html[data-theme='aurora_polar_night'] .mlabel {
+  color: var(--color-font-label);
+}
+html[data-theme='aurora_polar_night'] .msep {
+  background: var(--color-border);
+}
+html[data-theme='aurora_polar_night'] .msep::after {
+  content: none;
 }
 
 /* 右：逐字歌词引擎挂载点 */

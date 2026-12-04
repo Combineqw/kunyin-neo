@@ -3,11 +3,18 @@
  * POST GET_URL_ENDPOINT { platform, musicId, quality, authst } → { url, ekey?, _cacheTTL? }
  * 返回 ekey 时为加密流，由本地音频代理边下边解密。
  */
-import { BACKEND_PLATFORM, type MediaInfoResult, type MusicItem } from '@common'
+import {
+  BACKEND_PLATFORM,
+  type CustomSourceSelection,
+  type MediaInfoResult,
+  type MusicItem
+} from '@common'
 import { GET_URL_ENDPOINT } from '@common'
 import { requestJson } from '../net/request'
 import { getProvider } from './index'
 import { currentAuthst } from '../auth/manager'
+import { customSources } from '../sources'
+import { matchesSourceSelection } from '../sources/service'
 import { getCachedMediaInfo, invalidateMediaInfo, setCachedMediaInfo } from '../cache/urlCache'
 import {
   nativeExtractBackendMusicId,
@@ -38,6 +45,23 @@ interface GetUrlResponse {
   ekey?: string
   _cacheTTL?: number
   message?: string
+  kind?: 'apple-hls'
+  adamId?: string
+  keyEndpoint?: string
+  codec?: string
+  audioGroup?: string
+  bitrate?: number
+  sampleRate?: number
+  bitDepth?: number
+}
+
+function appleHlsFields(
+  item: MusicItem,
+  response: GetUrlResponse | null
+): Partial<MediaInfoResult> {
+  if (item.type !== 'am' || response?.kind !== 'apple-hls') return {}
+  const { kind, adamId, keyEndpoint, codec, audioGroup, bitrate, sampleRate, bitDepth } = response
+  return { kind, adamId, keyEndpoint, codec, audioGroup, bitrate, sampleRate, bitDepth }
 }
 
 export async function fetchMediaUrl(
@@ -60,8 +84,11 @@ export async function fetchMediaUrl(
     ? nativeParseMediaInfoResponse<MediaInfoResult>(item.type, qualityId, resp)
     : null
   if (nativeParsed) {
-    nativeParsed.musicItem = item
-    return nativeParsed
+    return {
+      ...nativeParsed,
+      ...(nativeParsed.isSuccess ? appleHlsFields(item, resp) : {}),
+      musicItem: item
+    }
   }
 
   if (!resp || resp.code !== 200 || !resp.url) {
@@ -83,7 +110,8 @@ export async function fetchMediaUrl(
     isSuccess: true,
     quality: qualityId,
     musicItem: item,
-    encryptionInfo: ekey ? { isEncrypt: true, ekey } : undefined
+    encryptionInfo: ekey ? { isEncrypt: true, ekey } : undefined,
+    ...appleHlsFields(item, resp)
   }
 }
 
@@ -94,7 +122,8 @@ export async function fetchMediaUrl(
  */
 export async function resolveMediaInfo(
   item: MusicItem,
-  qualityId: string
+  qualityId: string,
+  expectedCustomSource?: CustomSourceSelection
 ): Promise<MediaInfoResult> {
   // 本地歌曲不走解析（播放在 player handler 直接注册文件流；下载对本地文件无意义）
   if (item.type === 'local') {
@@ -107,16 +136,54 @@ export async function resolveMediaInfo(
       rejectReason: '本地歌曲无需解析'
     }
   }
-  const cached = getCachedMediaInfo(item, qualityId)
-  if (cached) return cached
-  const provider = getProvider(item.type)
-  const custom = provider ? await provider.resolveMediaInfo(item, qualityId) : null
-  const info = custom ?? (await fetchMediaUrl(item, qualityId, currentAuthst()))
-  setCachedMediaInfo(item, qualityId, info)
-  return info
+  try {
+    const context = await customSources.context()
+    if (
+      expectedCustomSource !== undefined &&
+      !matchesSourceSelection(context, expectedCustomSource)
+    ) {
+      throw new Error('当前音源已变化，请重新验证后试听')
+    }
+    const cached = getCachedMediaInfo(item, qualityId, context.key)
+    if (cached) {
+      if (customSources.currentKey() !== context.key)
+        throw new Error('音源已切换，请重新播放；旧缓存地址已丢弃')
+      return cached
+    }
+    let info: MediaInfoResult
+    if (context.source) {
+      // A selected source owns the result. Do not silently fall back or read authst.
+      info = await customSources.resolve(context, item, qualityId)
+    } else {
+      const provider = getProvider(item.type)
+      const custom = provider ? await provider.resolveMediaInfo(item, qualityId) : null
+      info = custom ?? (await fetchMediaUrl(item, qualityId, currentAuthst()))
+    }
+    if (customSources.currentKey() !== context.key) {
+      return {
+        source: item.type,
+        playUrl: '',
+        expire: 0,
+        isSuccess: false,
+        quality: qualityId,
+        rejectReason: '音源已切换，请重新播放；旧解析结果已丢弃'
+      }
+    }
+    setCachedMediaInfo(item, qualityId, info, context.key)
+    return info
+  } catch (error) {
+    return {
+      source: item.type,
+      playUrl: '',
+      expire: 0,
+      isSuccess: false,
+      quality: qualityId,
+      rejectReason: error instanceof Error ? error.message : '音源解析失败'
+    }
+  }
 }
 
 /** 播放失败（直链 403/过期）时使缓存失效，下次重新解析。 */
 export function invalidateMediaUrl(item: MusicItem, qualityId: string): void {
-  invalidateMediaInfo(item, qualityId)
+  invalidateMediaInfo(item, qualityId, customSources.currentKey())
 }

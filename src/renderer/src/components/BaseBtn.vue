@@ -18,7 +18,7 @@ withDefaults(defineProps<{ min?: boolean; outline?: boolean; disabled?: boolean 
   display: inline-block;
   min-height: 34px;
   border: 1px solid var(--color-border);
-  border-radius: 12px;
+  border-radius: var(--form-radius);
   cursor: pointer;
   padding: 8px 18px;
   color: var(--color-button-font);

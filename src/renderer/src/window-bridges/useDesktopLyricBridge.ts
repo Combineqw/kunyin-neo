@@ -28,10 +28,11 @@ export function useDesktopLyricBridge(): void {
   function push(): void {
     if (!enabled()) return
     const c = current.value
-    const hasLyric = !!(cached && (cached.char || cached.lrc))
+    const hasLyric = !!(cached && (cached.ttml?.trim() || cached.char || cached.lrc))
     const state: DesktopLyricState = {
       hasLyric,
       lyric: cached ? cached.char || cached.lrc : '',
+      ttml: cached?.ttml,
       translate: cached?.trans ?? '',
       roman: (cached?.chroma || cached?.roma) ?? '',
       currentTime: player.getAccurateCurrentTime(),
@@ -63,8 +64,30 @@ export function useDesktopLyricBridge(): void {
       if (token !== loadToken) return
       cached = ly
     } catch {
+      if (token !== loadToken) return
       cached = null
     }
+    push()
+  }
+
+  /**
+   * 走时推送的节流间隔。
+   * 每次 push 都要把整段 LRC（可达数十 KB）加频谱一起结构化克隆过 IPC；共享 tick 是 100ms，
+   * 即 10Hz 全量重发，而消费端 DesktopLyrics.vue 只在 key 变化时才重新解析歌词，
+   * 其余时候只用 currentTime 纠偏（容差 100ms）。歌词引擎自己走时钟，所以：
+   * - 频谱开着：4Hz 足够让频谱条看起来连续；
+   * - 频谱关着：根本不需要动画，1Hz 纠偏即可。
+   */
+  const TICK_INTERVAL_VISUAL_MS = 250
+  const TICK_INTERVAL_IDLE_MS = 1000
+  let lastTickPushAt = 0
+  function pushTick(): void {
+    const now = performance.now()
+    const interval = settings.settings.lyrics.desktopAudioVisualization
+      ? TICK_INTERVAL_VISUAL_MS
+      : TICK_INTERVAL_IDLE_MS
+    if (now - lastTickPushAt < interval) return
+    lastTickPushAt = now
     push()
   }
 
@@ -73,8 +96,8 @@ export function useDesktopLyricBridge(): void {
     unsubscribeSync?.()
     unsubscribeSync = null
     if (settings.settings.lyrics.desktopEnabled && playing.value) {
-      // Playback uses a shared 100ms tick; paused and seek states push immediately.
-      unsubscribeSync = subscribeRuntimeSync(push)
+      // 走时推送按上方间隔节流；切歌/暂停/拖动等状态变化仍由各自的 watch 立即 push。
+      unsubscribeSync = subscribeRuntimeSync(pushTick)
     }
   }
 

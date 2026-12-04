@@ -1,0 +1,8 @@
+{
+  "schemaVersion": 1,
+  "id": "my-private-resolver",
+  "name": "自建音源模板（请替换接口）",
+  "version": "1.0.0",
+  "endpoint": "https://example.invalid/replace-with-your-resolver",
+  "sources": ["kg", "kw", "qq", "wy"]
+}

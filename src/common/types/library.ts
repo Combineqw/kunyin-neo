@@ -2,7 +2,22 @@
  * 本地曲库共享类型（对应 Android database/Playlist.kt）。
  * 主进程 store/library.ts 产出，经 IPC 传给渲染层，故置于共享层。
  */
-import type { MusicSource } from './music'
+import type { MusicItem, MusicSource } from './music'
+
+export interface PlaylistPageOptions {
+  query: string
+  limit: number
+  offset: number
+  locate?: Pick<MusicItem, 'id' | 'type'>
+  revision?: number
+}
+
+export interface PlaylistPage {
+  songs: MusicItem[]
+  total: number
+  position: number | null
+  revision: number
+}
 
 /** 本地歌单（系统歌单为 isSystem=true，systemKind 区分试听/收藏） */
 export interface LocalPlaylist {

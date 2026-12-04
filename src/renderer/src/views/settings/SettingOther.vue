@@ -1,12 +1,29 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
+import { storeToRefs } from 'pinia'
 import { useApi } from '../../composables/useApi'
-import type { AccountProvider, AccountStatus, AuthState, CacheKind, CacheStats } from '@common'
+import { useSettingsStore } from '../../stores/settings'
+import type {
+  AccountProvider,
+  AccountStatus,
+  AuthState,
+  CacheKind,
+  CacheStats,
+  CdkQueryResult
+} from '@common'
 import AccountLoginDialog from '../../components/AccountLoginDialog.vue'
 import BaseBtn from '../../components/BaseBtn.vue'
+import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import SettingKunyinAccount from './SettingKunyinAccount.vue'
 
 // 其他设置：平台账号登录管理 + 卡密激活
 const api = useApi()
+const settingsStore = useSettingsStore()
+const { settings } = storeToRefs(settingsStore)
+const isWindows = ref(false)
+onMounted(async () => {
+  isWindows.value = (await api.app.getPlatform()) === 'win32'
+})
 
 // —— 平台账号 ——
 const accounts = ref<AccountStatus[]>([])
@@ -34,7 +51,16 @@ onUnmounted(() => accountUnsub?.())
 // —— 卡密激活 ——
 const authInput = ref('')
 const authState = ref<AuthState>({ authst: '', isValid: false, message: '' })
-const authBusy = ref(false)
+const authAction = ref<'' | 'activate' | 'query' | 'clear' | 'account'>('')
+const authError = ref('')
+const cdkResult = ref<CdkQueryResult | null>(null)
+
+function applyAccountCard(state: AuthState): void {
+  authState.value = state
+  authInput.value = state.authst
+  cdkResult.value = null
+  authError.value = ''
+}
 
 onMounted(async () => {
   authState.value = await api.auth.get()
@@ -43,17 +69,46 @@ onMounted(async () => {
 
 async function validateAuth(): Promise<void> {
   const v = authInput.value.trim()
-  if (!v || authBusy.value) return
-  authBusy.value = true
+  if (!v || authAction.value) return
+  authAction.value = 'activate'
+  authError.value = ''
+  cdkResult.value = null
   try {
     authState.value = await api.auth.validate(v)
+  } catch {
+    authError.value = '激活失败，请稍后重试'
   } finally {
-    authBusy.value = false
+    authAction.value = ''
   }
 }
+
+async function queryAuth(): Promise<void> {
+  if (!authState.value.authst || authAction.value) return
+  authAction.value = 'query'
+  authError.value = ''
+  cdkResult.value = null
+  try {
+    cdkResult.value = await api.auth.query()
+  } catch {
+    authError.value = '查询失败，请稍后重试'
+  } finally {
+    authAction.value = ''
+  }
+}
+
 async function clearAuth(): Promise<void> {
-  authState.value = await api.auth.clear()
-  authInput.value = ''
+  if (authAction.value) return
+  authAction.value = 'clear'
+  authError.value = ''
+  try {
+    authState.value = await api.auth.clear()
+    authInput.value = ''
+    cdkResult.value = null
+  } catch {
+    authError.value = '清除失败，请稍后重试'
+  } finally {
+    authAction.value = ''
+  }
 }
 
 // —— 缓存管理 ——
@@ -86,6 +141,22 @@ async function clearCache(kind: CacheKind): Promise<void> {
 
 <template>
   <dt id="other">其他设置</dt>
+  <dd v-if="isWindows">
+    <h3 id="other_audio_output">音频输出</h3>
+    <div>
+      <BaseCheckbox
+        id="setting_native_remote_audio"
+        :model-value="settings.player.nativeRemoteAudioEnabled"
+        label="试用 Rust 在线音频输出"
+        @update:model-value="
+          settingsStore.update({ player: { nativeRemoteAudioEnabled: $event === true } })
+        "
+      />
+      <p class="p">
+        从下一首歌生效。关闭播放音效后，支持区间读取的 MP3 和 FLAC 可使用 Rust 输出。其他情况使用兼容输出。
+      </p>
+    </div>
+  </dd>
   <dd>
     <h3 id="other_account">平台账号</h3>
     <div>
@@ -99,6 +170,11 @@ async function clearCache(kind: CacheKind): Promise<void> {
       </div>
     </div>
   </dd>
+  <SettingKunyinAccount
+    :activating="!!authAction"
+    @activated="applyAccountCard"
+    @activating="authAction = $event ? 'account' : ''"
+  />
   <dd>
     <h3 id="other_auth">卡密</h3>
     <div>
@@ -113,18 +189,47 @@ async function clearCache(kind: CacheKind): Promise<void> {
           v-model="authInput"
           class="text"
           type="text"
+          aria-label="坤音卡密"
           placeholder="输入卡密以解锁 QQ / 酷狗及无损音质"
           spellcheck="false"
           @keyup.enter="validateAuth"
         />
-        <BaseBtn min class="primary" :disabled="authBusy" @click="validateAuth">
-          {{ authBusy ? '校验中…' : '激活' }}
+        <BaseBtn
+          min
+          class="primary"
+          :disabled="!!authAction || !authInput.trim()"
+          @click="validateAuth"
+        >
+          {{ authAction === 'activate' ? '校验中…' : '激活' }}
         </BaseBtn>
-        <BaseBtn v-if="authState.authst" min @click="clearAuth">清除</BaseBtn>
+        <BaseBtn v-if="authState.authst" min :disabled="!!authAction" @click="queryAuth">
+          {{ authAction === 'query' ? '查询中…' : '查询已保存卡密' }}
+        </BaseBtn>
+        <BaseBtn v-if="authState.authst" min :disabled="!!authAction" @click="clearAuth"
+          >清除</BaseBtn
+        >
       </div>
       <p v-if="authState.message" class="auth-msg" :class="{ ok: authState.isValid }">
         {{ authState.message }}
       </p>
+      <div aria-live="polite">
+        <p v-if="authError" class="auth-msg">{{ authError }}</p>
+        <p v-if="cdkResult && !cdkResult.ok" class="auth-msg">{{ cdkResult.message }}</p>
+        <div v-if="cdkResult?.ok" class="p gap-top">
+          <div>卡密类型 {{ cdkResult.info.type || '—' }}</div>
+          <div>卡密状态 {{ cdkResult.info.state || '—' }}</div>
+          <div>激活时间 {{ cdkResult.info.activatedAt || '—' }}</div>
+          <div>到期时间 {{ cdkResult.info.expiresAt || '—' }}</div>
+          <div v-if="cdkResult.info.quota.limit">
+            已用额度 {{ cdkResult.info.quota.used }} / {{ cdkResult.info.quota.limit }}
+            <span v-if="cdkResult.info.quota.periodDays"
+              >（每 {{ cdkResult.info.quota.periodDays }} 天）</span
+            >
+          </div>
+          <div v-if="cdkResult.info.quota.resetAt">额度重置 {{ cdkResult.info.quota.resetAt }}</div>
+          <div v-if="cdkResult.info.quota.exceeded" class="auth-msg">当前额度已用完</div>
+        </div>
+      </div>
     </div>
   </dd>
 
@@ -193,10 +298,11 @@ async function clearCache(kind: CacheKind): Promise<void> {
 }
 .auth-form {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .text {
-  flex: 1;
+  flex: 1 1 220px;
   min-width: 0;
   max-width: 320px;
   padding: 6px 10px;

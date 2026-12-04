@@ -34,6 +34,40 @@ struct MemChunk {
     data: Vec<u8>,
 }
 
+/// Deletes a spill file that never reached the commit point.
+///
+/// The spill file is created before any chunk is copied into it, so every `?`
+/// between `OpenOptions::open` and the final publish would otherwise leak a
+/// half-written `.tmp` file: at that moment `spill_file_path` is still `None`
+/// and `Drop for StreamCache` has nothing to remove.
+///
+/// Same pattern as `crates/aurora-core/src/settings_io.rs` — deliberately
+/// duplicated here so this crate keeps no dependency on `aurora-core`.
+struct TempFileGuard {
+    path: PathBuf,
+    armed: bool,
+}
+
+impl TempFileGuard {
+    fn new(path: PathBuf) -> Self {
+        Self { path, armed: true }
+    }
+
+    /// Keep the file: the caller has published the path and owns cleanup.
+    fn disarm(mut self) -> PathBuf {
+        self.armed = false;
+        self.path.clone()
+    }
+}
+
+impl Drop for TempFileGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = fs::remove_file(&self.path);
+        }
+    }
+}
+
 /// Two-tier seekable stream cache for streaming media.
 ///
 /// Holds incoming non-contiguous HTTP Range chunks in a bounded in-memory structure.
@@ -101,22 +135,51 @@ impl StreamCache {
             return self.write_chunk(offset, data);
         }
 
-        // Keep in memory
-        self.memory_chunks.insert(
-            offset,
-            MemChunk {
+        // Keep in memory. The same offset can be written twice (retry, reconnect,
+        // range re-request), so the replaced chunk's bytes must be subtracted
+        // before the new length is added; otherwise the counter only ever grows,
+        // spills to disk early, and never returns to the real figure.
+        let replaced = self
+            .memory_chunks
+            .insert(
                 offset,
-                data: data.to_vec(),
-            },
-        );
-        self.current_memory_bytes = self.current_memory_bytes.saturating_add(data.len());
+                MemChunk {
+                    offset,
+                    data: data.to_vec(),
+                },
+            )
+            .map(|previous| previous.data.len())
+            .unwrap_or(0);
+        self.current_memory_bytes = self
+            .current_memory_bytes
+            .saturating_sub(replaced)
+            .saturating_add(data.len());
         self.buffered_ranges.insert(offset, data.len() as u64);
+
+        debug_assert_eq!(
+            self.current_memory_bytes,
+            self.memory_chunks
+                .values()
+                .map(|chunk| chunk.data.len())
+                .sum::<usize>(),
+            "memory accounting must equal the bytes actually held in memory_chunks"
+        );
 
         Ok(data.len())
     }
 
     /// Explicitly transition all cached chunks to disk storage.
     fn spill_to_disk(&mut self) -> io::Result<()> {
+        self.spill_to_disk_impl(usize::MAX)
+    }
+
+    /// Spill implementation with a bounded chunk budget.
+    ///
+    /// `max_chunks` exists purely as a test seam: production always passes
+    /// `usize::MAX`, while tests pass a small budget to force a failure
+    /// *after* the temporary file has already been created, which is the only
+    /// way to prove the failure path leaves no `.tmp` behind.
+    fn spill_to_disk_impl(&mut self, max_chunks: usize) -> io::Result<()> {
         if self.spill_file.is_some() {
             return Ok(());
         }
@@ -133,6 +196,11 @@ impl StreamCache {
         );
         let path = dir.join(filename);
 
+        // Arm the guard *before* the file exists: from here on every early
+        // return removes the partial file, and only a fully written file is
+        // published into `spill_file_path`.
+        let guard = TempFileGuard::new(path.clone());
+
         let mut file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -141,11 +209,20 @@ impl StreamCache {
             .open(&path)?;
 
         // Write all chunks in memory into the file at their respective offsets
-        for chunk in self.memory_chunks.values() {
+        for (written_chunks, chunk) in self.memory_chunks.values().enumerate() {
+            if written_chunks >= max_chunks {
+                return Err(io::Error::other(format!(
+                    "spill aborted after {written_chunks} of {} chunks",
+                    self.memory_chunks.len()
+                )));
+            }
             file.seek(SeekFrom::Start(chunk.offset))?;
             file.write_all(&chunk.data)?;
         }
         file.flush()?;
+
+        // Commit point: the file is complete, so the guard must not delete it.
+        let path = guard.disarm();
 
         // Free RAM
         self.memory_chunks.clear();
@@ -255,17 +332,54 @@ impl Read for StreamCache {
             return Ok(0);
         }
 
+        // `Ok(0)` *is* EOF in the `Read` contract, so it may only be returned
+        // once the stream is provably finished: a total length is known and the
+        // cursor has reached it. Without a known total length there is no such
+        // proof, and every other case below is a transient HTTP Range hole.
+        //
+        // `Interrupted` must not be used here: symphonia's
+        // `MediaSourceStream::read_buf_exact` retries that kind forever, which
+        // would spin the decode worker instead of letting it wait for data.
+        let remaining_to_end = match self.total_length {
+            Some(total) => {
+                if self.read_cursor >= total {
+                    return Ok(0);
+                }
+                Some(total - self.read_cursor)
+            }
+            None => None,
+        };
+
         let contiguous = self.buffered_ranges.contiguous_bytes_from(self.read_cursor);
         if contiguous == 0 {
-            // Buffer underrun or unbuffered gap at current cursor
-            return Ok(0);
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "stream cache underrun at offset {}: no contiguous bytes buffered yet",
+                    self.read_cursor
+                ),
+            ));
         }
 
-        let to_read = (contiguous as usize).min(buf.len());
+        let mut to_read = (contiguous as usize).min(buf.len());
+        if let Some(remaining) = remaining_to_end {
+            to_read = to_read.min(remaining as usize);
+        }
 
         if let Some(file) = &mut self.spill_file {
             file.seek(SeekFrom::Start(self.read_cursor))?;
             let n = file.read(&mut buf[..to_read])?;
+            if n == 0 {
+                // The range map says these bytes exist but the spill file has
+                // none: still not EOF, so keep the retryable contract.
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    format!(
+                        "spill file holds no data at offset {}",
+                        self.read_cursor
+                    ),
+                ));
+            }
             self.read_cursor = self.read_cursor.saturating_add(n as u64);
             return Ok(n);
         }
@@ -292,6 +406,17 @@ impl Read for StreamCache {
                     break;
                 }
             }
+        }
+
+        if bytes_copied == 0 {
+            // Same reasoning as above: an empty copy is a hole, not EOF.
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                format!(
+                    "stream cache holds no readable bytes at offset {}",
+                    self.read_cursor
+                ),
+            ));
         }
 
         self.read_cursor = self.read_cursor.saturating_add(bytes_copied as u64);
@@ -364,7 +489,7 @@ mod tests {
         cache.write_chunk(14, b"Stream cache works.").unwrap();
 
         assert_eq!(cache.stats().total_cached_bytes, 33);
-        assert_eq!(cache.stats().is_spilled_to_file, false);
+        assert!(!cache.stats().is_spilled_to_file);
 
         // Sequential read
         let mut buf = [0u8; 13];
@@ -380,10 +505,123 @@ mod tests {
         assert_eq!(n2, 19);
         assert_eq!(&buf2[..n2], b"Stream cache works.");
 
-        // Read at gap (seek to 1000)
+        // Read at a gap (seek to 1000). No total length is known here, so this
+        // is a transient underrun and must not be reported as EOF.
         cache.seek(SeekFrom::Start(1000)).unwrap();
         let mut empty = [0u8; 10];
-        assert_eq!(cache.read(&mut empty).unwrap(), 0);
+        let error = cache.read(&mut empty).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
+    }
+
+    #[test]
+    fn read_reports_would_block_for_gaps_and_zero_only_at_known_end() {
+        let mut cache = StreamCache::new("test-eof", 1024 * 1024, None);
+        cache.write_chunk(0, b"0123456789").unwrap();
+
+        // Hole between the buffered range and the requested cursor.
+        cache.seek(SeekFrom::Start(100)).unwrap();
+        let mut buf = [0u8; 4];
+        assert_eq!(
+            cache.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        // Still unknown total length: even at the end of the data, not EOF.
+        cache.seek(SeekFrom::Start(10)).unwrap();
+        assert_eq!(
+            cache.read(&mut buf).unwrap_err().kind(),
+            io::ErrorKind::WouldBlock
+        );
+
+        // Known total length + cursor at the end is the only real EOF.
+        cache.set_total_length(10);
+        cache.seek(SeekFrom::Start(10)).unwrap();
+        assert_eq!(cache.read(&mut buf).unwrap(), 0);
+
+        // Past the end is EOF too, and never a WouldBlock.
+        cache.seek(SeekFrom::Start(64)).unwrap();
+        assert_eq!(cache.read(&mut buf).unwrap(), 0);
+
+        // Before the end the data still flows, clamped to the remaining length.
+        cache.seek(SeekFrom::Start(6)).unwrap();
+        assert_eq!(cache.read(&mut buf).unwrap(), 4);
+        assert_eq!(&buf, b"6789");
+    }
+
+    #[test]
+    fn rewriting_same_offset_keeps_memory_counter_exact() {
+        let mut cache = StreamCache::new("test-overwrite", 1024 * 1024, None);
+        cache.write_chunk(0, &vec![0xAAu8; 1000]).unwrap();
+        cache.write_chunk(1000, &vec![0xBBu8; 500]).unwrap();
+        assert_eq!(cache.stats().memory_bytes, 1500);
+
+        // Re-request of the same range with the same length must not inflate.
+        cache.write_chunk(0, &vec![0xCCu8; 1000]).unwrap();
+        assert_eq!(cache.stats().memory_bytes, 1500);
+        assert!(!cache.stats().is_spilled_to_file);
+
+        // A shorter rewrite releases the difference.
+        cache.write_chunk(0, &vec![0xDDu8; 400]).unwrap();
+        let actual: usize = cache.memory_chunks.values().map(|c| c.data.len()).sum();
+        assert_eq!(actual, 900);
+        assert_eq!(cache.stats().memory_bytes, actual);
+        assert!(!cache.stats().is_spilled_to_file);
+
+        // And the surviving bytes are the newest ones.
+        let peek = cache.read_at(0, 4).unwrap().unwrap();
+        assert_eq!(peek, vec![0xDDu8; 4]);
+    }
+
+    #[test]
+    fn spill_failure_leaves_no_temp_file_behind() {
+        let dir = std::env::temp_dir().join(format!(
+            "kunyin-cache-guard-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut cache = StreamCache::new("test-spill-failure", 256 * 1024, Some(dir.clone()));
+        cache.write_chunk(0, &vec![0xAAu8; 1024]).unwrap();
+        cache.write_chunk(1024, &vec![0xBBu8; 1024]).unwrap();
+
+        // The temp file is created and the first chunk is already inside it
+        // when this fails, which is exactly the leak this guard closes.
+        let error = cache.spill_to_disk_impl(1).unwrap_err();
+        assert!(
+            error.to_string().contains("spill aborted"),
+            "unexpected error: {error}"
+        );
+
+        let leftovers: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "failed spill left files behind: {leftovers:?}"
+        );
+        assert!(cache.spill_file_path.is_none());
+        assert!(!cache.stats().is_spilled_to_file);
+        // The in-memory chunks are untouched, so nothing was lost either.
+        assert_eq!(cache.stats().memory_bytes, 2048);
+
+        // A later retry still succeeds and publishes exactly one file.
+        cache.spill_to_disk().unwrap();
+        let after: Vec<PathBuf> = fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(after.len(), 1);
+        assert!(cache.stats().is_spilled_to_file);
+
+        drop(cache);
+        assert!(!after[0].exists());
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -394,14 +632,14 @@ mod tests {
         // Write 200 KiB chunk (fits in RAM)
         let chunk1 = vec![0xAAu8; 200 * 1024];
         cache.write_chunk(0, &chunk1).unwrap();
-        assert_eq!(cache.stats().is_spilled_to_file, false);
+        assert!(!cache.stats().is_spilled_to_file);
         assert_eq!(cache.stats().memory_bytes, 200 * 1024);
 
         // Write another 100 KiB chunk (total 300 KiB > 256 KiB limit -> triggers spill)
         let chunk2 = vec![0xBBu8; 100 * 1024];
         cache.write_chunk(200 * 1024, &chunk2).unwrap();
 
-        assert_eq!(cache.stats().is_spilled_to_file, true);
+        assert!(cache.stats().is_spilled_to_file);
         assert_eq!(cache.stats().memory_bytes, 0); // RAM freed
         assert_eq!(cache.stats().file_bytes, 300 * 1024);
 

@@ -55,10 +55,11 @@ fn js_number(value: Option<&Value>, default: f64) -> f64 {
 }
 
 fn number_value(value: f64) -> Value {
-    if value.is_finite() && value.fract() == 0.0 {
-        if value >= i64::MIN as f64 && value <= i64::MAX as f64 {
-            return Value::Number(Number::from(value as i64));
-        }
+    if value.is_finite()
+        && value.fract() == 0.0
+        && (i64::MIN as f64..=i64::MAX as f64).contains(&value)
+    {
+        return Value::Number(Number::from(value as i64));
     }
     Number::from_f64(value)
         .map(Value::Number)
@@ -152,9 +153,7 @@ pub fn parse_qq_track(value: &Value) -> Option<Value> {
         return None;
     }
 
-    let Some(file) = member(value, "file").filter(|value| js_truthy(value)) else {
-        return None;
-    };
+    let file = member(value, "file").filter(|value| js_truthy(value))?;
     let singer_values = member(value, "singer")
         .and_then(Value::as_array)
         .cloned()
@@ -497,10 +496,10 @@ pub fn md5_hex(data: &[u8]) -> String {
     let mut c0: u32 = 0x98badcfe;
     let mut d0: u32 = 0x10325476;
 
-    for chunk in msg.chunks_exact(64) {
+    for chunk in msg.as_chunks::<64>().0 {
         let mut m = [0u32; 16];
-        for (i, word) in chunk.chunks_exact(4).enumerate() {
-            m[i] = u32::from_le_bytes([word[0], word[1], word[2], word[3]]);
+        for (i, word) in chunk.as_chunks::<4>().0.iter().enumerate() {
+            m[i] = u32::from_le_bytes(*word);
         }
 
         let mut a = a0;
@@ -908,6 +907,9 @@ pub fn select_optimal_quality<'a>(available: &[&'a str], preferred: &str) -> &'a
     }
 }
 
+/// `_cacheTTL` 的上限（秒）。见 `parse_media_info_response` 内的理由说明。
+const MAX_CACHE_TTL_SECS: u64 = 24 * 60 * 60;
+
 /// Parses the getUrl backend response JSON into a normalized MediaInfoResult JSON string.
 /// Matches getUrl.ts:
 /// - input: `{ code: 200, url: "https://...", ekey?: "...", _cacheTTL?: 600, message?: "..." }`
@@ -926,10 +928,16 @@ pub fn parse_media_info_response(
     out.insert("source".to_string(), Value::String(source.to_string()));
     out.insert("quality".to_string(), Value::String(quality_id.to_string()));
 
-    if code == 200 && url_opt.is_some() && !url_opt.unwrap().is_empty() {
-        let play_url = url_opt.unwrap();
+    let play_url = url_opt.filter(|url| code == 200 && !url.is_empty());
+    if let Some(play_url) = play_url {
         let cache_ttl = val.get("_cacheTTL").and_then(|v| v.as_u64()).unwrap_or(600);
-        let expire = now_ms + cache_ttl * 1000;
+        // 上游 `_cacheTTL` 是不可信输入：`u64` 上限 18446744073709551615 乘 1000 会溢出，
+        // 而在 debug 构建里溢出直接 panic，把一次播放地址解析变成整个进程崩溃。
+        // 上限取 24 小时：播放地址带时效性，钉死更久只会让失效 URL 被反复复用，
+        // 而 24h 已远超服务端实际下发的 600s 量级。
+        let cache_ttl_secs = cache_ttl.min(MAX_CACHE_TTL_SECS);
+        let expire = now_ms
+            .saturating_add(cache_ttl_secs.saturating_mul(1000));
 
         out.insert("playUrl".to_string(), Value::String(play_url.to_string()));
         out.insert("expire".to_string(), Value::Number(Number::from(expire)));
@@ -1112,13 +1120,11 @@ pub fn parse_album_entry(source: &str, value: &Value) -> Option<StandardAlbumEnt
     let publish_time = match source {
         "wy" => value.get("publishTime").and_then(|v| {
             if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else if let Some(n) = v.as_u64() { Some(n.to_string()) }
-            else { None }
+            else { v.as_u64().map(|n| n.to_string()) }
         }),
         "qq" => value.get("pubTime").or_else(|| value.get("publish_date")).and_then(|v| {
             if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else if let Some(n) = v.as_u64() { Some(n.to_string()) }
-            else { None }
+            else { v.as_u64().map(|n| n.to_string()) }
         }),
         "kg" => value.get("publishtime").and_then(|v| v.as_str()).map(str::to_string),
         "kw" => value.get("releaseDate").and_then(|v| v.as_str()).map(str::to_string),
@@ -1264,6 +1270,28 @@ mod tests {
         let fail_parsed: Value = serde_json::from_str(&fail_json).unwrap();
         assert_eq!(fail_parsed["isSuccess"], false);
         assert_eq!(fail_parsed["rejectReason"], "Song copyright restricted");
+    }
+
+    #[test]
+    fn clamps_oversized_cache_ttl_instead_of_overflowing() {
+        // u64 上限乘 1000 会溢出：debug 构建直接 panic，release 构建回绕成很小的 expire，
+        // 两种结果都不能接受。这里断言钳到 24h 且走饱和加法。
+        let oversized = r#"{"code": 200, "url": "https://cdn.music.com/a.flac", "_cacheTTL": 18446744073709551615}"#;
+        let parsed_json = parse_media_info_response("qq", "flac", oversized, 1000).unwrap();
+        let parsed: Value = serde_json::from_str(&parsed_json).unwrap();
+        assert_eq!(parsed["expire"], 1000 + 86_400_000);
+
+        // now_ms 已经接近上限时，饱和加法停在 u64::MAX 而不是回绕成 0。
+        let near_max = r#"{"code": 200, "url": "https://cdn.music.com/a.flac", "_cacheTTL": 600}"#;
+        let parsed_json = parse_media_info_response("qq", "flac", near_max, u64::MAX - 10).unwrap();
+        let parsed: Value = serde_json::from_str(&parsed_json).unwrap();
+        assert_eq!(parsed["expire"], u64::MAX);
+
+        // 0 秒也要如实保留，不能被 unwrap_or 的默认值顶掉。
+        let zero = r#"{"code": 200, "url": "https://cdn.music.com/a.flac", "_cacheTTL": 0}"#;
+        let parsed_json = parse_media_info_response("qq", "flac", zero, 1000).unwrap();
+        let parsed: Value = serde_json::from_str(&parsed_json).unwrap();
+        assert_eq!(parsed["expire"], 1000);
     }
 
     #[test]

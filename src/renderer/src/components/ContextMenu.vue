@@ -62,17 +62,24 @@ function onKey(e: KeyboardEvent): void {
   if (e.key === 'Escape') emit('close')
 }
 
+// 具名而不是内联箭头：匿名函数拿不到引用，removeEventListener 永远删不掉，
+// 每开一次菜单就永久多一个 window 监听器（并一直捕获着已卸载组件的 emit）。
+function onWindowResize(): void {
+  emit('close')
+}
+
 onMounted(() => {
   clamp()
   document.addEventListener('mousedown', onDocDown, true)
   document.addEventListener('contextmenu', onDocDown, true)
   document.addEventListener('keydown', onKey)
-  window.addEventListener('resize', () => emit('close'))
+  window.addEventListener('resize', onWindowResize)
 })
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocDown, true)
   document.removeEventListener('contextmenu', onDocDown, true)
   document.removeEventListener('keydown', onKey)
+  window.removeEventListener('resize', onWindowResize)
 })
 </script>
 
@@ -136,6 +143,10 @@ onBeforeUnmount(() => {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(12px) saturate(1.1);
 }
+html.aurora-tonal .ctx-menu {
+  background: var(--glass-thick-background);
+  backdrop-filter: none;
+}
 .ctx-sub {
   position: absolute;
   left: calc(100% - 4px);
@@ -192,5 +203,18 @@ onBeforeUnmount(() => {
   height: 1px;
   margin: 4px 8px;
   background: var(--color-primary-light-100-alpha-700);
+}
+html[data-theme='aurora_polar_night'] .ctx-menu {
+  border-color: var(--glass-border);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+}
+html[data-theme='aurora_polar_night'] .ctx-divider {
+  background: var(--color-border);
+}
+html[data-theme='aurora_polar_night'] .ctx-divider::after {
+  content: none;
+}
+html[data-theme='aurora_polar_night'] .ctx-row.danger {
+  color: #f59a9e;
 }
 </style>

@@ -7,7 +7,7 @@
 
 /** 音源标识（反序列化分发用）。注意：与后端 getUrl 的 platform 名不同，映射见 crypto/请求层。
  * `local` 为本地文件（不走任何 Provider / 后端），仅出现在歌单里。 */
-export type MusicSource = 'wy' | 'qq' | 'qqc' | 'kg' | 'kw' | 'joox' | 'local'
+export type MusicSource = 'wy' | 'qq' | 'qqc' | 'kg' | 'kw' | 'joox' | 'am' | 'local'
 
 /** 跨平台统一的音质键 */
 export type QualityId = '128k' | '320k' | 'flac' | 'hires' | 'master' | 'atmos' | 'atmos_plus'
@@ -22,6 +22,8 @@ export interface Quality {
   md5?: string
   /** QQ 用它塞 mediaMid / 特殊音质 vs 等 */
   mediaInfo?: string
+  /** 酷狗每个音质档有独立文件 hash（换源重试要靠它），LX 同步 JSON 里存在 `_qualitys[k].hash` */
+  hash?: string
   displaySize?: string
 }
 
@@ -107,22 +109,26 @@ export interface JooxMusicItem extends BaseMusicItem {
   mid?: string
 }
 
+/** Apple Music */
+export interface AppleMusicItem extends BaseMusicItem {
+  type: 'am'
+  previewUrl?: string
+}
+
 /** 本地文件（「添加本地歌曲」导入）。id 为文件路径哈希（确定性，重复导入自动去重）。 */
 export interface LocalMusicItem extends BaseMusicItem {
   type: 'local'
   filePath: string
 }
 
-/**
- * 本地文件（「添加本地歌曲」导入）。id 为文件路径哈希（确定性，重复导入自动去重）。
- */
-export interface LocalMusicItem extends BaseMusicItem {
-  type: 'local'
-  filePath: string
-}
-
 export type MusicItem =
-  NeteaseMusicItem | QQMusicItem | KugouMusicItem | KuwoMusicItem | JooxMusicItem | LocalMusicItem
+  | NeteaseMusicItem
+  | QQMusicItem
+  | KugouMusicItem
+  | KuwoMusicItem
+  | JooxMusicItem
+  | AppleMusicItem
+  | LocalMusicItem
 
 /** 唯一键：一般为 `type_id`，酷狗优先 `kg_hash`。 */
 export function getMusicItemKey(item: MusicItem): string {
@@ -138,6 +144,8 @@ export function getMusicItemKey(item: MusicItem): string {
  * 空串表示无该项。渲染层再交给 music-lyric-kit 解析。
  */
 export interface Lyric {
+  /** 原始 TTML，可用于保留词级时间。 */
+  ttml?: string
   /** 主歌词（LRC / 增强 LRC / YRC 归一化后） */
   lrc: string
   /** 翻译 */

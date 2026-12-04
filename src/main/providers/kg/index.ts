@@ -2,7 +2,7 @@
 /**
  * 酷狗音乐 Provider（移植自 KgProvider.kt）。
  * 公开接口用 kgSign 签名；search 无签名。播放走后端 getUrl（platform=kugou, musicId=hash 小写）。
- * 登录链（歌单/用户）依赖 native KgCrypto，暂缓。歌词见 lyric.ts（Task 19）。
+ * 公开歌单无需登录。用户歌单和账户操作暂缓。歌词见 lyric.ts（Task 19）。
  */
 import { createHash } from 'node:crypto'
 import {
@@ -17,12 +17,21 @@ import {
   type MusicItem,
   type MusicListResult,
   type MvQuality,
-  type MvUrlResult
+  type MvUrlResult,
+  type PlayListInfoResult,
+  type PlaylistSearchResult
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type SongSearchOptions } from '../base'
 import { requestJson } from '../../net/request'
 import { kgSign, nowSec, signedQuery } from './sign'
-import { cleanText, num, parseKgAlbumSong, parseKgAuthorSong, parseSearchItem } from './item'
+import {
+  cleanText,
+  num,
+  parseKgAlbumSong,
+  parseKgAuthorSong,
+  parsePlaylistTrack,
+  parseSearchItem
+} from './item'
 import { getKgLyric } from './lyric'
 
 /** MV 接口的固定设备指纹（移植自 KgProvider，仅上报用） */
@@ -48,6 +57,41 @@ function kgDate(raw: unknown): string | undefined {
   return /^\d+$/.test(s) ? s : s.slice(0, 10)
 }
 
+interface KgPlaylist {
+  specialid: number | string
+  specialname: string
+  imgurl?: string
+  nickname?: string
+  intro?: string
+  playcount?: number
+  songcount?: number
+}
+
+function parsePlaylist(entry: KgPlaylist): PlayListInfoResult | null {
+  const id = String(entry?.specialid ?? '')
+  const name = cleanText(entry?.specialname ?? '')
+  if (!/^\d+$/.test(id) || !name) return null
+  return {
+    source: 'kg',
+    id,
+    name,
+    cover: entry.imgurl?.replace('{size}', '480'),
+    creator: entry.nickname,
+    description: entry.intro,
+    playCount: num(entry.playcount, 0),
+    total: num(entry.songcount, 0)
+  }
+}
+
+function extractPlaylistId(input: string): string | undefined {
+  const value = input.trim()
+  if (/^\d+$/.test(value)) return value
+  return (
+    /\/special\/single\/(\d+)\.html\b/.exec(value)?.[1] ??
+    /\/plist\/list\/(\d+)(?:[/?#]|$)/.exec(value)?.[1]
+  )
+}
+
 export class KgProvider extends BaseProvider {
   readonly source = 'kg' as const
   readonly displayName = '酷狗音乐'
@@ -56,13 +100,19 @@ export class KgProvider extends BaseProvider {
     return getKgLyric(item as KugouMusicItem)
   }
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     const kw = encodeURIComponent(keyword).replace(/%20/g, '+')
     const url =
       `http://songsearch.kugou.com/song_search_v2?platform=AndroidFilter&iscorrection=1` +
       `&keyword=${kw}&hifiquality=0&pagesize=${size}&PrivilegeFilter=0&page=${page + 1}`
     const json = await requestJson<any>(url).catch(() => null)
-    if (!json) return this.emptyList(page, size)
+    if (!json) return this.failedSongSearch(page, size, options)
+    if (options?.throwOnError && !json.data) return this.failedSongSearch(page, size, options)
     const total = num(json.data?.total, 0)
     const items = (json.data?.lists ?? [])
       .map((x: any) => parseSearchItem(x))
@@ -99,6 +149,59 @@ export class KgProvider extends BaseProvider {
     return (json.data?.[0]?.RecordDatas ?? [])
       .map((r: any) => r?.HintInfo)
       .filter((x: any): x is string => !!x)
+  }
+
+  async searchPlaylist(keyword: string, page = 0, size = 20): Promise<PlaylistSearchResult> {
+    const response = await requestJson<{
+      errcode: number
+      data?: { total: number; info: KgPlaylist[] }
+    }>('https://msearchretry.kugou.com/api/v3/search/special', {
+      query: {
+        keyword,
+        page: page + 1,
+        pagesize: size,
+        showtype: 10,
+        filter: 0,
+        version: 7910,
+        sver: 2
+      },
+      timeout: 8000
+    })
+    if (response?.errcode !== 0 || !Array.isArray(response.data?.info)) {
+      throw new Error('酷狗歌单目录暂不可用')
+    }
+    const result = response.data.info.map(parsePlaylist).filter((item) => item !== null)
+    const total = num(response.data.total, 0)
+    return { source: this.source, hasNext: (page + 1) * size < total, page, size, result }
+  }
+
+  async getPlayListInfo(input: string): Promise<PlayListInfoResult | null> {
+    const id = extractPlaylistId(input)
+    if (!id) return null
+    const response = await requestJson<{ errcode: number; data?: KgPlaylist }>(
+      'https://mobiles.kugou.com/api/v5/special/info',
+      { query: { specialid: id }, timeout: 8000 }
+    )
+    if (response?.errcode !== 0 || !response.data) return null
+    return parsePlaylist(response.data)
+  }
+
+  async getPlayListSongs(input: string, page = 0, size = 30): Promise<MusicListResult> {
+    const id = extractPlaylistId(input)
+    if (!id) return this.emptyList(page, size)
+    const response = await requestJson<{
+      errcode: number
+      data?: { total: number; info: Parameters<typeof parsePlaylistTrack>[0][] }
+    }>('https://mobiles.kugou.com/api/v3/special/song', {
+      query: { specialid: id, page: page + 1, pagesize: size, version: 9108, area_code: 1 },
+      timeout: 8000
+    })
+    if (response?.errcode !== 0 || !Array.isArray(response.data?.info)) {
+      throw new Error('暂时无法读取酷狗歌单曲目')
+    }
+    const result = response.data.info.map(parsePlaylistTrack).filter((item) => item !== null)
+    const total = num(response.data.total, 0)
+    return { source: this.source, hasNext: (page + 1) * size < total, page, size, result }
   }
 
   async searchAlbum(keyword: string, page = 0, size = 20): Promise<AlbumSearchResult> {
@@ -525,13 +628,24 @@ export class KgProvider extends BaseProvider {
       }
     }).catch(() => null)
     if (!json || json.error_code !== 0) return
-    const data = json.data ?? []
-    data.forEach((d: any, i: number) => {
+    const data = json.data
+    // 响应的顺序/项数与请求时的 resource 不保证一一对应（缺项、relate 附加项都会错位），
+    // 按下标回填会把 A 的封面贴到 B 上。请求侧标识是 items[].hash，响应侧是 data[].hash
+    // （实测 media.store 原样回显请求的 hash，不在 info 里），按 hash 建表再查。
+    if (!Array.isArray(data)) return
+    const covers = new Map<string, string>()
+    for (const d of data) {
       const info = d?.info
-      if (info?.image && items[i]) {
-        const sz = info.imgsize?.[0] ?? 240
-        items[i].cover = String(info.image).replace('{size}', String(sz))
-      }
-    })
+      const hash = typeof d?.hash === 'string' ? d.hash.trim().toLowerCase() : ''
+      if (!hash || !info?.image) continue
+      const sz = info.imgsize?.[0] ?? 240
+      covers.set(hash, String(info.image).replace('{size}', String(sz)))
+    }
+    if (covers.size === 0) return
+    for (const it of items) {
+      // 标识对不上就跳过，绝不退回下标
+      const cover = it.hash ? covers.get(it.hash.trim().toLowerCase()) : undefined
+      if (cover) it.cover = cover
+    }
   }
 }

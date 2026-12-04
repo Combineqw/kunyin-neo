@@ -5,7 +5,7 @@
  * songs / playlists / playlist_songs / song_redirects。桌面端直接从 v6 终态建库，
  * 不搬 Android 的 V1→V6 历史迁移；后续新增迁移用 `user_version` PRAGMA 管理。
  *
- * 系统歌单不是常量而是 `is_system=1` 的行：`system_kind='trial'`（试听列表，兼「最近播放」语义）
+ * 系统歌单不是常量而是 `is_system=1` 的行：`system_kind='trial'`（试听列表，累积点播记录）
  * 与 `'favorites'`（我的收藏），启动 seed。
  *
  * v7（桌面端新增，Android 无对应）：playlists 加 `sort_order` 列，支持「我的列表」左栏拖拽排序。
@@ -61,6 +61,8 @@ function createSchema(d: Database.Database): void {
       position INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(playlist_id, song_id, source)
     );
+    CREATE INDEX IF NOT EXISTS idx_playlist_songs_order ON ${TABLE_PLAYLIST_SONGS}
+      (playlist_id, position, song_id, source);
 
     CREATE TABLE IF NOT EXISTS ${TABLE_SONG_REDIRECTS} (
       song_id INTEGER NOT NULL,
@@ -87,12 +89,9 @@ function createSchema(d: Database.Database): void {
       song_id INTEGER NOT NULL,
       source TEXT NOT NULL,
       tags_json TEXT NOT NULL DEFAULT '[]',
-      genre TEXT,
-      bpm REAL,
       updated_at INTEGER NOT NULL,
       PRIMARY KEY(song_id, source)
     );
-    CREATE INDEX IF NOT EXISTS idx_song_metadata_genre ON ${TABLE_SONG_METADATA}(genre);
 
     CREATE TABLE IF NOT EXISTS ${TABLE_RECOMMENDATION_CACHE} (
       cache_key TEXT PRIMARY KEY,
@@ -155,6 +154,9 @@ export function getDb(): Database.Database {
   }
   d.pragma('journal_mode = WAL')
   d.pragma('foreign_keys = ON')
+  d.function('kunyin_lower', { deterministic: true }, (value: unknown) =>
+    typeof value === 'string' ? value.toLowerCase() : ''
+  )
 
   createSchema(d)
   const current = (d.pragma('user_version', { simple: true }) as number) ?? 0

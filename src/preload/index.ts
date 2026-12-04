@@ -82,14 +82,18 @@ const api: WindowApi = {
   search: {
     songs: (source, keyword, page, size) =>
       ipcRenderer.invoke(IpcChannels.SEARCH_SONGS, source, keyword, page, size),
+    matchTrack: (source, item) =>
+      ipcRenderer.invoke(IpcChannels.SEARCH_MATCH_TRACK, source, toPlain(item)),
     hot: (source) => ipcRenderer.invoke(IpcChannels.SEARCH_HOT, source),
     tip: (source, keyword) => ipcRenderer.invoke(IpcChannels.SEARCH_TIP, source, keyword)
   },
   player: {
     resolveUrl: (item, qualityId) =>
       ipcRenderer.invoke(IpcChannels.PLAYER_RESOLVE_URL, toPlain(item), qualityId),
-    stream: (item, qualityId) =>
-      ipcRenderer.invoke(IpcChannels.PLAYER_STREAM, toPlain(item), qualityId),
+    stream: (item, qualityId, options) =>
+      ipcRenderer.invoke(IpcChannels.PLAYER_STREAM, toPlain(item), qualityId, options),
+    nativeRemoteFallback: (sessionId) =>
+      ipcRenderer.invoke(IpcChannels.PLAYER_NATIVE_REMOTE_FALLBACK, sessionId),
     lyric: (item) => ipcRenderer.invoke(IpcChannels.PLAYER_LYRIC, toPlain(item)),
     invalidateUrl: (item, qualityId) =>
       ipcRenderer.invoke(IpcChannels.PLAYER_URL_INVALIDATE, toPlain(item), qualityId)
@@ -103,13 +107,26 @@ const api: WindowApi = {
   },
   auth: {
     get: () => ipcRenderer.invoke(IpcChannels.AUTH_GET),
+    query: () => ipcRenderer.invoke(IpcChannels.AUTH_QUERY),
     validate: (authst) => ipcRenderer.invoke(IpcChannels.AUTH_VALIDATE, authst),
     clear: () => ipcRenderer.invoke(IpcChannels.AUTH_CLEAR)
+  },
+  kunyin: {
+    get: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_GET),
+    refresh: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_REFRESH),
+    logout: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_LOGOUT),
+    startScan: () => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_START),
+    pollScan: (id) => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_POLL, id),
+    cancelScan: (id) => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_CANCEL, id),
+    useKey: (key) => ipcRenderer.invoke(IpcChannels.KUNYIN_KEY_USE, key),
+    manageKey: (action, key) => ipcRenderer.invoke(IpcChannels.KUNYIN_KEY_MANAGE, action, key)
   },
   library: {
     playlists: () => ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLISTS),
     playlistSongs: (playlistId, limit, offset) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLIST_SONGS, playlistId, limit, offset),
+    playlistPage: (playlistId, options) =>
+      ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLIST_PAGE, playlistId, toPlain(options)),
     createPlaylist: (name, opts) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_CREATE_PLAYLIST, name, opts),
     deletePlaylist: (playlistId) =>
@@ -118,6 +135,8 @@ const api: WindowApi = {
       ipcRenderer.invoke(IpcChannels.LIBRARY_RENAME_PLAYLIST, playlistId, newName),
     addToPlaylist: (playlistId, item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_PLAYLIST, playlistId, toPlain(item)),
+    addToPlaylistBatch: (playlistId, items) =>
+      ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_PLAYLIST_BATCH, playlistId, toPlain(items)),
     removeFromPlaylist: (playlistId, item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_REMOVE_FROM_PLAYLIST, playlistId, toPlain(item)),
     moveSong: (playlistId, item, newPosition) =>
@@ -127,8 +146,7 @@ const api: WindowApi = {
     isFavorite: (item) => ipcRenderer.invoke(IpcChannels.LIBRARY_IS_FAVORITE, toPlain(item)),
     toggleFavorite: (item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_TOGGLE_FAVORITE, toPlain(item)),
-    addToTrial: (item, atHead) =>
-      ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_TRIAL, toPlain(item), atHead),
+    addToTrial: (item) => ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_TRIAL, toPlain(item)),
     trialSongs: () => ipcRenderer.invoke(IpcChannels.LIBRARY_TRIAL_SONGS),
     sortSongs: (playlistId, field, order) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_SORT_SONGS, playlistId, field, order),
@@ -243,6 +261,12 @@ const api: WindowApi = {
         ipcRenderer.off(IpcChannels.DESKTOP_LYRIC_STATE, listener)
       }
     },
+    previewOpacity: (opacity) => ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, opacity),
+    onPreviewOpacity: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, opacity: number | null): void => cb(opacity)
+      ipcRenderer.on(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, listener)
+      return () => ipcRenderer.off(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, listener)
+    },
     setLock: (locked) => ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_SET_LOCK, locked),
     command: (command: MiniPlayerCommand) =>
       ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_COMMAND, command)
@@ -322,6 +346,27 @@ const api: WindowApi = {
       const listener = (_e: Electron.IpcRendererEvent, event: PluginStoreEvent): void => cb(event)
       ipcRenderer.on(IpcChannels.PLUGIN_STORE_CHANGED, listener)
       return () => ipcRenderer.off(IpcChannels.PLUGIN_STORE_CHANGED, listener)
+    }
+  },
+  customSources: {
+    list: () => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_LIST),
+    pickImport: () => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_PICK_IMPORT),
+    importUrl: (url) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_IMPORT_URL, url),
+    addHttp: (name, endpoint) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_ADD_HTTP, name, endpoint),
+    setActive: (id) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_SET_ACTIVE, id),
+    setEnabled: (id, enabled) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_SET_ENABLED, id, enabled),
+    remove: (id) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_REMOVE, id),
+    validate: (item, quality, selection) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_VALIDATE, toPlain(item), quality, selection),
+    onChange: (cb) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        state: import('@common').CustomSourceState
+      ): void => cb(state)
+      ipcRenderer.on(IpcChannels.CUSTOM_SOURCES_CHANGED, listener)
+      return () => ipcRenderer.off(IpcChannels.CUSTOM_SOURCES_CHANGED, listener)
     }
   },
   pluginRepo: {

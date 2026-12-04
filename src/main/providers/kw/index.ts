@@ -17,12 +17,69 @@ import {
   type MusicItem,
   type MusicListResult,
   type MvQuality,
-  type MvUrlResult
+  type MvUrlResult,
+  type PlayListInfoResult,
+  type PlaylistSearchResult
 } from '@common'
-import { BaseProvider } from '../base'
-import { requestBuffer, requestText } from '../../net/request'
-import { num, parseMusicElements, parseMusicPayItem, parseSearchItem, unescapeXml } from './item'
+import { BaseProvider, type SongSearchOptions } from '../base'
+import { requestBuffer, requestJson, requestText } from '../../net/request'
+import {
+  num,
+  parseMusicElements,
+  parseMusicPayItem,
+  parsePlaylistTrack,
+  parseSearchItem,
+  unescapeXml
+} from './item'
 import { getKwLyric } from './lyric'
+
+interface KwPlaylistHit {
+  playlistid: string
+  name: string
+  nickname?: string
+  intro?: string
+  hts_pic?: string
+  pic?: string
+  playcnt?: string
+  songnum?: string
+}
+
+interface KwPlaylistPage {
+  result: string
+  title?: string
+  uname?: string
+  info?: string
+  pic?: string
+  playnum?: number
+  total?: number
+  musiclist?: Parameters<typeof parsePlaylistTrack>[0][]
+}
+
+function decodePlaylistText(value: string): string {
+  return unescapeXml(value.replace(/<\/?em>/gi, '').replace(/&nbsp;/g, ' ')).trim()
+}
+
+function parsePlaylistHit(entry: KwPlaylistHit): PlayListInfoResult | null {
+  const id = String(entry?.playlistid ?? '')
+  const name = decodePlaylistText(entry?.name ?? '')
+  if (!/^\d+$/.test(id) || !name) return null
+  return {
+    source: 'kw',
+    id,
+    name,
+    cover: entry.hts_pic || entry.pic,
+    creator: decodePlaylistText(entry.nickname ?? ''),
+    description: decodePlaylistText(entry.intro ?? ''),
+    playCount: num(entry.playcnt),
+    total: num(entry.songnum)
+  }
+}
+
+function extractPlaylistId(input: string): string | undefined {
+  const value = input.trim()
+  if (/^\d+$/.test(value)) return value
+  return /\/playlist_detail\/(\d+)(?:[/?#]|$)/.exec(value)?.[1]
+}
 
 const UID = '794762570'
 const VER = 'kwplayer_ar_9.2.2.1'
@@ -41,6 +98,9 @@ function attr(xml: string, name: string): string | undefined {
   return m?.[1] || undefined
 }
 
+/** mobi.s album_list 解压后的最大体积（8 MiB）：正常响应是几十 KB 的 XML，超过即可判定为异常载荷 */
+const MAX_MOBI_DECOMPRESSED_BYTES = 8 * 1024 * 1024
+
 /**
  * mobi.s 的 album_list 响应是「文本头 + CRLF + 压缩长度(LE) + 原长(LE) + deflate 数据」，
  * 需手工剥头再 inflate（移植 KwProvider.decodeMobiResponse）。
@@ -56,8 +116,14 @@ function decodeMobiResponse(raw: Buffer): string | null {
   if (compSize <= 0 || decompSize <= 0) return null
   const payloadStart = headerEnd + 8
   if (payloadStart + compSize > raw.length) return null
+  // 响应头声明的原长同时作为解压上限：该请求走明文 http，必须防高压缩比载荷把主进程撑爆。
+  if (decompSize > MAX_MOBI_DECOMPRESSED_BYTES) return null
   try {
-    return inflateSync(raw.subarray(payloadStart, payloadStart + compSize)).toString('utf-8')
+    const inflated = inflateSync(raw.subarray(payloadStart, payloadStart + compSize), {
+      maxOutputLength: decompSize
+    })
+    if (inflated.length !== decompSize) return null
+    return inflated.toString('utf-8')
   } catch {
     return null
   }
@@ -85,15 +151,22 @@ export class KwProvider extends BaseProvider {
     return getKwLyric(item.id)
   }
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: SongSearchOptions
+  ): Promise<MusicListResult> {
     const url =
       `http://search.kuwo.cn/r.s?client=kt&all=${encodeURIComponent(keyword)}&pn=${page}&rn=${size}` +
       `&uid=${UID}&ver=${VER}&vipver=1&show_copyright_off=1&newver=1&ft=music&cluster=0` +
       `&strategy=2012&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1`
     const json = this.parseJson(await requestText(url).catch(() => ''))
-    if (!json) return this.emptyList(page, size)
+    if (!json) return this.failedSongSearch(page, size, options)
     const total = num(json.TOTAL, 0)
-    if (total !== 0 && num(json.SHOW, 0) === 0) return this.emptyList(page, size) // 风控
+    if (total !== 0 && num(json.SHOW, 0) === 0) {
+      return this.failedSongSearch(page, size, options) // 风控
+    }
     const items = (json.abslist ?? [])
       .map((x: any) => parseSearchItem(x))
       .filter((x: any): x is KuwoMusicItem => !!x)
@@ -114,6 +187,81 @@ export class KwProvider extends BaseProvider {
       .split('\n')
       .map((l) => l.replace(/^TEXT=/, '').trim())
       .filter((l) => l)
+  }
+
+  async searchPlaylist(keyword: string, page = 0, size = 20): Promise<PlaylistSearchResult> {
+    const response = await requestJson<{ TOTAL: string; abslist?: KwPlaylistHit[] }>(
+      'https://search.kuwo.cn/r.s',
+      {
+        query: {
+          all: keyword,
+          pn: page,
+          rn: size,
+          encoding: 'utf8',
+          rformat: 'json',
+          pcjson: 1,
+          ver: 'mbox',
+          vipver: 'MUSIC_8.7.7.0_BCS37',
+          plat: 'pc',
+          devid: 28156413,
+          ft: 'playlist',
+          pay: 0,
+          needliveshow: 0
+        },
+        timeout: 8000
+      }
+    )
+    const total = num(response?.TOTAL, -1)
+    if (total < 0 || !Array.isArray(response.abslist)) throw new Error('酷我歌单目录暂不可用')
+    const result = response.abslist.map(parsePlaylistHit).filter((item) => item !== null)
+    return { source: this.source, hasNext: (page + 1) * size < total, page, size, result }
+  }
+
+  async getPlayListInfo(input: string): Promise<PlayListInfoResult | null> {
+    const id = extractPlaylistId(input)
+    if (!id) return null
+    const response = await this.fetchPlaylistPage(id, 0, 1)
+    if (response?.result !== 'ok' || !response.title) return null
+    return {
+      source: this.source,
+      id,
+      name: decodePlaylistText(response.title),
+      cover: response.pic,
+      creator: decodePlaylistText(response.uname ?? ''),
+      description: decodePlaylistText(response.info ?? ''),
+      playCount: num(response.playnum),
+      total: num(response.total)
+    }
+  }
+
+  async getPlayListSongs(input: string, page = 0, size = 30): Promise<MusicListResult> {
+    const id = extractPlaylistId(input)
+    if (!id) return this.emptyList(page, size)
+    const response = await this.fetchPlaylistPage(id, page, size)
+    if (response?.result !== 'ok' || !Array.isArray(response.musiclist)) {
+      throw new Error('暂时无法读取酷我歌单曲目')
+    }
+    const result = response.musiclist.map(parsePlaylistTrack).filter((item) => item !== null)
+    const total = num(response.total)
+    return { source: this.source, hasNext: (page + 1) * size < total, page, size, result }
+  }
+
+  private fetchPlaylistPage(id: string, page: number, size: number): Promise<KwPlaylistPage> {
+    return requestJson<KwPlaylistPage>('https://nplserver.kuwo.cn/pl.svc', {
+      query: {
+        op: 'getlistinfo',
+        pid: id,
+        pn: page,
+        rn: size,
+        encode: 'utf8',
+        keyset: 'pl2012',
+        identity: 'kuwo',
+        pcmp4: 1,
+        vipver: 'MUSIC_9.0.5.0_W1',
+        newver: 1
+      },
+      timeout: 8000
+    })
   }
 
   async searchAlbum(keyword: string, page = 0, size = 20): Promise<AlbumSearchResult> {

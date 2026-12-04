@@ -6,6 +6,14 @@
  */
 import { createHash } from 'node:crypto'
 
+/**
+ * 注意：索引 40 越界。
+ *
+ * sha1 digest('hex') 只有 40 个字符（下标 0..39），hash[40] 是 undefined，
+ * 数组 join('') 会把它拼成空串 —— 所以 part1 实际只有 7 个字符。
+ * 这与上游 lx-music-desktop（tx/utils/crypto.js）的行为完全一致，服务端也接受这个结果。
+ * 因此**不要**把 40「修正」成 39：那会改变签名串长度，反而可能被风控判定为异常。
+ */
 const PART_1_INDEXES = [23, 14, 6, 36, 16, 40, 7, 19]
 const PART_2_INDEXES = [16, 1, 32, 12, 19, 27, 8, 5]
 const SCRAMBLE_VALUES = [

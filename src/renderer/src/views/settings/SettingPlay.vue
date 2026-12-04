@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, onDeactivated, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 import { usePlayerStore } from '../../stores/player'
@@ -414,11 +414,58 @@ function setMiniPlayerEnabled(enabled: boolean): void {
   })
 }
 
-function setMiniPlayerOpacity(event: Event): void {
-  const value = Number((event.target as HTMLInputElement).value)
-  const clamped = Math.max(10, Math.min(100, Number.isFinite(value) ? value : 72))
-  void store.update({ player: { miniPlayerOpacity: clamped } })
+const miniPlayerOpacityDraft = ref<number | null>(null)
+const miniPlayerOpacityError = ref(false)
+const miniPlayerOpacity = computed(
+  () => miniPlayerOpacityDraft.value ?? settings.value.player.miniPlayerOpacity
+)
+let opacityPreviewFrame = 0
+let opacityEditRevision = 0
+
+function readMiniPlayerOpacity(event: Event): number {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  return Math.max(10, Math.min(100, Number.isFinite(value) ? value : 72))
 }
+
+function clearMiniPlayerOpacityPreview(): void {
+  cancelAnimationFrame(opacityPreviewFrame)
+  opacityPreviewFrame = 0
+  if (miniPlayerOpacityDraft.value === null) return
+  miniPlayerOpacityDraft.value = null
+  window.api.desktopLyric.previewOpacity(null)
+}
+
+function cancelMiniPlayerOpacityEdit(): void {
+  opacityEditRevision++
+  clearMiniPlayerOpacityPreview()
+}
+
+function previewMiniPlayerOpacity(event: Event): void {
+  opacityEditRevision++
+  miniPlayerOpacityError.value = false
+  miniPlayerOpacityDraft.value = readMiniPlayerOpacity(event)
+  if (opacityPreviewFrame) return
+  opacityPreviewFrame = requestAnimationFrame(() => {
+    opacityPreviewFrame = 0
+    window.api.desktopLyric.previewOpacity(miniPlayerOpacityDraft.value)
+  })
+}
+
+async function commitMiniPlayerOpacity(event: Event): Promise<void> {
+  previewMiniPlayerOpacity(event)
+  const revision = opacityEditRevision
+  const value = miniPlayerOpacity.value
+  try {
+    await store.update({ player: { miniPlayerOpacity: value } })
+  } catch {
+    if (revision === opacityEditRevision) miniPlayerOpacityError.value = true
+  } finally {
+    if (revision === opacityEditRevision) clearMiniPlayerOpacityPreview()
+  }
+}
+
+onDeactivated(cancelMiniPlayerOpacityEdit)
+onUnmounted(cancelMiniPlayerOpacityEdit)
 
 function setReplayGainEnabled(enabled: boolean): void {
   void store.update({ player: { replayGainEnabled: enabled } })
@@ -455,7 +502,7 @@ function setReplayGainMax(event: Event): void {
       <label class="opacity-slider-label">
         <span class="opacity-title">
           背景不透明度
-          <b class="apple-badge">{{ settings.player.miniPlayerOpacity ?? 72 }}%</b>
+          <b class="apple-badge">{{ miniPlayerOpacity }}%</b>
         </span>
         <input
           id="setting_mini_player_opacity"
@@ -463,12 +510,18 @@ function setReplayGainMax(event: Event): void {
           min="10"
           max="100"
           step="1"
-          :value="settings.player.miniPlayerOpacity ?? 72"
+          :value="miniPlayerOpacity"
           class="apple-range-input"
-          @input="setMiniPlayerOpacity"
+          @input="previewMiniPlayerOpacity"
+          @change="commitMiniPlayerOpacity"
+          @pointercancel="cancelMiniPlayerOpacityEdit"
+          @keydown.esc="cancelMiniPlayerOpacityEdit"
         />
       </label>
       <small class="opacity-hint">调节悬浮迷你播放器毛玻璃底板透明度，支持实时无级预览（10% 清透极简，100% 沉浸深色）。</small>
+      <small v-if="miniPlayerOpacityError" class="opacity-hint" role="status">
+        背景不透明度保存失败，已恢复上次设置。
+      </small>
     </div>
   </dd>
 
@@ -1039,7 +1092,7 @@ function setReplayGainMax(event: Event): void {
 }
 .apple-range-input {
   width: 100%;
-  height: 6px;
+  min-height: 26px;
   border-radius: 3px;
   accent-color: var(--color-primary, #e8c083);
   cursor: pointer;

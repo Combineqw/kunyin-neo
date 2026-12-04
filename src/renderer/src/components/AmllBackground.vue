@@ -15,6 +15,7 @@ const props = defineProps<{ cover?: string }>()
 const settingsStore = useSettingsStore()
 
 const canvas = ref<HTMLCanvasElement | null>(null)
+const showMesh = ref(false)
 let renderer: MeshGradientRenderer | null = null
 // 每次换封面自增，避免异步竞态（旧图回来覆盖新封面）
 let applyToken = 0
@@ -70,39 +71,58 @@ function applyMotionProfile(): void {
   if (!r) return
   const token = ++profileToken
   const reducedMotion = reducedMotionQuery?.matches ?? false
-  const gpuUnavailable = gpuHealthy === 'degraded' || gpuHealthy === 'failed'
   const requestedFps = settingsStore.settings.behavior.themeFps ?? null
-  void window.api.theme
-    .motionProfile(currentThemeId(), reducedMotion, requestedFps, displayRefreshHz)
-    .then((profile) => {
+  if (
+    !settingsStore.settings.behavior.showAnimation ||
+    reducedMotion ||
+    requestedFps === 0 ||
+    gpuHealthy === 'degraded' ||
+    gpuHealthy === 'failed'
+  ) {
+    stopMesh()
+    return
+  }
+  void (async () => {
+    try {
+      const profile = await window.api.theme.motionProfile(
+        currentThemeId(),
+        reducedMotion,
+        requestedFps,
+        displayRefreshHz
+      )
       if (token !== profileToken || renderer !== r) return
-      // Native profile unavailable: keep the renderer's own scheduler default;
-      // never impose a low fixed FPS from the compatibility layer.
-      if (!profile) {
-        r.setStaticMode(gpuUnavailable)
+      if (!profile?.enabled) {
+        stopMesh()
         return
       }
-      r.setStaticMode(gpuUnavailable || !profile.enabled)
-      if (profile.targetFps != null && profile.targetFps > 0) {
-        r.setFPS(profile.targetFps)
+      if (profile.targetFps != null && profile.targetFps > 0) r.setFPS(profile.targetFps)
+      if (!showMesh.value) {
+        showMesh.value = true
+        syncRendererActivity()
+        void applyCover(props.cover)
       }
-    })
-    .catch(() => {
-      if (token !== profileToken || renderer !== r) return
-      r.setStaticMode(gpuUnavailable)
-    })
+    } catch {
+      if (token === profileToken && renderer === r) stopMesh()
+    }
+  })()
+}
+
+function stopMesh(): void {
+  showMesh.value = false
+  applyToken++
+  renderer?.pause()
 }
 
 function syncRendererActivity(): void {
   if (!renderer) return
-  if (document.hidden || !document.hasFocus()) renderer.pause()
+  if (!showMesh.value || document.hidden || !document.hasFocus()) renderer.pause()
   else renderer.resume()
 }
 
 async function applyCover(src?: string): Promise<void> {
   const token = ++applyToken
   const r = renderer
-  if (!r) return
+  if (!r || !showMesh.value) return
   if (!src) {
     // 无封面：淡出所有网格状态
     await r.setAlbum(undefined)
@@ -122,7 +142,14 @@ async function applyCover(src?: string): Promise<void> {
 
 onMounted(() => {
   if (!canvas.value) return
-  const r = new MeshGradientRenderer(canvas.value)
+  let r: MeshGradientRenderer
+  try {
+    r = new MeshGradientRenderer(canvas.value)
+  } catch {
+    // The lyric page already has a static cover backdrop for unavailable WebGL.
+    return
+  }
+  r.pause()
   // 低渲染比例（0.3）+ CSS 过扫描（scale 1.3）：
   // BHP 网格 patch 交界在强色差下会露出多边形接缝（"弧线"），
   // 过扫描把边缘裁出屏幕、低分辨率渲染把接缝糊化，同时更省性能
@@ -134,9 +161,9 @@ onMounted(() => {
     gpuHealthy = status.healthy
     applyMotionProfile()
   }
-  gpuStatusUnsubscribe = window.api.app.onGpuStatus(applyGpuStatus)
+  gpuStatusUnsubscribe = window.api.app.onGpuStatus?.(applyGpuStatus)
   void window.api.app
-    .gpuStatus()
+    .gpuStatus?.()
     .then(applyGpuStatus)
     .catch(() => undefined)
   reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -156,7 +183,6 @@ onMounted(() => {
   window.addEventListener('focus', syncRendererActivity)
   document.addEventListener('visibilitychange', syncRendererActivity)
   syncRendererActivity()
-  void applyCover(props.cover)
 })
 
 watch(
@@ -165,8 +191,8 @@ watch(
 )
 
 watch(
-  () => settingsStore.settings.behavior.themeFps,
-  () => applyMotionProfile()
+  () => [settingsStore.settings.behavior.themeFps, settingsStore.settings.behavior.showAnimation],
+  applyMotionProfile
 )
 
 onBeforeUnmount(() => {
@@ -187,7 +213,7 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <canvas ref="canvas" class="amll-bg" />
+  <canvas ref="canvas" v-show="showMesh" class="amll-bg" />
 </template>
 
 <style scoped>

@@ -8,6 +8,7 @@ import {
   type LocalMusicItem,
   type LocalPlaylist,
   type MusicItem,
+  type PlaylistPageOptions,
   type PlaylistSortField,
   type PlaylistSortOrder
 } from '@common'
@@ -31,10 +32,30 @@ import { nativeReadAudioTags } from '../../native/bridge-runtime.js'
 let wired = false
 const activeScans = new Map<string, { playlistId: number; controller: AbortController }>()
 const activeEnrichments = new Map<string, { playlistId: number; controller: AbortController }>()
+/** 清理快照只保留最近若干次，避免长期运行后无界增长（撤销记录本身不含大文件内容） */
+const MAX_CLEANUP_OPERATIONS = 20
 const cleanupOperations = new Map<string, LocalCleanupPlanEntry[]>()
 
-function activeTaskId(): string | undefined {
-  return activeScans.keys().next().value ?? activeEnrichments.keys().next().value
+/** 按 (任务类型, 歌单) 查在跑的任务；类型不同或目标不同都不算同一个任务 */
+function findActiveTask(
+  kind: 'scan' | 'enrich',
+  playlistId: number
+): string | undefined {
+  const map = kind === 'scan' ? activeScans : activeEnrichments
+  for (const [taskId, task] of map) {
+    if (task.playlistId === playlistId) return taskId
+  }
+  return undefined
+}
+
+/** 记录清理快照，超出上限时淘汰最旧的记录 */
+function rememberCleanupOperation(operationId: string, entries: LocalCleanupPlanEntry[]): void {
+  cleanupOperations.set(operationId, entries)
+  while (cleanupOperations.size > MAX_CLEANUP_OPERATIONS) {
+    const oldest = cleanupOperations.keys().next().value
+    if (oldest === undefined) break
+    cleanupOperations.delete(oldest)
+  }
 }
 
 function emitScanProgress(progress: LibraryScanProgress): void {
@@ -51,6 +72,9 @@ export function registerLibraryHandlers(): void {
   }
 
   handle(IpcChannels.LIBRARY_PLAYLISTS, (): LocalPlaylist[] => library.getPlaylists())
+  handle(IpcChannels.LIBRARY_PLAYLIST_PAGE, (playlistId: number, options: PlaylistPageOptions) =>
+    library.queryPlaylistPage(playlistId, options)
+  )
   handle(
     IpcChannels.LIBRARY_PLAYLIST_SONGS,
     (playlistId: number, limit?: number, offset?: number): MusicItem[] =>
@@ -70,6 +94,9 @@ export function registerLibraryHandlers(): void {
   handle(IpcChannels.LIBRARY_ADD_TO_PLAYLIST, (playlistId: number, item: MusicItem) =>
     library.addToPlaylist(playlistId, item)
   )
+  handle(IpcChannels.LIBRARY_ADD_TO_PLAYLIST_BATCH, (playlistId: number, items: MusicItem[]) =>
+    library.addToPlaylistBatch(playlistId, items)
+  )
   handle(IpcChannels.LIBRARY_REMOVE_FROM_PLAYLIST, (playlistId: number, item: MusicItem) =>
     library.removeFromPlaylist(playlistId, item)
   )
@@ -85,9 +112,7 @@ export function registerLibraryHandlers(): void {
   handle(IpcChannels.LIBRARY_TOGGLE_FAVORITE, (item: MusicItem): boolean =>
     library.toggleFavorite(item)
   )
-  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem, atHead: boolean) =>
-    library.addToTrial(item, atHead)
-  )
+  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem) => library.addToTrial(item))
   handle(IpcChannels.LIBRARY_TRIAL_SONGS, (): MusicItem[] => library.queryTrialSongs())
   // 歌词/封面重定向（对应安卓 LocalMusicStore 的 getRedirect/setRedirect/clearRedirect）
   handle(
@@ -159,7 +184,7 @@ export function registerLibraryHandlers(): void {
         }
       }
       const operationId = randomUUID()
-      if (moved.length) cleanupOperations.set(operationId, moved)
+      if (moved.length) rememberCleanupOperation(operationId, moved)
       return { operationId, moved: moved.length, skipped: entries.length - moved.length, failed }
     }
   )
@@ -249,35 +274,29 @@ export function registerLibraryHandlers(): void {
   handle(IpcChannels.LIBRARY_REPLACE_SONGS, (playlistId: number, items: MusicItem[]) =>
     library.replacePlaylistSongs(playlistId, items)
   )
-  // 添加本地歌曲：弹文件框 → 解析标签 → 逐首入歌单；返回统计（null=用户取消）
+  // 解析选中的本地歌曲后整批写入，头插时也保留选择顺序。
   handle(
     IpcChannels.LIBRARY_ADD_LOCAL_SONGS,
     async (playlistId: number): Promise<{ added: number; skipped: number } | null> => {
       const paths = await pickLocalSongs()
       if (!paths) return null
-      let added = 0
-      let skipped = 0
-      const before = new Set(library.queryPlaylistSongs(playlistId).map((m) => `${m.id}_${m.type}`))
+      const items: MusicItem[] = []
+      let failed = 0
       for (const p of paths) {
         try {
-          const item = await parseLocalSong(p)
-          if (before.has(`${item.id}_${item.type}`)) {
-            skipped++
-            continue
-          }
-          library.addToPlaylist(playlistId, item)
-          added++
+          items.push(await parseLocalSong(p))
         } catch {
-          skipped++
+          failed++
         }
       }
-      return { added, skipped }
+      const result = library.addToPlaylistBatch(playlistId, items)
+      return { added: result.added, skipped: result.skipped + failed }
     }
   )
   handle(
     IpcChannels.LIBRARY_SCAN_LOCAL_DIRECTORY,
     async (playlistId: number): Promise<{ taskId: string } | null> => {
-      const running = activeTaskId()
+      const running = findActiveTask('scan', playlistId)
       if (running) return { taskId: running }
       const directory = await pickLocalDirectory()
       if (!directory) return null
@@ -292,7 +311,7 @@ export function registerLibraryHandlers(): void {
   handle(
     IpcChannels.LIBRARY_ENRICH_LOCAL,
     async (playlistId: number): Promise<{ taskId: string } | null> => {
-      const running = activeTaskId()
+      const running = findActiveTask('enrich', playlistId)
       if (running) return { taskId: running }
       const items = library
         .queryPlaylistSongs(playlistId)

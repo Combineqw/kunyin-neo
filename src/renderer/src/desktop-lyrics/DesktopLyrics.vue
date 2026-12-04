@@ -29,6 +29,7 @@ let lastStateAt = 0
 
 const lyricSettings = computed(() => appSettings.value?.lyrics)
 const combined = computed(() => lyricSettings.value?.desktopMode === 'combined')
+const previewOpacity = ref<number | null>(null)
 const locked = computed(() => lyricSettings.value?.desktopLocked ?? false)
 const pauseHidden = computed(
   () => !!lyricSettings.value?.desktopPauseHide && !playing.value && !!title.value
@@ -53,12 +54,18 @@ const rootClasses = computed(() => {
 
 const rootStyle = computed<Record<string, string>>(() => {
   const s = lyricSettings.value
-  const bgOpacity = Math.max(0, Math.min(1, s?.desktopBgOpacity ?? 0.28))
+  const bgOpacity = combined.value
+    ? Math.max(
+        0.1,
+        Math.min(1, (previewOpacity.value ?? appSettings.value?.player.miniPlayerOpacity ?? 72) / 100)
+      )
+    : Math.max(0, Math.min(1, s?.desktopBgOpacity ?? 0.28))
   const shadowOpacity = Math.max(0, Math.min(1, s?.desktopShadowOpacity ?? 0.72))
   const gradientWidth = Math.max(0, Math.min(100, s?.desktopGradientWidth ?? 72))
   const gradientOpacity = Math.max(0, Math.min(1, s?.desktopGradientOpacity ?? 0.52))
   return {
     background: locked.value && bgOpacity === 0 ? 'transparent' : `rgba(9, 12, 11, ${bgOpacity})`,
+    '--dl-background-opacity': String(bgOpacity),
     '--dl-text-opacity': String(Math.max(0.06, Math.min(1, (s?.desktopOpacity ?? 100) / 100))),
     '--dl-font-weight': String(Math.max(100, Math.min(900, s?.desktopFontWeight ?? 600))),
     '--dl-stroke-color': s?.desktopStrokeColor || '#151515',
@@ -102,17 +109,22 @@ async function apply(state: DesktopLyricState): Promise<void> {
   duration.value = state.duration ?? 0
   liked.value = state.liked ?? false
   item.value = state.item ?? null
-  const key = `${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
+  const key = `${state.ttml ?? ''}\0${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
   if (key !== lastLyricKey) {
     lastLyricKey = key
-    if (state.hasLyric && state.lyric) {
+    if (state.hasLyric && (state.lyric || state.ttml?.trim())) {
       hasLyric.value = true
       await nextTick()
-      lyric.loadLyric(state.lyric, state.translate, state.roman, {
-        name: state.musicName,
-        singer: state.musicSinger
-      })
+      if (lastLyricKey !== key) return
+      hasLyric.value = lyric.loadLyric(
+        state.lyric,
+        state.translate,
+        state.roman,
+        { name: state.musicName, singer: state.musicSinger },
+        state.ttml
+      )
       await nextTick()
+      if (lastLyricKey !== key) return
       requestAnimationFrame(() => lyric.relayout())
     } else {
       lyric.clear()
@@ -139,10 +151,14 @@ async function apply(state: DesktopLyricState): Promise<void> {
 
 let stateUnsub: (() => void) | null = null
 let settingsUnsub: (() => void) | null = null
+let previewUnsub: (() => void) | null = null
 
 onMounted(async () => {
   host.value?.appendChild(lyric.element.value)
   stateUnsub = window.api.desktopLyric.onState(apply)
+  previewUnsub = window.api.desktopLyric.onPreviewOpacity((value) => {
+    previewOpacity.value = value
+  })
   applyAppearance(await window.api.settings.get())
   settingsUnsub = window.api.settings.onChange(applyAppearance)
 })
@@ -150,6 +166,7 @@ onMounted(async () => {
 onUnmounted(() => {
   stateUnsub?.()
   settingsUnsub?.()
+  previewUnsub?.()
 })
 
 function updateLyrics(patch: Partial<AppSettings['lyrics']>): void {
@@ -320,6 +337,13 @@ function formatTime(value: number): string {
   transition:
     opacity 0.18s ease,
     transform 0.18s ease;
+}
+.dl-root.combined .dl-toolbar {
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, calc(var(--dl-background-opacity) * 0.38)),
+    transparent
+  );
 }
 .dl-root:hover .dl-toolbar {
   opacity: 1;

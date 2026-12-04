@@ -27,5 +27,11 @@ src-tauri/gen/schemas/
 # 原子写留下的临时文件
 *.tmp
 
+# TypeScript 增量编译缓存（composite 项目会在源码目录旁生成）
+*.tsbuildinfo
+
 # 复审材料包（交付物，随包提交给裁判，不入版本库）
 _review/
+
+# 本地临时工作区（安装包、日志转储等一次性材料，不入版本库）
+work/

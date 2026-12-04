@@ -2,6 +2,7 @@ import { onUnmounted, shallowRef, type ShallowRef } from 'vue'
 import { Lyric, ParserPipeline } from 'music-lyric-kit'
 import { BaseLyricPlayer, DomLyricPlayer, DomLyricPlayerConfig } from 'music-lyric-player'
 import { realignByIndex } from './lyricAlign'
+import { parseItunesTtml } from './parseItunesTtml'
 import {
   attachWordRomans,
   hasSyllableTags,
@@ -103,8 +104,9 @@ export function useLyricPlayer(): {
     original: string,
     translate?: string,
     roman?: string,
-    musicInfo?: { name?: string; singer?: string[] }
-  ) => void
+    musicInfo?: { name?: string; singer?: string[] },
+    ttml?: string
+  ) => boolean
   clear: () => void
   play: (ms?: number) => void
   pause: () => void
@@ -131,6 +133,7 @@ export function useLyricPlayer(): {
   relayout: () => void
   /** 歌词引擎当前是否在推进播放（与宿主音频播放状态解耦；桌面歌词据此判断是否需重新 play） */
   playing: ShallowRef<boolean>
+  hasTtmlTranslation: ShallowRef<boolean>
 } {
   const base = new BaseLyricPlayer()
   const dom = new DomLyricPlayer(base)
@@ -317,6 +320,7 @@ export function useLyricPlayer(): {
    * playing 可靠：歌词异步拉取期间的中间态（hasLyric=false 但 playing=true）不会误判。
    */
   const playing = shallowRef(false)
+  const hasTtmlTranslation = shallowRef(false)
   const onEnginePlay = (): void => {
     playing.value = true
   }
@@ -327,6 +331,7 @@ export function useLyricPlayer(): {
   base.event.add('pause', onEnginePause)
 
   function clear(): void {
+    hasTtmlTranslation.value = false
     base.updateLyric(Lyric.Parsed.makeParsedInfo())
   }
 
@@ -344,18 +349,31 @@ export function useLyricPlayer(): {
   }
 
   /**
-   * 喂增强 LRC（主 + 翻译 + 音译），跑完整 transform 管线后渲染。
+   * 优先渲染原始 TTML，必要时解析增强 LRC（主 + 翻译 + 音译）。
    * @param roman 行级或逐字音译；若含时间标签会自动拆成行级 + 逐字挂接
    */
   function loadLyric(
     original: string,
     translate = '',
     roman = '',
-    musicInfo?: { name?: string; singer?: string[] }
-  ): void {
+    musicInfo?: { name?: string; singer?: string[] },
+    ttml = ''
+  ): boolean {
+    hasTtmlTranslation.value = false
+    if (ttml.trim()) {
+      const result = parseItunesTtml(ttml, musicInfo)
+      if (result) {
+        hasTtmlTranslation.value = result.lines.some(
+          (line) =>
+            Lyric.Parsed.isParsedLineNormal(line) && !!Lyric.Parsed.getParsedLineTranslation(line)
+        )
+        base.updateLyric(result)
+        return true
+      }
+    }
     if (!original.trim()) {
       clear()
-      return
+      return false
     }
     try {
       // 去掉 AI 音译声明等元信息行，避免当成唱词/翻译糊在标题上
@@ -410,9 +428,11 @@ export function useLyricPlayer(): {
       // 不要拼回主词——拼接会让和声词排进主词时间轴末尾，时序全错。
 
       base.updateLyric(result)
+      return true
     } catch (e) {
       console.error('[lyric] 解析失败', e)
       clear()
+      return false
     }
   }
 
@@ -468,6 +488,7 @@ export function useLyricPlayer(): {
     setPresentation,
     setAnnotationVisible,
     relayout,
+    hasTtmlTranslation,
     playing
   }
 }

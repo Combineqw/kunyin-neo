@@ -1,0 +1,67 @@
+name: Verify
+
+# 只做「静态检查 + 测试链」，与发布无关。
+# 发布链路在 release.yml（仅 tag 触发、只打包不跑测试）；这里另起 workflow 而不是往里插步骤，
+# 是为了不改动已验证过的发布逻辑。
+# 分支事实：本地与 Combineqw/kunyin-neo 用的是 master，ikunshare/kunyin-desktop 的默认分支是 main。
+# 两个都列上，否则推到 main 的提交不会触发这条唯一的静态检查链。
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    # 仓库事实：Node 22 是 package.json engines 与本地实测通过的版本；
+    # release.yml 里的 node-version: 25 属未验证版本，这里不跟随。
+    runs-on: windows-latest
+    env:
+      # 原生模块 cargo 编译在少量核的 runner 上容易 OOM，与 scripts/native-build.mjs 的默认值 2 保持一致
+      CARGO_BUILD_JOBS: '2'
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          # 根依赖与 crate 内 napi CLI 是两份独立 lock 文件，都要进缓存
+          cache-dependency-path: |
+            package-lock.json
+            crates/aurora-native/package-lock.json
+
+      - name: Show toolchain versions
+        run: |
+          node --version
+          npm --version
+          rustc --version
+          cargo --version
+
+      # --ignore-scripts 跳过根 postinstall（electron-builder install-app-deps）。
+      # 该步骤只为 electron-builder 打包把 better-sqlite3 重建到 Electron ABI，需要 VS 工具链 + python；
+      # 而 verify 链（eslint / tsc / vue-tsc / electron-vite build / node 测试脚本）都不加载 electron 二进制。
+      # scripts/main-process-audit-fixes-tests.mjs 确实 require 了 better-sqlite3，但拿到的是 npm 包自带的
+      # prebuilds/win32-x64.node（node_modules/better-sqlite3/lib/binding.js 先找 prebuild，找不到才回落
+      # node-gyp 的 build/ 目录），postinstall 的 ABI 重建只对 electron 运行时必要，对 node 直接跑不必要。
+      # 所以这里既不装 python 也不重建原生依赖：省掉的是打包专用开销，而不是把检查关掉。
+      # 若将来某一步真的需要 electron 二进制，改成 npm ci 并在前面加 actions/setup-python。
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Install napi CLI for crates/aurora-native
+        run: npm run native:setup
+
+      - name: Build native module
+        run: npm run native:build
+
+      - name: Build renderer & main
+        run: npm run build
+
+      # verify 自带前置产物检查（scripts/preflight.mjs），产物在上一步已就绪
+      - name: Verify (lint / typecheck / tests)
+        run: npm run verify

@@ -152,16 +152,54 @@ function check(label: string, colors: Record<string, string>, isDark: boolean): 
       `${label}：峰值 ${m.peak.toFixed(2)}:1 超过深色上限 ${DARK_PEAK_MAX}:1，会光渗刺眼`
     )
   }
+  if (!colors['--aurora-field']) return
+
+  const pairs = [
+    ['--color-850', '--color-navigation-background', AA],
+    ['--color-font-label', '--color-main-background', AA],
+    ['--color-font-label', '--color-navigation-background', AA],
+    ['--color-font-label', '--color-player-background', AA],
+    ['--color-font-label', '--glass-thick-background', AA],
+    ['--color-primary-font', '--color-main-background', AA],
+    ['--color-fill-on-primary', '--color-fill-primary', AA],
+    ['--color-button-font-selected', '--color-button-background-selected', AA],
+    ['--color-focus-ring', '--color-main-background', 3],
+    ['--color-focus-ring', '--color-button-background-selected', 3],
+    ['--color-control-outline', '--color-player-background', 3],
+    ['--color-control-outline', '--color-main-background', 3]
+  ] as const
+  for (const [content, background, minimum] of pairs) {
+    const fg = parseColor(resolveVar(colors, content) ?? '')
+    const bg = parseColor(resolveVar(colors, background) ?? '')
+    if (!fg || !bg || bg.a !== 1) {
+      failures.push(`${label}：${content}／${background} 色值不可测，或底色不透明度低于 100%`)
+      continue
+    }
+    const ratio = contrast(over(fg, bg), bg)
+    if (ratio < minimum) {
+      failures.push(`${label}：${content}／${background} 为 ${ratio.toFixed(2)}:1，低于 ${minimum}:1`)
+    }
+  }
 }
 
 // ---------------------------------------------------------------- 内置主题
+// 卡片和窗口继续使用各季节内置的极光色。深色材质角色只用于极夜。
+const seasonalColors = new Map([
+  ['aurora_spring', ['#f3a9c3', '#b9dca6']],
+  ['aurora_summer', ['#70c8d2', '#a8d39e']],
+  ['aurora_autumn', ['#d96a43', '#b83e43']],
+  ['aurora_winter', ['#a0ceeb', '#f3f7fb']]
+])
 for (const theme of THEMES) {
+  const built = buildThemeColors(theme)
+  const colors = seasonalColors.get(theme.id)
+  if (colors) {
+    assert.deepEqual([built['--aurora-c1'], built['--aurora-c3']], colors, theme.name)
+    assert.equal(built['--aurora-field'], undefined, theme.name)
+    assert.equal(built['--color-main-background'], theme.ext['--color-main-background'], theme.name)
+  }
   for (const level of LEVELS) {
-    const colors = applyComfort(buildThemeColors(theme), level, theme.isDark) as Record<
-      string,
-      string
-    >
-    check(`【${theme.name}】${level}`, colors, theme.isDark)
+    check(`【${theme.name}】${level}`, applyComfort(built, level, theme.isDark), theme.isDark)
   }
 }
 

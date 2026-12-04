@@ -30,14 +30,24 @@ function formatSize(bytes: number): string {
   if (mb < 1024) return `${mb.toFixed(1)}MB`
   return `${(mb / 1024).toFixed(1)}GB`
 }
+/** `hash` 是该音质档自己的文件 hash。同步线格式 `_qualitys[k].hash` 靠它，
+ *  换源重试（allHash）也从这里重建；缺了它，跨设备同步一圈回来只剩 128k 一档。 */
 function addQ(
   q: Record<string, Quality>,
   id: string,
   name: string,
   bitrate: number,
-  filesize: number
+  filesize: number,
+  hash?: string
 ): void {
-  q[id] = { id, name, filesize, bitrate, displaySize: formatSize(filesize) }
+  q[id] = {
+    id,
+    name,
+    filesize,
+    bitrate,
+    hash: hash || undefined,
+    displaySize: formatSize(filesize)
+  }
 }
 function toSingers(artist: string): Singer[] {
   return artist
@@ -71,18 +81,20 @@ export function parseSearchItem(info: any): KugouMusicItem | null {
   const q: Record<string, Quality> = {}
   const allHash: string[] = [hash]
   // 音质档以 size>0 为准；allHash 仅以 hash 非空为准（两者解耦，对齐源码 buildList）
-  if (num(info.FileSize, 0) > 0) addQ(q, '128k', '普通音质 128K', 128, num(info.FileSize, 0))
+  if (num(info.FileSize, 0) > 0) addQ(q, '128k', '普通音质 128K', 128, num(info.FileSize, 0), hash)
   if (info.HQFileHash) {
-    if (num(info.HQFileSize, 0) > 0) addQ(q, '320k', '高品音质 320K', 320, num(info.HQFileSize, 0))
+    if (num(info.HQFileSize, 0) > 0)
+      addQ(q, '320k', '高品音质 320K', 320, num(info.HQFileSize, 0), info.HQFileHash)
     allHash.push(info.HQFileHash)
   }
   if (info.SQFileHash && info.SQFileHash !== SQ_ZERO_HASH) {
-    if (num(info.SQFileSize, 0) > 0) addQ(q, 'flac', '无损音质 FLAC', 2000, num(info.SQFileSize, 0))
+    if (num(info.SQFileSize, 0) > 0)
+      addQ(q, 'flac', '无损音质 FLAC', 2000, num(info.SQFileSize, 0), info.SQFileHash)
     allHash.push(info.SQFileHash)
   }
   if (info.ResFileHash) {
     if (num(info.ResFileSize, 0) > 0)
-      addQ(q, 'hires', '无损音质 HiRes', 4000, num(info.ResFileSize, 0))
+      addQ(q, 'hires', '无损音质 HiRes', 4000, num(info.ResFileSize, 0), info.ResFileHash)
     allHash.push(info.ResFileHash)
   }
   if (!Object.keys(q).length) return null
@@ -139,20 +151,77 @@ function buildFromHashes(
   const q: Record<string, Quality> = {}
   const allHash = [hashMain]
   // 音质档以 size>0 为准；allHash 仅以 hash 非空为准（对齐源码 buildList）
-  if (size128 > 0) addQ(q, '128k', '普通音质 128K', 128, size128)
+  if (size128 > 0) addQ(q, '128k', '普通音质 128K', 128, size128, hashMain)
   if (hash320) {
-    if (size320 > 0) addQ(q, '320k', '高品音质 320K', 320, size320)
+    if (size320 > 0) addQ(q, '320k', '高品音质 320K', 320, size320, hash320)
     allHash.push(hash320)
   }
   if (hashFlac && hashFlac !== SQ_ZERO_HASH) {
-    if (sizeFlac > 0) addQ(q, 'flac', '无损音质 FLAC', 2000, sizeFlac)
+    if (sizeFlac > 0) addQ(q, 'flac', '无损音质 FLAC', 2000, sizeFlac, hashFlac)
     allHash.push(hashFlac)
   }
   if (hashHigh) {
-    if (sizeHigh > 0) addQ(q, 'hires', '无损音质 HiRes', 4000, sizeHigh)
+    if (sizeHigh > 0) addQ(q, 'hires', '无损音质 HiRes', 4000, sizeHigh, hashHigh)
     allHash.push(hashHigh)
   }
   return { q, allHash }
+}
+
+interface KgPlaylistTrack {
+  album_audio_id?: number | string
+  album_id?: string
+  filename?: string
+  remark?: string
+  hash?: string
+  '320hash'?: string
+  sqhash?: string
+  filesize?: number
+  '320filesize'?: number
+  sqfilesize?: number
+  duration?: number
+  mvhash?: string
+  trans_param?: { union_cover?: string }
+}
+
+/** 公开歌单曲目用秒计时；文件名只有第一个分隔符之前是歌手。 */
+export function parsePlaylistTrack(track: KgPlaylistTrack): KugouMusicItem | null {
+  const id = num(track?.album_audio_id)
+  const primaryHash = track?.hash ?? ''
+  const filename = track?.filename ?? ''
+  const separator = filename.indexOf(' - ')
+  const artist = separator >= 0 ? limitSingers(cleanText(filename.slice(0, separator))) : ''
+  const title = cleanText(separator >= 0 ? filename.slice(separator + 3) : filename)
+  if (!title) return null
+  const { q, allHash } = buildFromHashes(
+    primaryHash,
+    track['320hash'],
+    track.sqhash,
+    undefined,
+    primaryHash ? num(track.filesize) : 0,
+    num(track['320filesize']),
+    num(track.sqfilesize),
+    0
+  )
+  const hashes = allHash.filter(Boolean)
+  const hash = hashes[0] ?? ''
+  if (!id && !hash) return null
+  return {
+    type: 'kg',
+    id,
+    title,
+    artist,
+    album: cleanText(track.remark ?? ''),
+    albumId: track.album_id,
+    cover: track.trans_param?.union_cover?.replace('{size}', '480') ?? '',
+    duration: num(track.duration) * 1000,
+    qualities: q,
+    hash,
+    allHash: hashes,
+    audioId: id ? String(id) : undefined,
+    mixsongmid: id || undefined,
+    singers: toSingers(artist),
+    mvid: track.mvhash || undefined
+  }
 }
 
 /** 专辑歌曲（嵌套 base/album_info/audio_info） */

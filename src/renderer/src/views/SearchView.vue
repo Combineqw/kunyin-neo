@@ -2,7 +2,13 @@
 import { computed, onMounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useRouter } from 'vue-router'
-import { useSearchStore, supportedSearchTypes, SEARCH_TYPES } from '../stores/search'
+import {
+  PLAYLIST_DIRECTORIES,
+  SEARCH_TYPES,
+  supportedSearchTypes,
+  useSearchStore,
+  type PlaylistDirectory
+} from '../stores/search'
 import { usePlayerStore } from '../stores/player'
 import { useArtistStore } from '../stores/artist'
 import {
@@ -30,11 +36,13 @@ const {
   keyword,
   searchType,
   results,
-  playlistResults,
+  playlistDirectories,
+  playlistFilter,
   albumResults,
   artistResults,
   loading,
   loadingMore,
+  searchError,
   hasNext,
   hotWords,
   history,
@@ -52,21 +60,18 @@ const sourceTabs = [
 ]
 const selectedSourceTab = computed(() => (aggregateMode.value ? 'all' : source.value))
 
-// 搜索类型 Tab（对应 Android SearchScreen 的类型 chips；joox 只支持单曲时整排隐藏）
+// 聚合搜索提供单曲与歌单，其余类型按音源能力开放。
 const typeTabs = computed(() =>
-  SEARCH_TYPES.filter((t) => supportedSearchTypes(source.value).includes(t.id))
+  SEARCH_TYPES.filter((t) =>
+    aggregateMode.value ? t.id === 'song' || t.id === 'playlist' : supportedSearchTypes(source.value).includes(t.id)
+  )
 )
 const showTypeTabs = computed(() => typeTabs.value.length > 1)
-const STAGGER_LIMIT = 12
-
-function staggerStyle(index: number): Record<string, string> {
-  return { '--stagger-delay': `${index * 30}ms` }
-}
 
 function switchSource(id: string): void {
   aggregateMode.value = id === 'all'
   if (id !== 'all') source.value = id as MusicSource
-  if (aggregateMode.value) searchType.value = 'song'
+  if (aggregateMode.value && searchType.value !== 'playlist') searchType.value = 'song'
   else searchStore.ensureTypeSupported()
   if (keyword.value) void searchStore.search()
   else {
@@ -79,8 +84,21 @@ function isActive(item: (typeof results.value)[number]): boolean {
   return !!player.current && getMusicItemKey(player.current) === getMusicItemKey(item)
 }
 
-function openPlaylist(id: string): void {
-  void router.push({ name: 'playlist', params: { playlistId: id }, query: { source: source.value } })
+const playlistFilters = [
+  { id: 'all', label: '所有目录' },
+  ...PLAYLIST_DIRECTORIES.map((platform) => ({ id: platform, label: PLATFORM_NAMES[platform] }))
+]
+const visiblePlaylistDirectories = computed(() =>
+  PLAYLIST_DIRECTORIES.filter((platform) => playlistFilter.value === 'all' || platform === playlistFilter.value)
+)
+
+function openPlaylist(id: string, directory: PlaylistDirectory): void {
+  const playbackSource = !aggregateMode.value && source.value === 'am' ? 'am' : undefined
+  void router.push({
+    name: 'playlist',
+    params: { playlistId: id },
+    query: { source: directory, playbackSource }
+  })
 }
 function openAlbum(id: string): void {
   void router.push({ name: 'album', params: { albumKey: `${source.value}:${id}` } })
@@ -96,7 +114,6 @@ const showBlank = computed(
     !loading.value &&
     !keyword.value &&
     !results.value.length &&
-    !playlistResults.value.length &&
     !albumResults.value.length &&
     !artistResults.value.length &&
     !aggregateSources.value.length
@@ -115,18 +132,25 @@ watch(source, () => {
 <template>
   <div class="search-view">
     <div class="header">
-      <AppTabs :model-value="selectedSourceTab" :list="sourceTabs" @change="switchSource" />
+      <AppTabs label="搜索音源" :model-value="selectedSourceTab" :list="sourceTabs" @change="switchSource" />
       <AppTabs
-        v-if="showTypeTabs && !aggregateMode"
+        v-if="showTypeTabs"
         class="type-tabs"
+        label="搜索类型"
         :model-value="searchType"
         :list="typeTabs"
         @change="(id) => void searchStore.switchType(id as typeof searchType)"
       />
     </div>
     <div class="body">
+      <!-- 单音源检索失败：必须与「没有结果」区分，否则音源不可用会被显示成没搜到 -->
+      <div v-if="!aggregateMode && searchError && !loading" class="search-error">
+        <p class="source-message error">{{ searchError }}</p>
+        <button class="more-btn pressable" @click="void searchStore.search()">重试</button>
+      </div>
+
       <div
-        v-if="loading && !(aggregateMode && aggregateSources.length)"
+        v-if="loading && searchType !== 'playlist' && !(aggregateMode && aggregateSources.length)"
         class="skeleton-list"
         aria-label="搜索中"
       >
@@ -185,14 +209,9 @@ watch(source, () => {
       </template>
 
       <template v-else-if="searchType === 'song'">
-        <TransitionGroup v-if="results.length" name="search-result" tag="div" class="list">
+        <div v-if="results.length" class="list">
           <!-- 试听模型：该曲进试听列表，队列 = 整个试听列表（不变成搜索结果，也不单曲循环） -->
-          <div
-            v-for="(item, i) in results"
-            :key="getMusicItemKey(item)"
-            :class="{ 'stagger-item': i < STAGGER_LIMIT }"
-            :style="i < STAGGER_LIMIT ? staggerStyle(i) : undefined"
-          >
+          <div v-for="(item, i) in results" :key="getMusicItemKey(item)">
             <SongRow
               :item="item"
               :index="i"
@@ -200,51 +219,64 @@ watch(source, () => {
               @play="player.playInTrial(item)"
             />
           </div>
-        </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌曲</div>
+        </div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关歌曲</div>
       </template>
 
-      <!-- LX 风格搜歌单：仅作为搜索类型存在，不占用独立侧栏页面。 -->
-      <template v-else-if="searchType === 'playlist'">
-        <TransitionGroup v-if="playlistResults.length" name="search-result" tag="div" class="card-list">
-          <button
-            v-for="(playlist, i) in playlistResults"
-            :key="playlist.id"
-            class="card-row pressable pressable-subtle"
-            :class="{ 'stagger-item': i < STAGGER_LIMIT }"
-            :style="i < STAGGER_LIMIT ? staggerStyle(i) : undefined"
-            @click="openPlaylist(playlist.id)"
-          >
-            <img v-if="playlist.cover" class="cover" :src="coverUrl(playlist.cover)" loading="lazy" alt="" />
-            <div v-else class="cover placeholder"><AppIcon name="library" :size="22" /></div>
-            <div class="meta">
-              <span class="name ellipsis">{{ playlist.name }}</span>
-              <span class="sub ellipsis">
-                {{
-                  [
-                    playlist.creator,
-                    playlist.total ? `${playlist.total} 首` : '',
-                    playlist.playCount ? `${playlist.playCount} 次播放` : ''
-                  ]
-                    .filter(Boolean)
-                    .join(' · ')
-                }}
-              </span>
+      <template v-else-if="searchType === 'playlist' && keyword">
+        <AppTabs
+          label="歌单目录"
+          :model-value="playlistFilter"
+          :list="playlistFilters"
+          @change="(id) => (playlistFilter = id as PlaylistDirectory | 'all')"
+        />
+        <template v-for="platform in visiblePlaylistDirectories" :key="platform">
+          <section v-if="playlistDirectories[platform]" class="source-results">
+            <header class="source-heading">
+              <strong>{{ PLATFORM_NAMES[platform] }}</strong>
+              <span v-if="playlistDirectories[platform]?.busy" role="status">加载中…</span>
+            </header>
+            <div class="card-list">
+              <button
+                v-for="playlist in playlistDirectories[platform]?.items"
+                :key="playlist.id"
+                class="card-row pressable pressable-subtle"
+                @click="openPlaylist(playlist.id, platform)"
+              >
+                <img v-if="playlist.cover" class="cover" :src="coverUrl(playlist.cover)" loading="lazy" alt="" />
+                <div v-else class="cover placeholder"><AppIcon name="library" :size="22" /></div>
+                <div class="meta">
+                  <span class="name ellipsis">{{ playlist.name }}</span>
+                  <span class="sub ellipsis">
+                    {{ [playlist.creator, playlist.total ? `${playlist.total} 首` : ''].filter(Boolean).join(' · ') }}
+                  </span>
+                </div>
+              </button>
             </div>
-          </button>
-        </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌单</div>
+            <p v-if="playlistDirectories[platform]?.error" class="source-message error" role="status">
+              {{ playlistDirectories[platform]?.error }}
+            </p>
+            <p v-else-if="!playlistDirectories[platform]?.busy && !playlistDirectories[platform]?.items.length"
+              class="source-message">未找到相关歌单</p>
+            <button
+              v-if="playlistDirectories[platform]?.hasNext"
+              class="more-btn pressable"
+              :disabled="playlistDirectories[platform]?.busy"
+              @click="void searchStore.loadPlaylistDirectory(platform)"
+            >
+              {{ playlistDirectories[platform]?.error ? '重试' : '加载更多歌单' }}
+            </button>
+          </section>
+        </template>
       </template>
 
       <!-- 专辑结果（Android AlbumSearchResultsList：圆角封面 + 名称 + 歌手 · N首） -->
       <template v-else-if="searchType === 'album'">
-        <TransitionGroup v-if="albumResults.length" name="search-result" tag="div" class="card-list">
+        <div v-if="albumResults.length" class="card-list">
           <button
-            v-for="(a, i) in albumResults"
+            v-for="a in albumResults"
             :key="a.id"
             class="card-row pressable pressable-subtle"
-            :class="{ 'stagger-item': i < STAGGER_LIMIT }"
-            :style="i < STAGGER_LIMIT ? staggerStyle(i) : undefined"
             @click="openAlbum(a.id)"
           >
             <img v-if="a.cover" class="cover" :src="coverUrl(a.cover)" loading="lazy" alt="" />
@@ -260,19 +292,17 @@ watch(source, () => {
               </span>
             </div>
           </button>
-        </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关专辑</div>
+        </div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关专辑</div>
       </template>
 
       <!-- 歌手结果（Android ArtistSearchResultsList：圆形头像 + 名称 + N张专辑 · M首） -->
       <template v-else>
-        <TransitionGroup v-if="artistResults.length" name="search-result" tag="div" class="card-list">
+        <div v-if="artistResults.length" class="card-list">
           <button
-            v-for="(a, i) in artistResults"
+            v-for="a in artistResults"
             :key="a.id"
             class="card-row pressable pressable-subtle"
-            :class="{ 'stagger-item': i < STAGGER_LIMIT }"
-            :style="i < STAGGER_LIMIT ? staggerStyle(i) : undefined"
             @click="openArtist(a)"
           >
             <img
@@ -297,8 +327,8 @@ watch(source, () => {
               </span>
             </div>
           </button>
-        </TransitionGroup>
-        <div v-else-if="keyword" class="empty">未找到「{{ keyword }}」相关歌手</div>
+        </div>
+        <div v-else-if="keyword && !searchError" class="empty">未找到「{{ keyword }}」相关歌手</div>
       </template>
 
       <!-- 加载更多（Android 无限滚动的按钮版） -->
@@ -408,30 +438,12 @@ watch(source, () => {
 .source-message.error {
   color: var(--color-warning, #b24c3e);
 }
-.search-result-enter-active {
-  animation: none;
-}
-.search-result-enter-active.stagger-item {
-  animation: search-result-in var(--anim-dur-base) var(--anim-ease-standard) both;
-  animation-delay: var(--stagger-delay, 0ms);
-}
-.search-result-move {
-  transition: transform var(--anim-dur-fast) var(--anim-ease-smooth);
-}
-.search-result-leave-active {
-  position: absolute;
-  opacity: 0;
-  transform: translate3d(-8px, 0, 0);
-}
-@keyframes search-result-in {
-  from {
-    opacity: 0;
-    transform: translate3d(0, 12px, 0);
-  }
-  to {
-    opacity: 1;
-    transform: translate3d(0, 0, 0);
-  }
+.search-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 2px;
 }
 .skeleton-list {
   display: flex;

@@ -13,6 +13,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: MainLayout,
+    props: (route) => ({ browseRoute: route }),
     children: [
       { path: '', redirect: '/search' },
       { path: 'search', name: 'search', component: () => import('../views/SearchView.vue') },
@@ -50,11 +51,6 @@ const routes: RouteRecordRaw[] = [
         name: 'artist',
         component: () => import('../views/ArtistView.vue')
       },
-      {
-        path: 'local/:type',
-        name: 'localPlaylist',
-        component: () => import('../views/LocalPlaylistView.vue')
-      },
       // 未知路径统一回到搜索页，避免历史缓存或旧安装包路径让主窗口只显示空壳。
       { path: ':pathMatch(.*)*', redirect: '/search' }
     ]
@@ -73,6 +69,7 @@ export const router = createRouter({
 
 // ============ 记住最后所在页面（启动恢复；全屏播放器不记） ============
 const LAST_ROUTE_KEY = 'kunyin:lastRoute'
+export const PLAYER_ORIGIN_KEY = 'kunyinPlayerOrigin'
 
 router.afterEach((to) => {
   if (to.path.startsWith('/player')) return
@@ -87,7 +84,9 @@ router.afterEach((to) => {
 export function getLastRoute(): string | null {
   try {
     const p = localStorage.getItem(LAST_ROUTE_KEY)
-    return p && p !== '/' ? p : null
+    if (!p || !p.startsWith('/') || p.startsWith('//') || p === '/') return null
+    const route = router.resolve(p)
+    return route.name && route.name !== 'player' ? route.fullPath : null
   } catch {
     return null
   }

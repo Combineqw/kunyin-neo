@@ -5,11 +5,13 @@
  */
 import { safeStorage } from 'electron'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import type { AuthState } from '@common'
-import { requestJson } from '../net/request'
+import type { AuthState, CdkQueryResult } from '@common'
+import { requestJson, requestRaw } from '../net/request'
 import { appDataPath } from '../core/paths'
+import { parseCdkQuery } from './cdkQuery'
 
 const CHECK_AUTH_URL = 'https://c.wwwweb.top/app/checkAuth'
+const CDK_QUERY_URL = 'https://c.wwwweb.top/cdk/query'
 
 const state: AuthState = { authst: '', isValid: false, message: '' }
 let loaded = false
@@ -70,6 +72,28 @@ export function currentAuthst(): string {
 export function getAuthState(): AuthState {
   ensureLoaded()
   return { ...state }
+}
+
+/** The query uses the saved card via POST and does not modify the activation state. */
+export async function queryCdkInfo(): Promise<CdkQueryResult> {
+  const key = currentAuthst()
+  if (!key) return { ok: false, message: '尚未填写卡密' }
+  try {
+    const response = await requestRaw(CDK_QUERY_URL, {
+      method: 'POST',
+      body: { key },
+      redirect: 'error',
+      signal: AbortSignal.timeout(12_000)
+    })
+    const result = parseCdkQuery(response.status, await response.json())
+    if (currentAuthst() !== key) return { ok: false, message: '卡密已变更，请重新查询' }
+    return result
+  } catch (error) {
+    return {
+      ok: false,
+      message: error instanceof SyntaxError ? '服务器返回异常，请稍后重试' : '网络错误，请稍后重试'
+    }
+  }
 }
 
 /** 用户提交卡密：校验通过则加密持久化并更新状态 */

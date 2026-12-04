@@ -3,6 +3,8 @@
  * 按严格时序完成特权协议注册、数据目录初始化、IPC/常驻模块装配与主窗口创建；业务实现保留在对应分域模块。
  */
 import { app, BrowserWindow, dialog } from 'electron'
+import { appendFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { electronApp, optimizer } from '@electron-toolkit/utils'
 import { createMainWindow, showMainWindow } from './windows/main'
 import { registerIpc } from './ipc'
@@ -15,17 +17,58 @@ import { initAppDataDir } from './core/paths'
 import { appEvent } from './core/events'
 import { installGpuMonitor } from './core/gpu'
 
+/**
+ * 无效证书放行是既有的线上行为，不能直接去掉：部分音源/接口域名的证书链残缺，一旦按
+ * Chromium 默认拒绝，这些来源的播放与登录会整体不可用。
+ *
+ * 代价是中间人可以用任意自签证书冒充这些站点，所以这里做两件事兜底：每次命中都写
+ * 诊断日志（hostname + error，方便事后判断是不是被劫持），并留 KUNYIN_STRICT_TLS=1
+ * 让排查/加固时可以整体退回 Chromium 的严格校验。
+ */
+const STRICT_TLS = process.env.KUNYIN_STRICT_TLS === '1'
+
+function diagnosticLogPath(fileName: string): string {
+  return join(app.getPath('userData'), fileName)
+}
+
+function hostnameOf(url: string): string {
+  try {
+    return new URL(url).host
+  } catch {
+    // 不是合法 URL 时原样记下来，至少能看出是哪个来源
+    return url
+  }
+}
+
+function recordCertificateError(hostname: string, error: string): void {
+  const payload = JSON.stringify({
+    timestamp: new Date().toISOString(),
+    event: 'certificate-error',
+    hostname,
+    error,
+    strict: STRICT_TLS
+  })
+  try {
+    appendFileSync(diagnosticLogPath('certificate-diagnostics.log'), `${payload}\n`, 'utf8')
+  } catch (writeError) {
+    console.error('[main] failed to write certificate diagnostic log', writeError)
+  }
+  console.error('[main] certificate-error', hostname, error)
+}
+
 // Chromium 启动参数必须在 app ready 前设置，否则不会生效
-app.commandLine.appendSwitch('ignore-certificate-errors')
+if (!STRICT_TLS) app.commandLine.appendSwitch('ignore-certificate-errors')
 
 // 保持 Chromium 硬件合成默认值。GPU 能力和进程崩溃由 gpu monitor 观察，
 // 渲染层根据状态进入静态材质模式；全局 disable-gpu 会让所有动画永久走 CPU。
 installGpuMonitor()
 
-// 对 Chromium 页面与 Electron net 请求统一放行无效证书
-app.on('certificate-error', (event, _webContents, _url, _error, _certificate, callback) => {
+// 对 Chromium 页面与 Electron net 请求统一处理无效证书：默认放行但留痕，严格模式拒绝
+app.on('certificate-error', (event, _webContents, url, error, _certificate, callback) => {
   event.preventDefault()
-  callback(true)
+  const hostname = hostnameOf(url)
+  recordCertificateError(hostname, error)
+  callback(!STRICT_TLS)
 })
 
 // 自定义音频协议 kunyin:// 必须在 app ready 前注册为特权 scheme

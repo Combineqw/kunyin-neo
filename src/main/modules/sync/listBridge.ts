@@ -31,6 +31,9 @@ function isLxSyncable(p: Playlist): boolean {
   return !p.isSystem && (p.remoteSource == null || p.remoteSource === 'lx')
 }
 
+/** 服务端迟迟不发握手结束通知时，最多等这么久就把攒下的本地变更推出去。 */
+const READY_WATCHDOG_MS = 15000
+
 export class SyncListBridge {
   private activeRpc: SyncRpc | null = null
   private lastSyncedMd5: string | null = null
@@ -44,6 +47,9 @@ export class SyncListBridge {
   private watchUnsub: (() => void) | null = null
   private watchTimer: ReturnType<typeof setTimeout> | null = null
   private readyFlushTimer: ReturnType<typeof setTimeout> | null = null
+  private retryTimer: ReturnType<typeof setTimeout> | null = null
+  private retryAttempts = 0
+  private readyWatchdogTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(private resolveMode: () => string) {}
 
@@ -102,6 +108,28 @@ export class SyncListBridge {
     })
 
     this.startLocalChangeWatcher()
+    this.startReadyWatchdog()
+  }
+
+  /**
+   * 服务端不发 list_sync_finished / finished 时（旧版或异常实现），listReady 会永远为假，
+   * tryPushListData 每次都只是置 pendingLocalPush 就返回，本地改动无限期排队。
+   * 这里兜一个底：超时后按「握手已结束」处理，把攒下的变更推出去。
+   */
+  private startReadyWatchdog(): void {
+    if (this.readyWatchdogTimer) clearTimeout(this.readyWatchdogTimer)
+    this.readyWatchdogTimer = setTimeout(() => {
+      this.readyWatchdogTimer = null
+      if (this.listReady || !this.activeRpc) return
+      void this.markHandshakeFinished(0)
+    }, READY_WATCHDOG_MS)
+  }
+
+  private clearReadyWatchdog(): void {
+    if (this.readyWatchdogTimer) {
+      clearTimeout(this.readyWatchdogTimer)
+      this.readyWatchdogTimer = null
+    }
   }
 
   unregisterHandlers(): void {
@@ -118,6 +146,12 @@ export class SyncListBridge {
       clearTimeout(this.readyFlushTimer)
       this.readyFlushTimer = null
     }
+    if (this.retryTimer) {
+      clearTimeout(this.retryTimer)
+      this.retryTimer = null
+    }
+    this.retryAttempts = 0
+    this.clearReadyWatchdog()
     this.lastSyncedMd5 = null
     this.pendingHandshakeMd5 = null
     this.handshakeListDataSent = false
@@ -150,12 +184,33 @@ export class SyncListBridge {
     try {
       await rpc.call('onListSyncAction', { action: 'list_data_overwrite', data: payload })
       this.lastSyncedMd5 = md5
+      this.retryAttempts = 0
+      if (this.retryTimer) {
+        clearTimeout(this.retryTimer)
+        this.retryTimer = null
+      }
     } catch {
+      // 只置 pendingLocalPush 是不够的：它唯一的消费点是 scheduleReadyFlush，
+      // 只在 listReady 由假转真那一次发生。listReady 已为真时再没人接，这次本地
+      // 变更就永久丢了，直到用户又改一次歌单。这里自己排一个带退避的重试。
       this.pendingLocalPush = true
+      this.scheduleRetryPush()
     }
   }
 
+  private scheduleRetryPush(): void {
+    if (this.retryTimer) return
+    if (!this.activeRpc) return
+    const attempt = ++this.retryAttempts
+    const delayMs = attempt <= 1 ? 3000 : attempt === 2 ? 10000 : 30000
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null
+      void this.tryPushListData(true)
+    }, delayMs)
+  }
+
   private async markHandshakeFinished(delayReadyMs: number): Promise<void> {
+    this.clearReadyWatchdog()
     let forcePushAfterFinish = false
     if (
       !this.initialSyncActive &&
@@ -285,17 +340,19 @@ export class SyncListBridge {
     return this.resolveMode() === 'overwrite_remote_local'
   }
 
+  /** Remote full-list updates carry ordering as well as membership. */
   private replacePlaylist(pid: number, lxSongs: Json[], removeMissing: boolean): void {
-    const existing = new Map<string, { id: number; source: string }>()
+    const existing = new Map<string, MusicItem>()
     for (const { songJson } of store.queryPlaylistSongsRaw(pid)) {
       const item = safeParse(songJson)
       if (!item) continue
-      existing.set(getMusicItemKey(item), { id: item.id, source: item.type })
+      existing.set(getMusicItemKey(item), item)
     }
 
     const now = Date.now()
     let pos = 0
     const seen = new Set<string>()
+    const order: { id: number; source: string }[] = []
     for (const el of lxSongs) {
       if (!el || typeof el !== 'object') continue
       const item = songFromJson(el)
@@ -303,19 +360,23 @@ export class SyncListBridge {
       const key = getMusicItemKey(item)
       if (seen.has(key)) continue
       seen.add(key)
-      if (existing.delete(key)) {
-        // 已存在，不调整顺序
-      } else {
+      if (!existing.delete(key)) {
         store.addToPlaylistDirect(pid, JSON.stringify(item), now + pos, pos)
       }
+      order.push({ id: item.id, source: item.type })
       pos++
     }
 
     if (removeMissing && existing.size > 0) {
-      for (const song of existing.values()) {
-        store.removeFromPlaylistDirect(pid, song.id, song.source)
+      for (const item of existing.values()) {
+        // 表达不了 ≠ 远端删了：songToJson 导出不出的条目（local/joox 等）本轮本来就进不了远端列表，
+        // 不能因为「列表里没有」就当作远端已删除，否则一次整表覆盖就把本地歌单清空。
+        const song = songToJson(item)
+        if (song.id == null || song.source == null) continue
+        store.removeFromPlaylistDirect(pid, item.id, item.type)
       }
     }
+    store.reorderPlaylistDirect(pid, order)
   }
 
   // ─── Action 处理 ───
@@ -352,8 +413,15 @@ export class SyncListBridge {
       action.data && typeof action.data === 'object' ? (action.data as Json) : ({} as Json)
     try {
       this.dispatchAction(kind, data)
-    } catch {
-      /* ignore malformed action */
+    } catch (e) {
+      // 应用失败时绝不能把本地记成「已与服务器一致」：那会让下一次推送因 md5 相同被
+      // 跳过，本地与服务端从此永久分歧；而后续任何本地改动又会把服务端刚删掉的歌
+      // 原样推回去（复活）。保留旧基线，只把失败暴露出来。
+      console.warn(
+        `[sync] 远端动作 ${kind} 应用失败，未推进同步基线：${(e as Error)?.message ?? String(e)}`
+      )
+      store.refreshAfterRestore()
+      return
     }
     store.refreshAfterRestore()
     this.lastSyncedMd5 = md5OfListData(this.buildListData())

@@ -11,13 +11,24 @@ import { usePlayerStore } from '../stores/player'
 import { useLibraryStore } from '../stores/library'
 import { useSettingsStore } from '../stores/settings'
 import { coverUrl } from '../utils/cover'
+import { PLAYER_ORIGIN_KEY } from '../router'
 
 const router = useRouter()
 const player = usePlayerStore()
 const library = useLibraryStore()
 const settingsStore = useSettingsStore()
-const { current, playing, currentTime, duration, volume, muted, playMode, error } =
-  storeToRefs(player)
+const {
+  current,
+  playing,
+  currentTime,
+  duration,
+  volume,
+  muted,
+  playMode,
+  error,
+  playlistSourceNotice,
+  playlistSkippedTrack
+} = storeToRefs(player)
 const { settings } = storeToRefs(settingsStore)
 
 const liked = computed(() => (current.value ? library.isFavorite(current.value) : false))
@@ -25,8 +36,17 @@ function toggleLike(): void {
   if (current.value) void library.toggleFavorite(current.value)
 }
 
+/**
+ * 拖拽中的进度（null = 未拖拽）。
+ * 指针每移动一格都 seek 会同时触发 persistPosition(true) 同步写 localStorage，
+ * 长曲目拖一次就是几十次同步 IO + 几十次主进程 seek。拖拽期间只改这个显示值，
+ * 松手（change）才真正提交，与 PlayerView.vue 的进度条一致。
+ */
+const dragTime = ref<number | null>(null)
+const displayTime = computed(() => (dragTime.value === null ? currentTime.value : dragTime.value))
+
 const progress = computed(() =>
-  duration.value > 0 ? Math.min(100, (currentTime.value / duration.value) * 100) : 0
+  duration.value > 0 ? Math.min(100, (displayTime.value / duration.value) * 100) : 0
 )
 
 function fmt(ms: number): string {
@@ -34,10 +54,15 @@ function fmt(ms: number): string {
   const s = Math.floor(ms / 1000)
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`
 }
-const timeText = computed(() => `${fmt(currentTime.value)} / ${fmt(duration.value)}`)
+const timeText = computed(() => `${fmt(displayTime.value)} / ${fmt(duration.value)}`)
 
 function openPlayer(): void {
-  if (current.value) void router.push({ name: 'player' })
+  if (current.value) {
+    void router.push({
+      name: 'player',
+      state: { [PLAYER_ORIGIN_KEY]: router.currentRoute.value.fullPath }
+    })
+  }
 }
 
 const miniPlayerEnabled = computed(
@@ -47,9 +72,18 @@ function toggleMiniPlayer(): void {
   void window.api.miniPlayer.toggle(!miniPlayerEnabled.value)
 }
 
+/** 拖拽中只记录目标位置，不动播放器。 */
 function onProgressInput(event: Event): void {
   if (!current.value || duration.value <= 0) return
-  player.seek(Number((event.target as HTMLInputElement).value))
+  dragTime.value = Number((event.target as HTMLInputElement).value)
+}
+
+/** 松手/键盘调整结束时才真正 seek；先清拖拽态，避免 seek 失败卡在悬空值上。 */
+function onProgressCommit(): void {
+  const target = dragTime.value
+  dragTime.value = null
+  if (target === null || !current.value || duration.value <= 0) return
+  player.seek(target)
 }
 
 // 音量弹层
@@ -114,24 +148,41 @@ async function cyclePlayMode(): Promise<void> {
         min="0"
         :max="duration"
         step="1000"
-        :value="currentTime"
+        :value="displayTime"
         :disabled="!current || duration <= 0"
         aria-label="播放进度"
         @input="onProgressInput"
+        @change="onProgressCommit"
       />
     </div>
 
     <!-- LX FullWidthProgress：封面 | 信息 | 时间 | 小控制 | 播放键 -->
     <!-- 无曲目时不可点，也就不给按压反馈 -->
-    <div class="cover" :class="{ clickable: current, pressable: current }" @click="openPlayer">
+    <button
+      class="cover"
+      :class="{ clickable: current, pressable: current }"
+      type="button"
+      aria-label="打开歌词"
+      data-player-cover-trigger
+      :disabled="!current"
+      @click="openPlayer"
+    >
       <img v-if="current?.cover" :src="coverUrl(current.cover)" alt="" />
-      <div v-else class="cover-empty"><AppIcon name="library" :size="18" /></div>
-    </div>
+      <span v-else class="cover-empty"><AppIcon name="library" :size="18" /></span>
+    </button>
 
     <div class="info">
       <div class="title ellipsis">{{ current?.title || '未在播放' }}</div>
       <!-- 播放失败时占用艺术家行：失败原因必须可见，否则用户只能靠 devtools 猜 -->
       <div v-if="error" class="err ellipsis" :title="error">{{ error }}</div>
+      <div
+        v-else-if="playlistSourceNotice || playlistSkippedTrack"
+        class="artist ellipsis"
+        role="status"
+        :title="[playlistSkippedTrack, playlistSourceNotice].filter(Boolean).join(' · ')"
+      >
+        {{ [playlistSkippedTrack, playlistSourceNotice].filter(Boolean).join(' · ') }}
+      </div>
       <div v-else class="artist ellipsis">{{ current?.artist || '选一首歌开始' }}</div>
     </div>
 
@@ -202,6 +253,15 @@ async function cyclePlayMode(): Promise<void> {
   align-items: center;
   gap: 12px;
   padding: 8px 12px 6px;
+  border-top: 1px solid var(--glass-border);
+}
+html.aurora-tonal .player {
+  background-color: var(--color-player-background);
+}
+html.aurora-tonal .player button:focus-visible,
+html.aurora-tonal .progress:focus-within {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 2px;
 }
 .progress {
   position: absolute;
@@ -219,6 +279,16 @@ async function cyclePlayMode(): Promise<void> {
   transform-origin: left center;
   background-color: var(--color-primary);
   pointer-events: none;
+}
+html[data-theme^='aurora'] .progress:not(.disabled) .progress-fill {
+  background: linear-gradient(
+    90deg,
+    var(--color-primary),
+    color-mix(in srgb, var(--color-primary) 68%, var(--aurora-c3))
+  );
+}
+html[data-theme^='aurora'] .progress:not(.disabled):is(:hover, :focus-within) .progress-fill {
+  box-shadow: 0 1px 6px var(--aurora-glow);
 }
 .progress-input {
   position: absolute;
@@ -248,7 +318,7 @@ async function cyclePlayMode(): Promise<void> {
   flex: none;
   height: 100%;
   aspect-ratio: 1 / 1;
-  border-radius: 10px;
+  border-radius: 12px;
   overflow: hidden;
   box-shadow: 0 4px 12px rgba(0, 0, 0, 0.12);
   border: 1px solid color-mix(in srgb, var(--color-font) 8%, transparent);
@@ -258,6 +328,10 @@ async function cyclePlayMode(): Promise<void> {
 }
 .cover.clickable {
   cursor: pointer;
+}
+.cover:focus-visible {
+  outline: 2px solid var(--color-focus-ring, var(--color-primary-font));
+  outline-offset: 2px;
 }
 .cover.clickable:hover {
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18);
@@ -306,6 +380,10 @@ async function cyclePlayMode(): Promise<void> {
   color: var(--color-550);
   font-variant-numeric: tabular-nums;
   text-align: center;
+}
+html.aurora-tonal .time,
+html.seasonal-scene .time {
+  color: var(--color-font-label);
 }
 
 /* 小控制按钮：24px 宽，opacity .6 → hover 1（LX ControlBtns） */
@@ -407,20 +485,44 @@ async function cyclePlayMode(): Promise<void> {
   width: 44px;
   height: 44px;
   border-radius: 999px;
-  background-color: var(--color-primary);
-  color: #fff;
+  background-color: var(--color-fill-primary, var(--color-primary));
+  color: var(--color-fill-on-primary, #fff);
   box-shadow: 0 4px 14px color-mix(in srgb, var(--color-primary) 36%, transparent);
   transition:
     background-color var(--anim-dur-fast) var(--anim-ease-smooth),
-    box-shadow var(--anim-dur-fast) var(--anim-ease-smooth),
-    transform var(--anim-dur-fast) var(--anim-ease-spring);
+    box-shadow var(--anim-dur-fast) var(--anim-ease-smooth);
 }
 .play:hover {
   background-color: var(--color-primary-dark-100);
   box-shadow: 0 6px 18px color-mix(in srgb, var(--color-primary) 46%, transparent);
-  transform: scale(1.04);
 }
-.play:active {
-  transform: scale(0.94);
+html.aurora-tonal .play {
+  box-shadow: none;
+}
+html.aurora-tonal .play:hover {
+  background-color: color-mix(in srgb, var(--color-fill-primary) 90%, var(--color-fill-on-primary));
+}
+html[data-theme^='aurora']:not(.theme-dark) .play {
+  box-shadow: 0 2px 6px rgb(23 35 46 / 10%);
+}
+html[data-theme^='aurora']:not(.theme-dark)
+  .progress:not(.disabled):is(:hover, :focus-within)
+  .progress-fill {
+  box-shadow: none;
+}
+html[data-theme='aurora_polar_night'] .act:not(:disabled) {
+  opacity: 1;
+}
+html[data-theme='aurora_polar_night'] .progress:not(.disabled) .progress-fill {
+  background: var(--color-fill-primary);
+  box-shadow: none;
+}
+html[data-theme='aurora_polar_night'] .vol-pop {
+  box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+html[data-theme='aurora_polar_night'] .vol-slider {
+  accent-color: var(--color-fill-primary);
 }
 </style>

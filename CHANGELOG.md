@@ -1,6 +1,20 @@
 # Changelog
 
-本文件只记录已提交的工程变化，不代替真机验收结论。
+本文件记录工程变化与交接维护；未提交的改动明确标为工作区，不代替真机验收结论。
+
+> 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库可复现的根提交为 `c856e56`（`git rev-list --count --all` 的数值随后续提交增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
+
+## 2026-12-04 — 1.2.0-alpha.7
+
+- 侧栏选中指示器缩短到 145ms。导航与设置分类按下立即显示反馈，正常松手立即开始收回。只有在首帧前结束的短按会保留一帧。
+- 设置复选框改用 100ms 淡入淡出。季节极光主题的内容区与设置卡片改用半透明底色，减少动态背景上的重复模糊。
+
+## 2026-12-04 — 1.2.0-alpha.6
+
+- 搜索新增四平台聚合歌单，支持网易云、QQ 音乐、酷狗和酷我独立翻页与重试。Apple Music 搜索里打开外部歌单时预选 Apple Music，失败时尝试该曲原音源，仍失败则继续队列。
+- 调整侧栏选中动画和设置页按压反馈。悬浮迷你播放器在合并窗内支持即时预览与重启后恢复背景不透明度。
+- Windows x64 提供 Rust 在线音频试用开关，默认使用兼容输出。曲库侧车索引在切换查询前核对快照行数和歌曲身份，异常时回到 SQLite 查询。
+- Alpha 验收包含隐藏 Windows 窗口绘制、四平台聚合 UI、酷狗及酷我的真实多页目录，以及 10 万首合成曲库和静音 WASAPI 冒烟。Apple Music 真实整曲播放、M105 打包版同机对照、前台帧时间及硬件长测仍待完成。
 
 ## 2026-09-27
 
@@ -22,6 +36,273 @@
 - 工作区 M10：新增 `aurora-library` Rust SQLite 仓储，保持 schema v9、系统歌单、歌单排序、歌曲 JSON 和重定向语义；Tauri 提供歌单读写命令。`aurora-core`/N-API 新增 Lofty 音频标签读取，Electron 本地歌曲解析优先走 Rust 标签并保留兼容回退。完整 Rust 原生化仍未完成。
 - 工作区 M11：本地音乐自动补全、标签读取和曲库健康检查优先走 Rust/Lofty 元数据桥，旧 TypeScript 写入器与 `music-metadata` 回退继续保留；Node/Rust 影子比对、全量测试和 Electron 构建通过。
 
+## 2026-10-25
+
+- 工作区：新增 13 套安全回归测试并接入 `npm run verify` 链——下载管理不变量、网络与歌词缓存、Provider 健壮性、渲染器播放态、同步客户端竞态、标签与加密安全、窗口边界、原生核心安全、音频引擎安全、IPC 与存储安全、渲染层生命周期、主进程审计修复、渲染层搜索错误态；聚合为 `npm run test:safety`（13 段）并追加在 `test` 链末尾，`verify` 经 `npm run test` 自动覆盖。
+- 工作区：单音源检索失败不再谎报成「没有结果」——`src/renderer/src/stores/search.ts` 的 `search()` 补上 catch 与 `searchError` 状态（带请求世代守卫），`src/renderer/src/views/SearchView.vue` 加错误横幅与重试按钮，并把四个结果区的空态守卫改为 `keyword && !searchError`。原实现只有 `try/finally`，主进程 `requireProvider` 抛出的「未注册的音源 provider」会逃逸成 unhandledrejection。
+- 工作区：新增 `.github/workflows/verify.yml`（windows-latest + Node 22），把 `npm run verify` 放进 CI；`npm ci --ignore-scripts` 跳过打包专用的 electron-builder 原生重建。
+- 工作区：`.gitignore` 忽略 `*.tsbuildinfo`——`tsconfig.node.json` 与 `tsconfig.web.json` 都是 `composite: true`，typecheck 会在仓库根留增量编译缓存。
+- 工作区：清零七个 crate 的既有 `cargo clippy --all-targets` 诊断共 87 处——`crates/aurora-audio/src/dsp.rs` 的 `approx_constant` 是 deny 级，此前该 crate 的 clippy 直接以 `error: approximate value of `f{32, 64}::consts::SQRT_2` found` 结束编译（实测复现），现改用 `std::f64::consts::SQRT_2`；三处 `too_many_arguments` 保留为 `#[allow]` 并就地写明外部契约理由（渲染层实参表 / N-API 参数表 / Tauri 命令绑定键），不做结构体打包。
+- 工作区：清掉 56 个文本文件在工作树里的 CRLF（`.gitattributes` 只改属性声明、不会重写既有工作树文件；对内容未变的文件 `git checkout -- <file>` 同样不改写）。转换后 `git status` 归零、`git add -A` 无差异，说明索引本来就是 LF，故不产生提交。此项使 `npx eslint .` 的 `prettier/prettier` warning 从 15561 条降到 1553 条（CRLF 类 14095 条归零）。
+
+- 打包链路实测（不产生仓库改动，`dist/`、`out/` 均在 `.gitignore` 内）：`npm run build`（electron-vite，4.44s）、`npx electron-builder --dir`、`npx electron-builder --win nsis` 三步均退出码 0，产出 `dist/kunyin-desktop-1.1.0-setup.exe`（98,706,655 B，sha256 `3fa3829fe69ca57ef6b8aac1a382ab199aae722fcb42bcb6d7456d7e3fd03db6`）与 `.blockmap`；全程离线复用 `%LOCALAPPDATA%\electron` 与 `electron-builder` 既有缓存。安装与真机使用已实测：`/S /D=<临时目录>` 静默装退出码 0 / 14.5 s / 85 文件（83 个与 `dist/win-unpacked` 同名文件 sha256 全同），从安装目录启动两个可见窗口，`Uninstall kunyin-desktop.exe /S /currentuser` 退出码 0 清干净目录、两个注册表键与两个快捷方式而保留 `%APPDATA%\kunyin-desktop` 888 文件，卸载后可重装；仍未做干净机器验收与用耳朵确认出声。打包产物已实际启动验收：`dist/win-unpacked/kunyin-desktop.exe` 起得来，可见窗口 `坤音neo` 1020×660 与 `桌面歌词` 544×248，启动日志 `renderer-console` 0 条；NSIS 安装包本轮已实测装-启-卸-重装全通（`INSTALLER_EXIT=0`、85 文件、`UNINSTALL_EXIT=0`、可重装）；真机播放亦已实测（`kunyin://stream/<hash>` 回 `206 audio/mpeg`，`src/renderer/src/stores/player.ts:95` 的 `new Audio()` 从不入 DOM 故 `querySelectorAll('audio')` 恒为 0，CDP `Runtime.queryObjects` 取实例 `captureStream()` + `AnalyserNode` 8 次采样 RMS `0.0998…0.5477`、峰值 `0.2571…1.011`，非全零非恒定；本机音频端点状态 OK，仅「用耳朵听」未验）；另用 `7za l` 列载荷 + `7za x` 解到临时目录与 `dist/win-unpacked` 全量比对核对（83 文件一一对应、83 个 sha256 全部相同、解压 317,894,257 B，含 211,232,768 B 的 `kunyin-desktop.exe`、23,621,689 B 的 `app.asar`（sha256 `7f46a1cc…39a8b`，内为 `kunyin-desktop@1.1.0`）、`aurora-native.win32-x64-msvc.node` 与 `autoeq`/`better-sqlite3` prebuilds），即「安装器里装的就是这次构建产物」已由逐字节证据确认；另查明本机 2026-10-10 旧安装 `%LOCALAPPDATA%\Programs\kunyin-desktop`（`app.asar` 62,659,722 B / sha256 `6d0060c1…cf36`）**在本轮首次安装时被 NSIS `uninstallOldVersion` 宏静默删除**（`installUtil.nsh:142` 读旧键 `UninstallString` → `:224` `ExecWait` → `:227` TryInPlace → `:241` DoesNotExist，目录被删而键未清），`HKCU\...\Uninstall\KunyinNeo` 现指向已不存在的目录，属比安装前更坏的残留；本轮未修也未删（键已导出到 `installer-verify\uninstall-key.reg`），旧开始菜单 `昆音\`、`鏄嗛煶\` 下 4 个死链同样保留未动。
+
+- 工作区：主窗口尺寸从 7 档预设改为无级切换——`src/common/types/settings.ts:79` 的 `windowSizeId: number` 换成 `windowSize: { width: number; height: number }`（默认 `{ width: 1114, height: 718 }`，:364），区间常量落在 `src/common/constants.ts:203-205`（`WINDOW_WIDTH_RANGE { min: 828, max: 1920 }` / `WINDOW_HEIGHT_RANGE { min: 540, max: 1200 }`）；设置页 `src/renderer/src/views/settings/SettingBasic.vue:149-176` 换成两条 `type="range"` 滑杆，`@input` 只调 `window.api.window.setSize` 实时跟手、`@change` 才写设置（拖动过程中不落盘）；主进程三处入口（`src/main/windows/main.ts:69-73` 建窗、`src/main/ipc/handlers/window.ts:29-30` 收 IPC、`src/main/store/settings.ts:41` 的 `clampWindowSize` 在 `load()` 与 `updateSettings()` 内各夹一次）统一夹到区间；旧 `windowSizeId` 由 `src/main/store/settings.ts:124-129` 按 `WINDOW_SIZE_LIST` 一次性迁移后 `delete`（`rg windowSizeId src/` 只剩该迁移块 3 处）。渲染层 `src/renderer/src/stores/settings.ts:18-28` 的 `applyWindowSize` 只在宽高确实变化时才 `setSize`，避免每次设置回读都把用户手拉的窗口弹回去。
+
+- 工作区：窗口尺寸滑杆的上限跟随屏幕工作区——`src/renderer/src/views/settings/SettingBasic.vue:33-43` 用 `window.screen.availWidth/availHeight` 与常量区间取交集作为 `:max`（:158/:172），初值、`watch` 回填、拖动三条路径统一过 `clampDraftSize`。起因是实测 `WINDOW_HEIGHT_RANGE.max = 1200` 在本机（工作区 1104）不可达：向 IPC 请求 `{1920, 1200}` 实得 `1920x1104`（被 OS 截断），而滑杆照样显示并落盘 1200 px，界面在说谎。修复后同一探针读到高度滑杆 `{min: 540, max: 1104}`、文案「高度 1104 px」，宽度仍 1920（本机 `availWidth` 2048 内未被误砍）。
+
+- 工作区：新增 `scripts/window-size-slider-tests.mjs`（`npm run test:window-size`，`test` 链由 17 段变 18 段）——源码级断言覆盖区间常量、设置字段与默认值、`clampDraftSize` 的每条赋值路径、滑杆交互契约（`@input` 不写设置 / `@change` 写设置 / 渲染层未引 `electron`）、三处主进程夹紧与旧档位迁移。反向对照：把 :158 改回裸 `WINDOW_WIDTH_RANGE.max` 后该脚本以 `宽度滑杆的 :max 不能直接绑 WINDOW_WIDTH_RANGE.max（会给出 OS 截断得到的不可达值）` 退出 1，还原后退出 0。
+
+- 工作区：上/下条与内容区配色对齐——`src/renderer/src/layouts/MainLayout.vue:39`/`:52` 撤掉 `<AppToolbar>`、`<PlayerBar>` 上的 `glass-thin`/`glass-surface` 叠加（两层玻璃叠出比内容区更白的第三条带），改由 `src/renderer/src/components/AppToolbar.vue:139` 的 `border-bottom: 1px solid var(--glass-border)` 与 `src/renderer/src/components/PlayerBar.vue:224` 的 `border-top` 各出一条发丝线分隔。运行态像素统计（1394x899 截图，逐带众数）浅色三段同为 `rgb(248,248,245)`、深色（`themeId=black`）三段同为 `rgb(37,37,39)`，无第二层发白。
+
+- 工作区：圆角上调一档——`src/renderer/src/layouts/MainLayout.vue:102` 侧栏 20px→24px、:112 主面板 22px→**26px**（主面板更大，刻意不同级）；`src/renderer/src/components/PlaylistCard.vue:32` 封面 14px→18px、`src/renderer/src/components/DetailHeader.vue:87` 160px 详情封面 18px→20px、`src/renderer/src/components/PlayerBar.vue:271` 与 `src/renderer/src/components/SongRow.vue:304` 封面 10px→12px；`src/renderer/src/components/BaseBtn.vue:21` 改回 `var(--form-radius)`（`src/renderer/src/assets/base.css:50` = 10px）以与表单控件同级。`scripts/m38-apple-design-tests.mjs` 与 `scripts/m48-apple-design-ui-refinements-tests.mjs` 的对应断言同步改到新字面量。
+
+- 本轮实测：`npm run lint:gate`、`npm run typecheck`、`npm run build`、`npm run test`（18 段）、`git diff --check` 均退出码 0；浅色与深色两套主题、以及滑杆上限修复的前后对照，都在真实 Electron 进程里用 CDP 读过 computed style 与像素统计复核（探针脚本不入库）。不构成所有者验收通过结论。
+
+## 2026-10-25 原生音频 Sink 时长与 FLAC 解析批
+
+- 工作区：原生 Sink 首次上报真实时长——`crates/aurora-audio/src/sink.rs` 的 `SinkInternalState.duration_frames` 此前只有三处（:223 声明、:298 构造为 `None`、:513 读取派生 `durationMs`），**永无写入点**，于是 `NativeSinkSnapshot.duration_ms` 恒为 `null`；渲染层 `src/renderer/src/stores/player.ts:160` 的 `if (snapshot.durationMs != null)` 从不成立，无标签/下载曲目（`item.duration` 为 0）在原生解码路径下总时长永远 `--:--`、进度条永远 `scaleX(0)`。现在 worker 解码首块时在同一把 decoder 锁内取 `dec.info().and_then(|info| info.duration_frames)`（:604-608），并在既有 state 锁块里 `if guard.duration_frames.is_none()` 只写一次（:629-630）——锁序仍是 decoder→state，不引入锁套锁。
+- 工作区：`scripts/m43-native-audio-pump-tests.mjs` 补原生时长回归——:86 断言未解码时 `snap0.durationMs` 仍为 `null`，:107-110 断言解码后等于 `Math.floor(wavFrames * 1000 / 44100)`；:89 的帧数按 `(wavBuf.length - 44) / 4` 算，因为合成 WAV 声明为 16-bit stereo、一帧 4 字节（按 `/2` 算会把 1200 样本读成 600ms 的两倍）。这条断言在修前恒失败、修后 `npm run test:m43` 退出 0。
+- 工作区：修掉 `src/main/modules/download/manager.ts:176` 的 FLAC 兜底——FLAC 块头是 1 字节标志/类型加 **3 字节**大端长度，原实现按 4 字节读会把 `buf[8]`（STREAMINFO 体首字节 = min block size，真实文件恒非 0）一起读进来：实测 `D:/text/Haunt Muskie - C418.flac` 头 42 字节为 `66 4c 61 43 00 00 00 22 04 00 04 00 00…`，按 4 字节读得 8708 而非 34，即原生模块缺席时这条兜底对**每一个真实 FLAC** 都返回 `null`、音质标签直接消失。改为按 3 字节读，与 `crates/aurora-core/src/download.rs:311-331` 的 `parse_flac_streaminfo_tag_bytes` 同一套契约；修后同文件原生与 TS 兜底输出对齐（真实文件 `[24Bit-44.1kHz]`、人造 16-bit 夹具 `[16Bit-44.1kHz]`、无块头夹具两边都 `null`）。
+- 工作区：`scripts/m59-rust-heavy-backend-tests.mjs:149-152` 的 FLAC 夹具补上 STREAMINFO 块头那三个长度字节——原夹具只写 `fLaC` magic 与偏移 18..21 的采样率位，块头 4..8 全 0 被解析器按契约判成长度 0 ≠ 34 而直接拒收，该断言恒 `null` 属夹具自伤而非产品缺陷。相应地在 `scripts/native-core-safety-tests.mjs:252-257` 增正负双向守卫（既有 `assert.match(/readUIntBE\(5, 3\) !== 34/)` 也有 `assert.doesNotMatch(/readUInt32BE\(5\)/)`）——注意负向字面量断言扫的是整个 `manager.ts` 源码，注释里写出被禁字面量同样会命中，故注释只描述「按 4 字节读」而不复写代码形态。
+- 本轮实测：`npm run test:m43`、`npm run test:m59`、`npm run test:safety`、`npm run verify`（18 段）、`git diff --check` 均退出码 0；真机 Electron + CDP 复核（探针手工构造 `duration: 0` 的条目模拟无标签曲目）读到播放条 `0:02 / 6:01`、`scaleX(0.00556021)`，主进程 `nativeAudio.snapshot()` 同步报 `durationMs: 361677`。未做：干净机器验收、用耳朵确认出声——本轮不构成所有者验收通过结论。
+
+## 2026-10-25 试听列表语义与死代码收敛批
+
+- 工作区：收掉 `addToTrial` 的 `atHead` 死参数——`src/common/types/ipc.ts:620` 的 `addToTrial(item: MusicItem, atHead: boolean)` 收成 `addToTrial(item: MusicItem): Promise<void>`，`src/preload/index.ts:130`、`src/main/ipc/handlers/library.ts:108`、`src/main/store/library.ts:146` 同步去掉该形参，并删除只有它一个调用点的私有函数 `addToPlaylistAtHead`（`src/main/store/library.ts` 原 :304-323：DELETE → 全表 position+1 → INSERT position=0 → notifyChange）。依据：全仓 `library.addToTrial` 只有两个调用点 `src/renderer/src/stores/player.ts:927`（`playItem` 的 `opts.trackTrial` 分支）与 `:951`（`playInTrial`），改前都硬编码 `false`，头插分支不可达。
+- 工作区：修掉与实现不符的文件头注释——`src/main/store/library.ts:8-9` 原写「atHead 由设置 trialListAddToHead 控制」，而 `trialListAddToHead` 在整个仓库（`src/`、`scripts/`、`docs/`、`MEMORY.md`、`CHANGELOG.md`、`DEVELOPMENT_HANDOFF.md`）除该行注释本身外零命中，是凭空引用的设置。现改为只描述真实行为：追加到末尾、不头插、不打乱既有顺序，重复曲目由 `addToPlaylist` 去重。
+- 工作区：删除纯死导出 `LIST_IDS` 与 `FixedListId`（原 `src/common/constants.ts:168-181`）——全仓 `.ts/.vue/.kt/.rs/.mjs/.md` 只有定义处两行命中，无任何消费方；文件末尾现直接接 `/** 自建播放地址后端 */ export const GET_URL_ENDPOINT`。
+- 工作区：删除不可达视图 `src/renderer/src/views/LocalPlaylistView.vue`（81 行）与 `src/renderer/src/router/index.ts:53-57` 的 `{ path: 'local/:type', name: 'localPlaylist', ... }` 路由。依据：全仓无任何 `router.push` / `<RouterLink>` 指向它，左栏「试听列表」入口 `src/renderer/src/views/PlaylistsView.vue:653` 走的是 `selectLocal()` 选中态而非路由跳转，该视图与左栏试听列表功能重复；删除后旧 hash 由 :54 的 `{ path: ':pathMatch(.*)*', redirect: '/search' }` 兜底回搜索页，不会留下空白窗口。
+- 工作区：清掉「最近播放」幽灵文案——`README.md:32`、`src/common/types/ipc.ts:601`、`src/main/store/db.ts:8`、`src/renderer/src/stores/library.ts:11` 四处把试听列表写成「最近播放」或「兼『最近播放』语义」。事实是两套记录并存：`src/main/store/playlog.ts` 的 `play_events` 每次播放都写（含从歌单/本地列表点播），而 `trial` 系统歌单只由 `trackTrial` / `playInTrial` 显式累积；产品侧从未实现按播放时间倒序的「最近播放」视图，对外宣称已具备该功能属虚假。
+- 本轮实测：`npm run lint:gate`、`npm run typecheck`（node + web）、`npm run build`、`node scripts/preflight.mjs`、`npm run test:safety`、`npm run test:m46`、`npm run test:window-size`、`npm test`（18 段）与 `git diff --check` 均退出码 0。负向对照两条：把 `addToTrial(plain)` 改回 `addToTrial(plain, false)` 后 `npm run typecheck` 报 `src/renderer/src/stores/player.ts(927,49): error TS2554: Expected 1 arguments, but got 2.`（`(951,48)` 同款）；向 `src/common/types/ipc.ts` 追加 `import { LIST_IDS } from '@common'` 后 `npm run typecheck:node` 报 `error TS2305: Module '"@common"' has no exported member 'LIST_IDS'.`——两处还原后 sha256 与改前逐字节一致。未做：干净机器验收、用耳朵确认出声。
+
+## 2026-10-25 播放队列、歌词缓存、同步覆盖与音频设备批
+
+- 工作区（渲染层）：播放队列的落点不再被按身份重推——`src/renderer/src/stores/player.ts` 的 `playItem` 新增 `opts.indexHint`（:907 声明在 opts 类型里，:920-921 优先用它并做 `Math.max(0, Math.min(hint, list.length - 1))` 夹取，:922-928 保留原来的 `findIndex(getMusicItemKey)` 兜底），`step()` 在 :1162-1165 把本轮的 `i` 传下去。起因：`playItem` 原本只用 `list.findIndex((m) => getMusicItemKey(m) === getMusicItemKey(item))` 重定位索引，而 `playNext`（:1012-1032）为保证「这首放完再放一遍」会保留当前曲两份（:1026-1030 只在前一份不在当前位时才摘除，然后紧跟 index 插入），于是队列 [A,A,B] 播完第一个 A 后 `step(1)` 取到第二个 A、playItem 又把它打回 0 —— 同一首无限重播，后面的歌永远播不到，切歌按钮同样原地打转。`singleLoop` 走 `next()` 的 `seek(0)` 分支（:1185-1191）不受影响；`src/renderer/src/views/PlayerView.vue:200` 那个按身份重定位的调用点不带 hint，行为保持原样。
+- 工作区（渲染层）：删除死代码 `removeFromQueue`（原 `src/renderer/src/stores/player.ts:1031-1046` 的函数体与 :1336 的返回值导出）。改后全 `src/` 只剩 `src/renderer/src/stores/library.ts:97-101` 的三行历史注释在提它，无任何调用点；该能力已由库层就地拦截（同处注释写明「原实现无条件 removeFromQueue，会把用户正在听的这首从队列摘掉」）。
+- 工作区（渲染层）：扫码登录弹窗加卸载守卫——`src/renderer/src/components/AccountLoginDialog.vue` :23-25 新增 `let disposed = false`，`startWyQR` 在 `wyQrCreate()` 之后（:47）与 `QRCode.toDataURL` 之后（:54，两处都在 `setInterval` 之前）各 `if (disposed) return`，`startQqQR` 在 :75 与 :95-101 各设守卫（后者先 `qqActive = !!info` 再 `await clearQq()`，否则主进程扫码会话永远停不下来），`onBeforeUnmount`（:145-149）首行置位。起因：父组件 `src/renderer/src/views/settings/SettingOther.vue:159` 用 `v-if="loginProvider"` 控制本组件，「点开立刻关」必在二维码流程的 `await` 期间卸载，此时 `wyTimer` 还是 `null`、`clearWy()` 清不到，`await` 恢复后照样建起 2.5s 轮询且无人清理，反复开关会叠加。
+- 工作区（渲染层）：曲库变更广播改成防抖——`src/renderer/src/stores/library.ts` :113-118 新增 `refreshTimer` 与 `scheduleRefresh()`（150ms，先 `clearTimeout` 再 `setTimeout`），:124 的 `onChange` 回调改调它，:128-130 退订时连带 `clearTimeout`；`refresh()`（:47-50 = `loadPlaylists` + `refreshFavorites`）语义未动。起因：主进程 `src/main/store/library.ts:44-46` 的 `notifyChange` 逐条同步通知、无合并，而 `src/renderer/src/components/ListAddDialog.vue:34` 与 `src/renderer/src/views/RecommendationsView.vue:63` 都是逐条 `await library.addToPlaylist` 的循环，30 首歌就是 30 次广播 × 2 次全量 IPC。
+- 工作区（渲染层）：左栏歌单拖拽落位修正 off-by-one——`src/renderer/src/views/PlaylistsView.vue` :581 取 `fromIndex`，:587-588 用 `insertIndex = fromIndex >= 0 && fromIndex < targetIndex ? targetIndex - 1 : targetIndex` 再调 `library.movePlaylist`。主进程 `src/main/store/library.ts:187-203` 的 `movePlaylist` 是「先 `splice(from, 1)` 摘除、再按 targetIndex 插入」，[A,B,C,D] 里 A 拖到 C 时 targetIndex=2、摘除后插到 2 得到 [B,C,A,D]（落到 C 之后），反方向 C 拖 A 却正好占位——两个方向语义不一致。
+- 工作区（主进程）：LX 整表覆盖不再静默删除本地/joox 曲目——`src/main/modules/sync/listBridge.ts` :288-323 的 `existing` 从 `Map<string, { id; source }>` 改为 `Map<string, MusicItem>`（:289/:293），删除循环（:314-322）改为先 `songToJson(item)`、只有能同时产出 `id` 与 `source` 的才 `removeFromPlaylistDirect`。起因：`src/main/modules/sync/codec.ts:279-292` 的 `songToJson` 只认 qq/kg/wy/kw，`default: return {}`，而 local 与 joox（`src/common/types/music.ts:106`/:112/:120）永远进不了远端列表，于是每次都留在 `existing` 里被当作「远端已删」，在 `overwrite_remote_local` 模式下整批清掉。
+- 工作区（主进程）：歌词请求失败不再固化成永久负缓存——`src/main/ipc/handlers/player.ts` :16 引入 `setCachedLyricMiss`，:179/:186 新增 `providerFailed` 标记，:191-195 只有「provider 失败且回退后仍无主歌词」才 `setCachedLyricMiss(target)`，其余路径（:197）维持 `setCachedLyric`；缓存命中分支 :170-177 与 local sidecar :165-168 未动。起因：原代码把 `getLyric` 的失败 `.catch(() => EMPTY_LYRIC)` 吞成空词后无条件 `setCachedLyric`，而 `src/main/cache/lyricCache.ts:38-39` 的 `setCachedLyric` 无条件写 `fallbackVersion: FALLBACK_DONE`（:13 = 2），下次 :170-177 的「有主歌词 or `fallbackChecked`」判据直接返回空词，缓存还会落盘、重启不恢复。对照 `src/main/modules/local-music/enrich.ts:165-167` 的正确写法（`if (!lyricCached) setCachedLyricMiss(item)`）。
+- 工作区（主进程）：设置变更的连带动作收成唯一出口——`src/main/ipc/handlers/settings.ts` :23 新增 `export function applySettingsChanged(next, patch?)`（`sendToAllRenderers(SETTINGS_CHANGED)` → `appEvent.emit('settings-updated')` → `if (patch?.network?.proxy) void applyProxy()`），:35 的 `commitSettings` 收成两行；`src/main/modules/backup/index.ts` :14 引入、:175 恢复路径改调它。起因：恢复设置原本直接 `updateSettings(root.settings)`，广播、`settings-updated` 与代理重设三件全跳过，于是恢复完桌面歌词（`src/main/modules/desktop-lyrics/window.ts:296`）、迷你播放器（`src/main/modules/mini-player/window.ts:192`）与渲染层拿到的还是旧设置。`src/main/ipc` 下 `grep modules/backup` 零命中，无循环导入。
+- 工作区（主进程）：设置归一化抽成 `normalizeSettings` 并让两条写入路径共用——`src/main/store/settings.ts` :93 新增 `export function normalizeSettings(settings, rawPlayer?)`，把 `load()` 原有的全部不变量原样搬入（srs* 0..100、`srsLimiter` 与 `irsEnabled` 的布尔收敛、miniPlayerOpacity 10..100、volume 0..1、`irsWetPercent` 缺省时按 `100 - legacyDry` 反推并反向镜像 `irsDryPercent`、replayGain* 夹取、`irsProfiles` 过滤 `builtin-srs-normal-headphone`、`irsProfileId` 悬空则清空并关 `irsEnabled`、`themeFps` 夹到 0..144），:211 的 `load()` 传 `parsed.player`（必须传磁盘上的原始对象，否则旧备份的反推分支永久失效），:265 的 `updateSettings` 改为 `normalizeSettings(deepMerge(getSettings(), patch) as AppSettings)`。起因：`updateSettings` 原先只夹 volume/miniPlayerOpacity/windowSize 三项，备份里的越界值会原样落盘、等下次启动才被修正。
+- 工作区（主进程）：删除下载任务时连带清理临时文件——`src/main/modules/download/manager.ts` :1000-1021 的 `removeTask` 条件去掉 `existsSync(t.filePath)` 前置（:1004），两个 `try/catch` 分别 best-effort 删除 `t.filePath`（:1006）与 `t.filePath + '.tmp'`（:1012），命名与 :527/:711 的 `${finalPath}.tmp` 一致。起因：只有 abort 路径会连带删 `.tmp`（:786 注释），而 `removeTask` 只有任务仍持 `activeController` 才走 abort；paused/failed/waiting 的任务只剩临时文件时（:980/:992 明确不清零、靠残留 `.tmp` 续传），任务记录被删后 `.tmp` 永久残留且无法定位。
+- 工作区（Rust）：切设备整体搬运 controller 并跨搬运音量——`crates/aurora-audio/src/lib.rs` :403-408 新增 `SharedPcmQueue::volume_state() -> (f32, bool)`（读 `gain_bits` 与 `muted` 两个原子），`NativeOutputController::switch_device` 改为 `let (volume, muted) = self.queue.volume_state();`（:752）→ `open_device`（:754）→ `new_controller.queue.set_volume(volume, muted);`（:755）→ `*self = new_controller;`（:764）整体替换。起因有两层：原实现只搬 stream 留着旧 queue，而 cpal 回调闭包抓到的是新 controller 的 queue，生产者会往一个无消费者的队列里推（静音、进度冻结、Sink worker 卡在满队列）；音量与静音存在 queue 的原子而非 stream 上（`set_volume` 只写这两个原子、回调按它们缩放采样），所以只搬 stream 会让切一次设备后音量回到 100%、静音失效。消费侧 `src/main/audio/orchestrator.ts:180-186` 只在建 sink 时下发一次音量，切设备路径（:256-263）不再下发。
+- 工作区（Rust）：seek 结束时把 `Ended` 复位为 `Paused`——`crates/aurora-audio/src/sink.rs` :445-453（state 锁内、`state.last_error = None` 之后、`wake.notify_all()` 之前）。起因：`Ended` 是单向门，只有 `stop()` 能清除，于是 play 门承诺的「seek 重播」路径永远走不通；落 `Paused` 而非 `Playing`，`play()` 的门仍保留，播放中 seek 也不会被暂停（其他状态一律不动）。
+- 工作区（Rust）：在线流切片在 EOF 后不再拼出反向 Range 头——`crates/aurora-core/src/network.rs` :154-194 的 `plan_stream_range` 新增 `if start_byte >= total { return NetworkStreamRange { start: start_byte, end: start_byte, length: 0, range_header: String::new(), is_final: true } }`（:162-170），末片 `end` 改为 `start_byte.saturating_add(step - 1).min(total.saturating_sub(1)).max(start_byte)`（:171-174）。起因：起点已在或超过文件末尾时 `end` 被钳到 `total - 1` 而低于 `start`，拼出 `bytes=1000-999`，服务端回 416。同时追加 `#[cfg(test)] mod tests`（:227-305，5 条）钉住等号边界、越界不反向、常规首片（与 `scripts/m51-transparency-settings-tests.mjs:167` 的既有断言一致）、末片 `end == total-1`、未知总长回一步且非末片。
+- 工作区（Rust/TS 镜像）：`src/main/native/bridge.ts` :1798 同步同一语义（EOF 后返回空区间与空 `range_header`），:1809 的 `end` 用 `Math.max(startByte, Math.min(startByte + step - 1, totalBytes - 1))`，保持两侧一致。该导出在本仓零调用点（`nativeNetworkPlanStreamRange` 全仓只有 :1784 的定义处），空 `range_header` 无消费方。
+- 测试：`scripts/renderer-player-state-tests.mjs` 新增第 7 节（6 → 7 小节）、`scripts/renderer-lifecycle-tests.mjs` 28 → 31 项、`scripts/net-and-lyric-cache-tests.mjs` 32 → 35 项、`scripts/main-process-audit-fixes-tests.mjs` 24 → 27 项（I-13a/b/c）、`scripts/audio-engine-safety-tests.mjs` 26 → 28 项（L-1）。既有断言 0 删除、0 削弱；两处删除都不是断言（一句注释措辞、一处 rel map 补逗号）。
+- 本轮实测：`npm run verify`（18 段，含 `test:safety` 的 13 套）、`npm run lint:gate`、`npm run typecheck`、`git diff --check` 均退出码 0；`cargo test` 在 `crates/aurora-audio` 48 passed、`crates/aurora-core` 70 → 75 passed（新增 5 条），均 0 failed。负向对照 10 条逐条变红并逐字节还原（详见 `kunyin-neo-remediation-report-2026-10-25.md` §5 的 NC-39…NC-48），其中一条**第一次是假绿**：`indexHint\s*:\s*i` 无词边界，`index.value` 的首字母就蹭过去了，收紧成 `i\b` 后才变红——已如实记录。未做：干净机器验收、用耳朵确认出声——本轮不构成所有者验收通过结论。
+- 排查后确认不是缺陷、本轮未改的三处：`setRemoteIdDirect` 只 UPDATE 不调 `notifyChange`，不构成读路径自激；`codec.ts:312` 的 `lxId` 恒为模板字符串，`typeof lxId === 'string'` 过滤不会让远端删除失效；`src/main/modules/backup/index.ts` 与 `src/main/ipc/handlers/settings.ts` 之间无循环导入。
+
+## 2026-10-25 同步编解码往返与备份解压安全批
+
+- 工作区：修 LX 同步线格式的七处缺陷（`src/main/modules/sync/codec.ts`、`src/main/modules/sync/crypto.ts`）——远端缺 `size` 字段的音质档整档丢失、`asLong` 把空串 / `false` / `[]` 退化成 `id=0` 导致多首撞键、酷狗 `_qualitys[k].hash` 往返丢失使 `allHash` 退化、`gunzipSync` 无输出上限（实测 4 MiB → 5471 字节，约 767× 放大）、三份音质 switch 拷贝的 `hires` / `flac24bit` 键名漂移、`songToJson` 的 `default: return {}` 废掉穷尽性检查、零引用的 `generateAESKey`。
+- 工作区：`src/main/modules/backup/index.ts` 的 LX 备份解压同样补上 64 MiB 输出上限，并把解压包进 try/catch，超限与「不是有效的 LX 备份」走同一条 `null` 返回，不让 `ERR_BUFFER_TOO_LARGE` 冒到渲染层。
+- 工作区：`src/main/providers/kg/item.ts` 的 `addQ` 增加 `hash` 参数并在 8 个调用点补齐，`src/common/types/music.ts` 的 `Quality` 增加 `hash?: string`，同时删掉重复声明了两遍的 `LocalMusicItem`。
+- 工作区：新增 `scripts/sync-codec-roundtrip-tests.mjs`（23 条断言、7 小节）并挂进 `test:safety`（13 套 → 14 套，`test` 链仍 18 段），`npm run verify` 退出码 0；负向对照 5 条全部变红并逐字节还原。
+## 2026-10-25 歌词解析与音频标签边界批
+
+- 工作区：修歌词解密解析的五处缺陷（`src/main/crypto/lyric.ts`）——`parseKrc` 的逐字正则只吃标签之后的散字，首个标签前的文本与整行无标签的行正文全丢（而 `providers/kg/lyric.ts:139` 拿 `lrc` 当「歌词存在与否」的唯一判据，丢字等于整行消失）；`parseKuwo` 把「有逐字标签 + 时长全 0 + 拉丁正文」一律判成音译行，`<0,0>` 占位的整首英文歌被吞；`parseKuwo` 的重复时间戳配对不认 `line.hasTags`，`[主唱词][译文]` 布局丢主行、`[译文][主唱词]` 布局整体前移一行且首行译文必丢；`parseKrcLanguage` 把所有 `type !== 0` 的项串进同一个 transList 导致多语言译文错行；`decryptKrc` 裸 catch 返回空串、异常无任何日志。
+- 工作区：`src/main/providers/kg/lyric.ts:92` 的「逐行」徽标永不出现——`charOut` 对每行都 push `timeTag + chaseContent`，空正文时 `"[00:02.000]"` 仍为真值使 `r.char` 恒真。
+- 工作区：修音频标签读写十一处缺陷（`src/main/tag/`）——FLAC 写侧只替换第一个 PICTURE 不看 pictureType 而读侧最后一个生效（换封面失败且顶掉艺人照）、MP3 先 unlink 再 rename 无备份（中途失败音乐文件彻底消失）、MP3 忽略 `header[5]` 的 unsync/扩展头标志且解析失败返回 `{}` 绕过 null 保护（静默抹掉原 TIT2/TPE1/APIC）、无 ID3v2.2 支持、`skipSize` 不与文件大小比较（210 字节文件写出 41 字节）、FLAC 24 位块长静默截断、多 VC 只换第一个、OGG `headerType` 只按 `segOffset > 0` 判续包、`flacBlock` 越界静默截断、OGG 评论包无累积上限、`seqAdjust` 不分 serial（`RangeError Received -1`）。
+- 工作区：`src/main/tag/flac.ts` 无新封面时会把旧封面删掉（`picture` 为 undefined 时 `pictureIndex` 停在 -1，所有 type=3 块被丢弃），`fillAudioTags` 只补 artist 就顺手删封面；`src/main/tag/mp3.ts:30` 把「没有 ID3 头」当成「读不到标签」返回 null，裸 mp3 经 `index.ts:78` 的 null 保护被永久拒绝写入、标签永远补不上。
+- 工作区：复活死文件 `scripts/tag-roundtrip.test.ts`（322 行、全仓唯一引用是它自己 :6 的注释、从未被执行）——修掉它自己 `picturePayload` 少分配 8 字节导致 PNG 被 `data.copy` 静默截断的问题，去掉 esbuild 依赖改为文件内自注册 resolve 钩子 + `--experimental-transform-types`，新增 `test:tag-roundtrip`；同时新增 `scripts/lyric-parse-tests.mjs`（14 条断言）。两者都挂进 `test:safety`（15 套 → 16 段，`test` 链仍 18 段），`npm run verify` 退出码 0（1027 行，0 条 error TS），既有断言 0 删除、0 削弱。
+
+- 负向对照 10 条（NC-54…NC-63）全部变红并逐字节还原；其中两条第一次是假绿并已如实记录：NC-57 因 `parseKrc` 的 `if (idx < lang.transList.length)` 让多余尾部走不到消费点，改成「2 句歌词 + 第一语种只有 1 行」才暴露；NC-62 因 `writeAudioTags` 在无封面时优先走 `nativeWriteAudioTags`，`tag-roundtrip` 进不到 `writeFlac`，改为在 section 8b 直接调 `writeFlac` 断言旧封面仍在。
+## 2026-10-31 音频上游边界、同步可靠性与原生降级路径（M67）
+
+- 工作区：本地 Range 请求倒置区间与空文件不再返回整段（`469beef`）；上游返回 200 却忽略 Range 时按 `effectiveStart` 切片而不是 `upstreamStart`，否则播放器按错误偏移解码（`3bd8873`，`src/main/audio/protocol.ts`）。
+- 工作区：同步客户端在远端动作失败时不再推进基线、推送失败自动重试、重连按 3/5/10/20/30s 退避且服务端帧到达才清零；握手补上响应体空闲超时与结束看门狗；CDK 激活提示带 HTTP 状态码（`1f302ed`/`ccd84bf`/`c5e151d`/`21c13b2`/`4cc1b35`/`f1e5226`）。
+- 工作区：原生桥的两份降级实现与 Rust 对齐——匹配打分权重与 `bridge.ts` / `bridge-runtime.js` 同口径（`7f69e86`），归一化不再走 `normalize('NFKC')` 而改用 ASCII 折叠（`b2c5e86`，cargo 实测 12 组分叉）；解密失败的密文移入隔离名而不是留在最终名上（`197ac93`）。
+- 工作区：新增 6 个守卫脚本（`download-decrypt-failure`、`sync-list-action-failure`、`sync-reconnect-backoff`、`audio-range`、`audio-upstream`、`matcher-fallback-parity`）并挂进 `test:safety`；负向对照 12 条（NC-76…NC-87）全部变红并逐字节还原。
+
+## 2026-10-31 音质择优与请求头兜底对齐 Rust（M68 / M69）
+
+- 工作区：`nativeSelectOptimalQuality` 的 TypeScript 兜底原本退化成「取第一个可用音质」，首选不可得时会静默给出低得多的音质；按 Rust 的等级表重写（`1915198`），新增 `scripts/quality-fallback-parity-tests.mjs`（25 条）。负向对照 NC-88/NC-89 分别退回两份实现。
+- 工作区：`nativeNetworkBuildHeaders` 的兜底按 Rust `build_network_headers` 重写（`03d9eae`）——补齐 `Accept-Language`、六源 `Origin`/`Referer`、kw 的 `csrf` 与六套专属 UA，音源名解析改用 `from_str_loose` 口径（trim + ASCII 小写 + 别名），Range 只在 `rangeStart` 存在时才加。期望值取自 `cargo test --lib probe_header_cases` 实测（17 组音源 + 3 组 Range）。新增 `scripts/network-headers-fallback-parity-tests.mjs`（26 条）；负向对照 NC-90。
+
+## 2026-10-31 均衡器文本导出往返（M70）
+
+- 工作区：修 `src/common/domain/equalizerText.ts` 的导出丢数据——`serializeEqualizerApoText` 只遍历 `filters`，而 GraphicEQ 与十段列表导入的 profile 只有 `bands`，于是「导入曲线 → 应用 → 导出 .txt → 再导入」的结果是文件只有标题与 `Preamp: 0.00 dB` 两行，再导入读到十个频段全 0 dB，全程无报错。现在 `filters` 为空时改发一条 `GraphicEQ:` 曲线。
+- 工作区：`parseGraphicEqText` 补读 `Preamp:` 行（修前该行被完全忽略，往返丢预增益），并让 `gainAt` 先做精确频点直取——`a + (b - a) * 1` 在 IEEE754 下并不总等于 `b`，没有这一步「导出再导入」就不是逐位相同。
+- 工作区：`parseTenBandGainList` 丢掉纯单位 token，`"3 dB, -2 dB, ..."` 不再被拆成 20 个 token 而报错；`3.5dB` 紧贴写法未回归。
+- 工作区：新增 `scripts/equalizer-text-roundtrip-tests.mjs`（19 条）并挂进 `test:safety`（24 → 25 段）；负向对照 NC-91…NC-93 全部变红并还原到 sha256 `fce995abb22bc003fbffd3af01bfb37f6a68c62caf0ce3f4e0f3e0f5752557b5`。
+
+## 2026-11-01 均衡器文本解析边界与小数往返（M71）
+
+- `a8cf8f6`：GraphicEQ 按独立配置行和 `#` 注释边界解析，后续或行内注释中的数字不再改变频响；分号点需完整合法，重复曲线和损坏点显式报错。
+- 完整十进制/指数词法兼容旧版小数导出；新导出采用普通十进制并保持 bands、滤镜 Fc/Gain/Q 与 Preamp 精度，`-6.125` 不再舍入为 `-6.13`，常见 `-6.50` 格式保持。
+- 新增 `scripts/equalizer-text-boundary-tests.mjs` 33 条并接入 `test:safety`（26 段），旧 M70 19 条全绿；`npm run build`、`npm run verify` 均退出 0。NC-94…NC-96 全部变红且逐次按 SHA-256 还原。未生成安装包，未验证外部 Equalizer APO 载入或干净机器。
+
+## 2026-11-01 LX 试听列表稀疏位置追加（M72）
+
+- `d6ff3b3`：LX 试听列表导入从现存歌曲数量取 position 改为复用 `appendSongDirect`。真实删除留下 position 0/9 的空洞时，新曲不再插入旧曲中间；去重和文件内顺序不变。
+- 新增真实生产链守卫 `scripts/backup-lx-import-order-tests.mjs`（17 条）并接入 `test:safety`（26 → 27 段）；只用内存 SQLite。NC-97 退回旧算法后 9 通过 / 8 失败，还原 hash 一致。`npm run build` 和 `npm run verify` 均退出 0。
+- 发现数据库拒写时备份恢复/LX 导入仍报告歌曲添加成功，登记为 M73 候选；本批未修改该行为。未生成安装包。
+
+## 2026-11-01 备份写入失败传播（M73）
+
+- `8db157a`：歌单歌曲写入现在以事务原子化歌曲 upsert 与关联插入；数据库拒写向调用方传播，恢复/LX 导入只按实际插入数计数，并在中途失败后刷新缓存/列表通知。界面明确提示可能已有部分内容写入。
+- 新增 12 项真实模块/IPC 内存 SQLite 守卫；覆盖首条成功、第二条拒写、前序部分写入保留、缓存刷新和 UI 失败状态。NC-98 在隔离副本恢复旧吞错实现后 6 项变红。`npm run verify` 和 `npm run build` 均退出 0。测试触发器模拟数据库拒写，不是硬件磁盘满。
+
+## 2026-11-01 心动模式过期请求失效（M74）
+
+- `48aa27b`：普通选歌或试听切歌开始时推进心动请求代次；在途的旧启动/重建响应不再覆盖新歌曲或新队列。
+- 新增 4 个受控 Promise 竞态守卫并接入 `test:safety`（28 个 Node 脚本 + tag 往返，共 29 段）。NC-99/NC-100 分别撤销 `playItem` / `playInTrial` 入口的失效调用后变红；完整 `verify` 和 `build` 均退出 0。没有进行实际播放/听音或打包验收。
+
+## 2026-11-01 退出心动模式使在途队列重建失效（M75）
+
+- `a251124`：`cyclePlayMode()` 从心动模式切换到其他模式时推进 `heartbeatToken`，在途的旧队列重建返回 `stale`，不再覆盖播放模式、当前曲目或队列。
+- 将 `scripts/renderer-heartbeat-intent-tests.mjs` 扩展至 5 个受控 Promise 场景；NC-101 移除切换失效条件后，新场景按预期失败。完整 `npm run verify`、`npm run build`、定向守卫和 `git diff --check` 均通过。
+- 本批仅验证请求意图竞态，不代表真机播放/听音、UI 自动化或发布包验收。
+
+## 2026-11-01 Rust app 本地曲库持久化（M76）
+
+- `28d4361`：Rust app 正常启动使用 `%LOCALAPPDATA%\KunyinNeo\library.sqlite3` 并载入已有歌单；`--self-check` 仍使用内存库。
+- 新增关闭并重开后的歌单持久化测试。`aurora-app` 测试 26/26、`cargo clippy -D warnings` 和 `--self-check` 通过；NC-102 将文件库降级为内存库后，持久化测试失败。
+- 仅完成持久化启动纵切；未迁移 Electron 用户数据，未接通文件选择或生产音频播放。
+
+## 2026-11-01 Rust app 本地文件选择与播放控制（M77）
+
+- `93da552`：接通 Win32 本地音频文件选择、SQLite 曲库入库及重启后加载，并使用 `NativePlaybackEngine`/CPAL 提供播放、暂停、seek、音量和静音控制。
+- 播放或默认输出设备初始化失败会通过错误对话框和播放栏错误态显示。`aurora-app` 26/26、`aurora-library` 5/5、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。
+- 本批未执行 NC；未验证真实设备出声，未迁移 Electron 曲库，未接通在线音源。
+
+## 2026-11-01 Rust app 本地音乐目录扫描导入（M78）
+- 复用 `aurora_core::scan::scan_dir`，通过 Win32 COM 文件夹选择器选择目录；后台扫描以自定义窗口消息回传结果，SQLite 批量事务 upsert 曲目并报告导入统计和错误。
+- 曲库 wheel scroll 与行点击共用偏移。临时磁盘库测试覆盖坏标签回退、非音频跳过、重复扫描幂等和重启后可见；library 批量事务回滚测试通过。
+- `aurora-app` 28/28、`aurora-library` 6/6、`cargo clippy -D warnings`、自检、Windows MSVC check 和 `git diff --check` 均通过。未验证实际 Win32 点击、大目录性能或真实设备出声；没有在线音源功能，不代表完整 Rust 版。
+
+## 2026-11-01 Rust app 播放队列与连续切歌（M79）
+- Rust app 使用统一队列入口启动本地/模拟曲目，接通 PlayerBar 与 MiniPlayer 的上一首/下一首、列表选曲上下文和自然结束自动切歌；当前曲目播放超过 3 秒时按上一首重播当前曲目。
+- `aurora-app` 31/31、`aurora-library` 6/6、`aurora-core` 76/76，app clippy、自检、Windows MSVC target check、`npm run verify`、M79 队列守卫 9/9 与 `git diff --check` 均通过；NC-103 移除 `next_track` 后守卫按预期失败。
+- 未做真实 Win32 点击、设备出声、在线 Provider 或同步验收；完整 Rust 版仍未完成。
+
+## 2026-11-01 Rust app 文件关联启动（M80）
+- `0ba482a`：Rust 入口用 `args_os()` 保留 Windows 音频路径并将文件关联参数交给本地播放；启动错误写入播放状态后仍显示窗口。
+- `aurora-app` 35/35、app clippy、Windows MSVC target check、`npm run verify`、M80 守卫 9/9 与 `git diff --check` 通过。NC-104 错误路径负向对照使守卫 8/9、退出码 1。
+- M80 只完成文件关联启动链；未验证真实 Explorer 双击、真实设备出声，也未完成在线 Provider、账号/同步、Electron 曲库迁移或完整 Rust 替代。
+
+## 2026-11-01 Rust app 本地索引搜索（M81）
+- `01f75fc`：工具栏与侧栏搜索入口接入 Rust SQLite 本地索引，支持输入、退格、来源筛选和真实空态；搜索结果绘制与队列播放共用过滤后的集合，不再在空结果时显示或播放样例曲目。
+- `aurora-app` 38/38、app clippy、Windows MSVC target check、`npm run verify`、M81 守卫 13/13 与 `git diff --check` 通过。NC-105 断开点击侧的来源过滤后守卫 12/13、退出码 1。
+- 仅为本地索引搜索；未做在线搜索或真实 Windows IME/桌面验收。自绘输入尚不支持鼠标定位、选区和粘贴。
+
+## 2026-11-01 Rust app 本地歌词与 Windows 安装包（M82）
+- `9ac7c56`：本地播放优先读取同名 `.lrc`，无有效侧车歌词时回退音频标签；歌词页移除演示歌词，切换到无歌词曲目时清空 MiniPlayer 与桌面歌词旧状态。
+- 新增 M82 歌词回归守卫并接入安全测试链。`aurora-app` 39 个库测试 + 3 个入口测试、clippy、Windows MSVC 检查和 `npm run verify` 均通过；M82 守卫 11/11。NC-106 对歌词清理路径的九种临时变异均使守卫失败；两个 fixture 临时目录仍存在于系统 Temp，未清理。
+- 增加 Windows Rust NSIS 打包命令并实际生成 `dist/kunyin-rust-1.1.0-setup.exe`（2,722,049 字节，SHA-256 `52701101373ddb06717a5c08198515438adcbace26246d39a22fdb2e8c1578b9`）。安装器尚未安装验证；真实 Explorer 双击和设备出声也未验收。
+
+## 2026-11-01 Rust app 搜索框 Unicode 剪贴板粘贴（M83）
+- `208ae0f`：搜索框焦点下支持 Ctrl+V，从 Windows `CF_UNICODETEXT` 安全读取并将最多 16K UTF-16 单元追加到末尾；过滤控制字符，处理 malformed UTF-16，并在粘贴后只执行一次搜索。
+- 新增 `scripts/m83-rust-search-paste-tests.mjs` 10 项并接入 `test:safety`。`aurora-app` 40 个库测试 + 3 个入口测试、clippy、Windows MSVC check、完整 `npm run verify` 均通过。NC-107 把按键分派 `0x56` 变为 `0x57` 后守卫 9/10、退出码 1，fixture 已移除。
+- Rust NSIS 包重建成功：`dist/kunyin-rust-1.1.0-setup.exe`，2,724,168 字节，SHA-256 `e24503f1c1f0bdc331cb93cbe86251850e02fc0fcbf1a2d998a62ea525befbde`；release 版本检查、自检与 NSIS 构建通过。真实桌面 Ctrl+V UI 测试未执行，所需用户确认尚待完成。
+
+## 2026-11-01 Rust app 本地播放十段均衡器（M84）
+- `a34aa82`：本地解码 PCM 在重采样前接入 10 段 `EqualizerDsp`；播放启动下发当前 DSP 配置，播放中切换预设更新活动引擎，stop/seek 重置 EQ 历史状态。
+- M84 守卫 7/7，NC-108 移除 PCM EQ 调用后 6/7、退出码 1。`aurora-audio` 50/50、`aurora-app` 43/43、两 crate clippy、Windows MSVC check 与完整 `npm run verify` 均通过。
+- Rust NSIS 包构建、版本检查和自检通过：2,727,743 字节，SHA-256 `3070ec4749bc68563ef689c968c932ef974745c62e8c9b5c2a8d65550d0cf5c9`。未验收真实设备听音或安装。
+
+## 2026-11-01 Rust app 酷狗在线搜索（M85）
+- `84a1728`：Rust app 接入酷狗在线搜索，结果在独立列表显示，并保留 hash 与可用音质档 ID 供后续播放解析使用；在线结果不会进入本地模拟播放队列。
+- M85 守卫 8/8，NC-109 类型隔离负向对照通过；`aurora-app` 48 个库测试 + 3 个入口测试、Clippy、Windows MSVC 检查和完整 `npm run verify` 均通过。Rust NSIS 包 2,936,050 字节，SHA-256 `fa776a2fc7999dbc6e310ff69043f415e4c49df530fa06954dfcc19a784280b4`。
+- 本批完成搜索和结果展示，不含在线播放；未做真实 GUI 点击、视觉、安装或设备验收。
+
+## 2026-11-01 Rust app 酷狗单曲在线播放（M86）
+- `1a005bc`：Rust app 点击酷狗结果后按 getUrl 协议解析播放地址，使用 HTTPS TLS、逐跳手动重定向校验、256 MiB 响应上限和完整 `StreamCache`，下载完成后接入 `NativeAudioSink` 播放；远程酷狗状态与本地模拟队列分离。
+- M86 守卫 7/7，NC-110 隔离 fixture 移除播放 worker 的 URL 解析调用后按预期 `EXIT=1`；`aurora-app` 62 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、自检和完整 `npm run verify` 均通过。Rust NSIS 包 3,717,219 字节，SHA-256 `d2790675d6cd2321e5c54b461e4405ce9a092d4ac341fb87d6914504200ef79a`。
+- 取消标记不能中断已阻塞的同步网络调用；未安装验收、未做真实 Rust 窗口点击/视觉验收或设备出声确认；采用整首下载后播放，不含 Range 边下边播。
+
+## 2026-11-01 Rust app 酷我单曲渐进播放与卡密存取（M89）
+- 在 M88 酷我搜索结果上接通 KuWo 单曲播放：数字 music_id 与质量档进入共享 getUrl 后端，关闭自动重定向，复用统一 authst 长度上限，并对未知加密 ekey fail-closed。
+- 沿用 64 KiB 首段缓冲、StreamCache 与 NativeAudioSink；新增 Windows DPAPI 按用户加密的 authst 存取、设置页验证/保存/清除、generation/cancel 过期事件保护与错误脱敏。
+- M89 守卫 8/8，NC-114 移除 KuWo resolver 调用后按预期失败；M88 守卫 9/9。`npm run verify`、Rust 86 个库测试 + 3 个入口测试、Clippy、Windows MSVC target check 与 `git diff --check` 均通过。代码提交 `fbeb5e7`。
+- 限制：未做真实酷我服务、Rust 窗口/安装器/设备出声验收；完整 Rust 替代版、账号/同步、Electron 曲库与设置迁移仍未完成。
+
+## 2026-11-01 Rust app 酷狗首段缓冲渐进播放（M87）
+- M87 在收到 64 KiB 初始缓冲后即启动 `NativeAudioSink`，后台 feeder 继续填充 `StreamCache`，并通过 Started / Finished 事件处理完成与失败清理。
+- M87 守卫 9/9；NC-111 移除 `stream_audio` 接线、NC-112 将失败清理从 `rposition` 退回 `position`，均按预期失败并恢复。`aurora-app` 65 个库测试 + 3 个入口测试、Clippy（`-D warnings`）、`x86_64-pc-windows-msvc` target check、完整 `npm run verify`、Rust NSIS 构建与 `--self-check` 均通过。包 3,719,656 B，SHA-256 `c8604213fad2cebcf68d905c70b6e54b44289efc8932dc7e6d4f8b15bb0b8a86`。
+- 未安装验收、未真实窗口点击或设备听音。取消不能打断同步 ureq 阻塞读，`timeout_read` 为 20 秒但持续滴流可能延长等待；仅酷狗在线，未知密钥加密流拒绝，不支持 Range 快速 seek，账号/同步与 Electron 曲库迁移未完成。
+
+## 2026-11-01 Rust app 酷我在线搜索（M88）
+- Rust 搜索页酷我 tab 接入 `search.kuwo.cn/r.s`，复用 `parse_kw_track`，展示独立结果与音质；请求有超时和 2 MiB 响应上限，后台执行，风控与错误可见，过期响应不会覆盖新查询。结果行不进入本地模拟播放队列；当前只展示第一页最多 30 首，不含在线播放。
+- M88 守卫 9/9，NC-113 移除 worker 搜索调用后按预期失败，并补充了酷我结果行远程播放分支的隔离断言；M85 点击隔离守卫也已稳固。`aurora-app` 71 个库测试 + 3 个入口测试、Clippy、Windows MSVC check、完整 `npm run verify` 与 `git diff --check` 通过。Rust NSIS 包 3,745,204 B，SHA-256 `00cb90efd9a693e81e680fb3ea50ddab3c61ca45b9f5e92db18d5e14ef356a59`，`--self-check` 通过。
+- 未做真实酷我联网/窗口/安装/设备验收；M89 已在后续批次接通播放与 authst 安全存取。
+
+## 2026-11-01 Rust app QQ 音乐与网易云搜索与播放接线（M90）
+- 新增 `crates/aurora-app/src/provider_qq.rs`：按 TS 同源的 zzc 签名（SHA1 → 索引表取位 → 异或扰码 → 去 `/+= ` 的 base64 → 整体小写）构造 `https://u6.y.qq.com/cgi-bin/musics.fcg?sign=…` 请求，`DoSearchForQQMusicDesktop` 载荷带 37 字符 searchid，连接/读/写超时 5s/15s/5s，响应体上限 2 MiB，复用 `aurora_core::provider::parse_qq_track` 归一化并按 id 去重，`has_next` 按页满判定（响应没有 total）。
+- 新增 `crates/aurora-app/src/provider_wy.rs`：走网易云免加密端点 `https://music.163.com/api/search/get`（生产 TS 的 eapiPost 需要 AES-128-ECB + MD5 + 持久 deviceId，本轮不实现），查询串用 `url` crate 编码，Mozilla UA + `music.163.com` referer，同样 5s/15s/5s 超时与 2 MiB 上限，复用 `aurora_core` 的网易云解析器，`has_next` 用 `songCount` 判定（有 total）。
+- `crates/aurora-app/src/remote_audio.rs` 增加 `resolve_wy_url`，校验纯数字歌曲 ID、非空质量档与 authst 长度上限后固定 `platform=wyy` 交给共享 getUrl 后端；`Cargo.toml` 新增 `ring` 与 `base64`，`lib.rs` 注册两个新模块。
+- 守卫 `scripts/m90-rust-qq-sign-tests.mjs` 14/14（含「不签名」「把索引 40 改成 39」两条负向对照）、`scripts/m90-rust-wy-search-tests.mjs` 19/19（含 `platform` 写成 `wy`、改用 eapi 端点、回退 QQ 页满分页三条负向对照），均接入 `test:safety`。`cargo test --locked` 105 个库测试 + 3 个入口测试、Clippy `-D warnings`、`npm run verify` 与 `git diff --check` 通过。
+- 接线：`state.rs` 增加 qq_/wy_ 各六个播放槽位、`invalidate_qq/wy_playback_request`、四路 `has_remote_track()`、`clear_remote_playback_errors()`、`begin/apply/finish_qq|wy_playback` 与独立哈希域的 `stable_qq|wy_track_id`；`play_queue_index`、`next_track`、`previous_track`、`toggle_play_pause` 的 `remote_ended`、`stop_playback` 统一改走 `has_remote_track()`，`search()` 补两家搜索失效（条件式，已起播的流不被搜索打断）。`window.rs` 增加 `QqPlaybackEvent`/`WyPlaybackEvent`、`PENDING_QQ/WY_PLAYBACKS`、`WM_APP_QQ/WY_PLAYBACK_COMPLETE = 0x8009/0x800A`、两个后台播放 worker、`enqueue_*`（`PostMessageW` 失败用 `rposition` 撤销）、`finish_*`；`handle_click` 补搜索框聚焦与标签切换的 50ms 定时器（四家互 `KillTimer`），并新增 QQ/网易云两个结果行分支，修掉「点结果行毫无反应」（原先落到 `play_queue_at(filtered_search_results())`，本地曲库 `source` 恒为 `local` 使结果数为 0）。
+- 接线守卫 `scripts/m90-rust-qq-wy-ui-playback-tests.mjs` 25/25（19 条断言 + 6 条内置隔离负向对照）与 `scripts/m90-rust-qq-url-tests.mjs` 9/9，接入 `test:m90:ui` / `test:m90:qq-url` 与 `test:safety` 链；`cargo test --locked` 133 个库测试 + 3 个入口测试、`cargo clippy --all-targets --locked -- -D warnings`、`npm run verify` 与 `git diff --check` 通过；手动负向对照 NC-120…NC-131 全部记哈希、注入退化、截原始报错、逐字节还原后复核一致（NC-126 复现了 M88 两条 FAIL）。收口提交 `e65bb37` 收窄五个守卫脚本的切片：M88/M89 的 `kwClickBranch` 终点由 `// Results rows` 改为 QQ 分支头（4542 → 1514 字符）、M84 的 `between` 终点由 `pub fn play_queue_at(` 改为 `fn invalidate_kg_playback_request(`（30216 → 1445 字符）、M85/M88/M90 的 painter needle 由字面单行改为 `/paint_*_search_rows\(\s*mem_dc,/` 并让切片校验支持 RegExp；NC-127…NC-131 逐条实证（NC-131 为字面 needle 与正则 needle 的双向对照）。
+- 打包：`npm run rust:package:win` 重建 release 与本机 NSIS 包，`target/release/aurora-app.exe` 8,517,632 B / SHA-256 `f8f2a34caa5b5a2b92feb5c99c993e0f515ce7af79a3ad8e066e37260caefaea`，`dist/kunyin-rust-1.1.0-setup.exe` 3,855,154 B / SHA-256 `461314d44960fce6a7c98847fe574db61fcf41935ed330a502fbc795116f226f`；`7z x` 解出的 `kunyin-desktop.exe` 与 release exe 逐字节一致且含 `qq-remote-playback` / `wy-remote-playback` marker，确认安装包含本批次接线。
+- 限制：未在真实窗口点击与设备出声验收；两家仍只展示第一页 30 条（`has_next` 只写不读、未接「加载更多」）；QQ 高音质多为 ekey 加密流被一律拒播，可播档位受限；网易云仍走免加密端点，档位天花板为 hires/flac/320k/128k，无 master/atmos。
+
+## 2026-11-08 守卫脚本假绿与切片失配加固（M91）
+- 加固：修掉 12 处恒真（假绿）或格式过敏（假红）的断言 —— `m90-rust-qq-wy-ui-playback-tests.mjs` 的 `!production.split('#[cfg(test)]')[0].includes('unwrap()')` 拆成 `state` 与 `window` 两段（`production` 是两者拼接，`split` 只在 `state.rs` 的测试区切开，`window.rs` 的 193,824 字符从未被检查）；同文件的 playerBar 切片终点由 75 字符整行改为短语 `to_wide(&artist_or_error).as_ptr()`；`m82` 的 `refresh_desktop_lyric(frame)` 改为 `unwrap_or_default()` 锚 + 正则；`m84` 的 `playbackImpl` 终点改 `impl LocalPlaybackBackend for NativeAudioSink`（1,944 → 971 字符）并给两处顺序断言补 `> -1` 存在性判断；`m85` 的 `kwClickBranch` 终点改 QQ 分支头（4,542 → 1,514 字符）；`m90-wy` 的 `wyResolverInner` 终点改 `pub fn resolve_qq_url(`（1,810 → 840 字符）；`m90-qq-url` 新增 `resolverImpl` 切片承接全部校验/dispatch/死代码断言；`audio-engine` 先取 `emptyCheck` 再断言顺序；`native-core` 补 `!occupied.contains(&candidate)` 与 `Err(napi::Error::from_reason(` 两条正向断言；`provider-robustness` 改为匹配真正的 `return` 行。
+- 验证：九条被改脚本全部通过（`m82` 11、`m84` 7、`m85` 10、`m90-qq-url` 9、`m90-wy` 29、`m90-ui` 25、`audio-engine` 28、`native-core` 59、`provider-robustness` 全过），`npm run verify` 退出 0（CASES 52/52）；负向对照 NC-132…NC-145 共 14 条在隔离 fixture 内逐条变红并还原，其中 11 条给出「旧谓词仍真 / 新谓词变假」的谓词级证据。
+- 限制：本批只改守卫脚本，`crates/` 与 `src/` 零改动；`m88`/`m89` 的同型终结符已在 M90 收口提交 `e65bb37` 收窄；个别依赖文案顺序的 `indexOf` 断言仍未逐一做谓词级验证。
+
+## 2026-11-08 Electron 包瘦身、冷启动优化与 GitHub Release 交付（M92）
+- 瘦包：`electron.vite.config.ts` 三处 `emptyOutDir: false → true`（renderer 不再叠加陈旧 hash chunk，`out/renderer` 12,846,382 → 5,824,500 B，139 个孤儿产物清零）；5 个渲染层专用且已被 vite 内联的包（`gl-matrix` / `@material/material-color-utilities` / `music-lyric-model` / `lodash-es` / `qrcode`）从 `dependencies` 移到 `devDependencies`；`src/main/providers/kg/lyric.ts` 改 `opencc-js/t2cn`（1,182,355 → 103,504 B）；`electron-builder.yml` 的 `extraResources` 由 2 条目录规则改为 7 条单文件规则，四个平台 `files` 表各排除 `!**/*.map`、`!node_modules/opencc-js/dist/{esm,esm-lib}/**`、`!node_modules/opencc-js/dist/umd/{cn2t,full}.js`、`!node_modules/opencc-js/README*.md`、`!node_modules/opencc-js/CHANGELOG.md`、`!node_modules/node-addon-api/**`。
+- 冷启动：`src/main/modules/updater/index.ts` 改为按需 `import('electron-updater')`（同步 require 实测 188.7 ms），启动静默检查延后 5 s 且 `timer.unref()`；`%APPDATA%\kunyin-desktop\window-diagnostics.log` 5 轮中位数 `dom-ready` 934 → 771 ms（−17.5%）、`did-finish-load` 1077 → 935 ms（−13.2%）；`EnumWindows` 轮询测得主窗可见 1395/1235/1273 ms、桌面歌词 900/800/837 ms。
+- 体积实测：安装包 98,782,611 → **94,004,088 B**（`app.asar` 33,076,386 → **8,922,983 B**，文件数 1960 → 554）；`7za l` 得 NSIS 载荷 57 files / 10 folders / 解压 300,548,817 B / 压缩 92,889,290 B，`7za x` 解出后与 `dist/win-unpacked` **57/57 sha256 全同（差异 0）**。`--config.compression=maximum` 只差 5 B 且更大，不采用。
+- 守卫：新增 `scripts/m92-packaging-and-cold-start-tests.mjs`（8 条正向 + 9 条内置隔离负向对照 = 17 项），接入 `test:m92` 与 `test:safety`；`scripts/ipc-store-safety-tests.mjs` 的依赖键断言改为两区并集比对（允许在 `dependencies`/`devDependencies` 之间移动，不允许增删）。`npm run verify` 退出 0（CASES 52/52，15 段全绿）。负向对照 NC-146…NC-155；NC-155 用 `git show HEAD:` 的改动前文件做整体 fixture 得 **1 passed / 7 failed**，证明断言非恒真。
+- 交付：上游 `ikunshare/kunyin-desktop` 无写权限（`permissions.push=false`，`POST .../releases` 404），故 fork 出 `Combineqw/kunyin-desktop` 并在其下发布 v1.1.0 Release（https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0 ），资产安装包 94,004,088 B / `.blockmap` 99,290 B / `latest.yml` 356 B；从 Release 回读下载得同尺寸、sha256 `4f887054615034f603e2dab34a784f21826425922dc0d1d7baba22ae9ee31a99`，与本地构建产物逐字节相同。
+- 装-启-卸实测（补做）：`cmd.exe /c "<setup>.exe" /S /D=C:\kntest2` → `INSTALL_EXIT=0` / 8.8 s / 59 文件 / 301,393,157 B，57 个同名文件与 `dist/win-unpacked` sha256 全同（`SAME=57` / `DIFF=0`）；安装目录启动 6 进程全 Responding、两个可见窗口、`window-diagnostics.log` 三条无 renderer-console；卸载器进程约 152 ms 退出，随后异步收尾；等待 12 s 后确认目录·注册表·开始菜单·桌面快捷方式四项全清。
+- 提交：代码 `a367d36`（`perf(build)`，9 files +522/−51），记档为本批次第二个提交。
+- 限制：安装包只降 4.84%（Electron 39 单文件 exe 211,232,768 B 占载荷 70%，压缩后 60,672,655 B）；装-启-卸已补测，但未在干净机器（空 `%APPDATA%`、空 electron 缓存）从零重跑、未用耳朵确认出声；`music-metadata`（212.1 ms，走 `import()`）与 `semver`（54.8 ms，`src/main/plugins/source.ts` 静态 import）未改；三张主题大图按原样保留；发布在 fork 而非官方仓库；构建未签名（NotSigned）。
+
+## 2026-11-14 交接资料更新与 Rust 路线评估（仅文档）
+
+- 以 `ed74b84` / M92 为接手前基线，更新 CODEX_HANDOFF、DEVELOPMENT_HANDOFF、README 与 MEMORY（v5.96）；纠正 M74 旧摘要、100% 纯 Rust 默认产品、原生壳无安装包等过时事实，区分当前发布形态、历史记录、未来建议与未验收项。
+- 路线建议：Electron 继续交付，复用 core/audio/library/player，按用户功能闭环逐步迁移；壳层可整理或局部重建，当前不建议整个 Rust 端从零重写。补记双 N-API 桥、Tauri 命令/事件契约缺口、IME 实测边界与旧 target 路径构建失败的待证假说。
+- 基线复验：`npm run verify` 退出 0；aurora-app `cargo test --locked` 为 133 lib + 3 main 全过。Tauri `cargo check --offline` 退出 101（权限生成文件读取旧 `/xie/` 路径）；未修复或宣称构建通过。未重跑安装器、设备出声或主观听音。
+- 源码交付：文档提交后从同一 commit 生成 `kunyin-neo-src-2026-11-14-handoff.zip`；完整版本、条目数、字节数、SHA-256 与 Git blob / 导出换行核验结果写入包外 `.receipt.txt`；Windows 脚本仅允许 `.gitattributes` 声明的 LF→CRLF 转换，单独列出清单。本轮无源码、测试、依赖或构建配置改动，不新增 M93 / NC。
+
+## 2026-11-14 Electron 优先、播放竞态与自定义音源（M93–M97，工作区）
+
+- 按用户最新方向优先Electron，保留已有Rust修复与共享核心，不扩建Rust/Tauri UI。报告新增§4.42–§4.46，累计46主题；本轮未提交，不沿用历史commit标作新结果。
+- M93保留Rust真实时长/晚到快照/暂停末尾状态和四源滚动点击可达性修复；NC156–158隔离变红并按字节复原。M94修共享audio旧EOF结束新seek的竞态；真实WAV worker回归，NC159退出101后恢复通过。
+- M95保留原生HTTP/LX管理预备入口（未完成原生真UI验收），QuickJS引擎提取为`aurora-source`供Electron复用；NC160/161为真实平台映射与HTTPS策略行为变红，live未写入。
+- M96修Electron KG同步id=0串缓存，使用hash身份和源revision namespace，旧键不回读；真实codec/LruJsonStore/磁盘9/9。NC162/163各6通过3失败、恢复9/0，fixture源SHA与live一致。
+- M97新增Electron设置→音源：HTTP六源、LX四源子集，本地JSON/JS、HTTPS文件直链、手动HTTPS接口；默认停用、启停/设为当前、删除恢复内建；原子保存`userData/data/music-sources.json`。真实types/_qualitys和逐档hash传入共享引擎；AsyncTask后台执行smoke heartbeat48次。
+- 修复在途切源、context新key+旧source和缓存命中提前返回竞争；真实rename+预热旧自定义/内建缓存回归修前20/1、修后M97 21/21。NC164 18/3、165 20/1、166 19/2、167 20/1，恢复均21/0。真Electron独立profile验证管理/导入/取消/错误/删除/Escape焦点、浅深色小窗口长名称，并修设置长内容卷走左侧分类；三个UI文件Impeccable detect为空，Rust app lib149/149。
+- 最后修复后完整verify和Windows预览包构建通过，重启持久化、隔离打包版LX导入/启用和包内main/preload/native一致性已验；未签名本地安装包精确哈希见报告§4.46，未发布或运行安装向导。LX `ureq`不继承应用代理，完整LX/Node API、真实音频、下载/代理/安装与听音仍按具体证据判断；不宣称任意LX脚本通用。
+
+## 2026-11-14 无扩展名音源链接与HTTP/LX入口（M98，工作区）
+
+- 修复脚本下载地址误填POST解析接口，以及无扩展名HTTPS直链被后缀门禁拒绝。截图404结合生产POST路径确认入口混用；实际端点只隔离GET下载/初始化，未另发POST探测。记录不含实际源名、主机、凭据或正文。
+- 远程按UTF-8实际内容识别LX/严格JSON，不盲信后缀/query/Content-Type；真实离线初始化保留，本地文件仍限.js/.json。UI说明两入口、展示LX/HTTP类型并引导误填恢复；404/权限/3xx分别提示，异常不回显敏感URL。
+- M98真实service/constants+实际.node受控23/23，M97仍21/21；NC168回退后缀门禁13/10、NC169统一消息回退20/3，恢复23/0且fixture源码SHA与live一致、.node未变；work/m98-nc/summary.json。
+- M98完整verify/build退出0；生产IPC+真实native的受控Electron窗口已验误填拒存、焦点提示/转填query、无后缀LX/JSON默认停用、LX启用、HTML/404失败磁盘不变及大小窗口滚动。真实地址隔离GET1次/inspect1次成功，用户profile未改，无resolve/播放。累计47主题、NC至169。M98 build:win退出0，交付名`kunyin-neo-electron-2026-11-14-m98-preview-setup.exe`，95,243,277 B、NotSigned，哈希与54个产物/native核对见§4.47。打包版独立profile完成导入及production preload API关闭重启持久化；部分UI locator会话超时，不声称全UI稳定。M97历史哈希不改；未安装、发布、提交、改用户profile或实际源播放。
+
+## 2026-11-27 Electron 核心迁移、上游同步修复与界面简化（M99–M102，工作区）
+
+- JOOX 歌曲字段、音质及整页搜索结果交由 `aurora-core` 解析。整页通过一次异步原生调用返回，保留上游结果顺序、重复项及分页语义。损坏的音质信息按单曲处理。
+- 自建 HTTP 音源的请求参数与响应校验迁入 `aurora-source`。Electron 负责网络、代理和音源状态。Rust 与 TypeScript 兼容路径均限制响应大小和缓存时效数组的嵌套深度。
+- 移植上游 `fedb737` 的 LX 整表同步顺序修复。已有歌曲按远端顺序排列，保留的本地独有项目按原相对顺序追加。重复同步跳过无变化的位置写入。
+- 主导航增加文字标签，收敛背景与切页动效。歌曲行减少卡片装饰，操作在悬停或键盘聚焦时显示。设置改用分隔线，音源新增方式合并为「HTTPS 链接」「本地文件」「HTTP 服务」。
+- 定向回归通过 JOOX 17/17、HTTP 音源 26/26、同步顺序 10/10。Rust `aurora-core` 84/84、`aurora-source` 20/20。
+
+## 2026-11-28 多连接传输与极光界面恢复（M103–M104，工作区）
+
+- 接入上游 `fedb737` 的播放预取和分段下载。可验证为同一版本的普通在线音频支持后台预取，合格下载任务支持并行分段。两条路径共享每主机四个后台连接的额度，播放读流直接取流。服务器不支持分段时，下载转回单连接。分段完成并验证后才发布文件，取消时清理分段临时文件。
+- 将 `Content-Range` 校验迁入 `aurora-core` 供两条传输路径复用。校验包含总长度、含尾端点的区间和精确整数边界。旧原生模块缺少该方法时使用 TypeScript 兼容实现。
+- 主导航恢复纯图标，保留悬停名称和键盘焦点。恢复极光背景、玻璃层次与列表和设置卡片，加入极光主题的渐变播放进度。小窗口、全屏与减少动态效果模式各采用对应材质设置。
+- Rust 核心单测 86/86，原生范围校验与兼容路径 4/4，分段下载回归 18/18。完整回归及 Windows 构建通过，隔离窗口检查覆盖浅色、深色、全屏及减少动态效果模式。AV3A 和 Apple Music 下载与 TTML 歌词待接入。
+
+## 2026-11-30 Electron 上游同步（M105，工作区）
+
+- 列表新增遵循顶部或末尾偏好，重复曲目保留原位，批量新增保留原顺序。
+- 设置下拉跟随极光主题，支持键盘、长列表和字体缩放。
+- 接入坤音账号 QQ 扫码登录、卡密自查、绑定、换卡、选用及进群验证码。
+- 明文 AAC 和 ALAC 下载保留 M4A，Rust 可写入标签。TTML 支持本地边车播放和下载逐字歌词转换。
+- 检测到 AV3A 时可自动尝试其他音质。AV3A 解码、Apple Music 音源和 ALAC 转 FLAC 仍待接入。
+
 ## 后续
 
-- M7 发布收尾需要由项目所有者结合最终构建产物和主观清单决定发布渠道；本仓库不在此处预写验收结论。
+- M92 已在 fork 发布 Electron v1.1.0；官方发布权限、自动更新渠道调整、签名与干净机器/主观体验验收仍需分别处理，不预写完成结论。

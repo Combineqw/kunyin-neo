@@ -3,15 +3,34 @@
  * 合成最小合法 mp3/flac/ogg 文件 → editAudioTags 写入 → readAudioTags 读回，
  * 并用 music-metadata 独立解析交叉验证；Ogg 输出再独立实现 CRC 校验。
  *
- * 运行：npx esbuild scripts/tag-roundtrip.test.ts --bundle --platform=node \
- *        --format=esm --external:music-metadata --outfile=scripts/.tag-test.mjs && \
- *        node scripts/.tag-test.mjs
+ * 运行：node --experimental-transform-types scripts/tag-roundtrip.test.ts
  */
 import assert from 'node:assert/strict'
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { register } from 'node:module'
 import { join } from 'node:path'
 import { crc32, deflateSync } from 'node:zlib'
-import { editAudioTags, fillAudioTags, readAudioTags, type MusicMeta } from '../src/main/tag'
+import type { MusicMeta } from '../src/main/tag'
+
+// 源码用无扩展名相对导入（'./image'），且 '../src/main/tag' 是目录 —— Node ESM 都不认，
+// 先注册钩子补 .ts / /index.ts 再动态 import。ogg.ts 带 TS 参数属性，
+// strip-only 模式会直接抛 ERR_UNSUPPORTED_TYPESCRIPT_SYNTAX，必须用 transform-types。
+const HOOKS = [
+  'export async function resolve(specifier, context, next) {',
+  '  try {',
+  '    return await next(specifier, context)',
+  '  } catch (e) {',
+  "    if (specifier.startsWith('.') && !/\\.[cm]?[jt]s$/.test(specifier)) {",
+  '      try { return await next(specifier + ".ts", context) } catch {}',
+  '      return next(specifier + "/index.ts", context)',
+  '    }',
+  '    throw e',
+  '  }',
+  '}'
+].join('\n')
+register('data:text/javascript,' + encodeURIComponent(HOOKS))
+
+const { editAudioTags, fillAudioTags, readAudioTags } = await import('../src/main/tag')
 
 const DIR = join(process.cwd(), 'scripts', '.tag-test-data')
 mkdirSync(DIR, { recursive: true })
@@ -113,7 +132,8 @@ function u32le(v: number): Buffer {
 
 function picturePayload(data: Buffer, w: number, h: number): Buffer {
   const mime = Buffer.from('image/png', 'utf8')
-  const out = Buffer.alloc(4 * 5 + 4 + mime.length + data.length)
+  // 8 个 4 字节字段：pictureType / mimeLen / descLen / w / h / depth / colors / dataLen
+  const out = Buffer.alloc(4 * 8 + mime.length + data.length)
   let o = 0
   o = out.writeUInt32BE(3, o) // 封面
   o = out.writeUInt32BE(mime.length, o)

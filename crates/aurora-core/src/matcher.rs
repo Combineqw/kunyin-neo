@@ -148,8 +148,8 @@ pub fn levenshtein_similarity(a: &str, b: &str) -> f64 {
         return 0.0;
     }
     let mut dp = vec![0usize; n + 1];
-    for j in 0..=n {
-        dp[j] = j;
+    for (j, slot) in dp.iter_mut().enumerate() {
+        *slot = j;
     }
     for i in 1..=m {
         let mut prev = dp[0];

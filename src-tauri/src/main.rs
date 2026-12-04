@@ -332,6 +332,9 @@ fn lyric_compute_syllable_progress(
     Ok(lyrics::compute_syllable_progress(&line, position_ms))
 }
 
+/// 8 个参数就是 Tauri 前端 invoke('lyric_render_desktop_frame', {...}) 的实参表，
+/// 参数名同时是 #[tauri::command] 的绑定键，改动即破坏前端调用契约。
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 fn lyric_render_desktop_frame(
     main_text: String,

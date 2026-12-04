@@ -19,6 +19,7 @@ import { registerAnimationHandlers } from './handlers/animation'
 import { registerThemeHandlers } from './handlers/theme'
 import { registerRecommendationHandlers } from './handlers/recommendation'
 import { registerPluginStoreHandlers } from './handlers/pluginStore'
+import { registerCustomSourceHandlers } from './handlers/customSources'
 
 /**
  * 注册主进程的全部分域 IPC handler。
@@ -44,4 +45,5 @@ export function registerIpc(): void {
   registerThemeHandlers()
   registerRecommendationHandlers()
   registerPluginStoreHandlers()
+  registerCustomSourceHandlers()
 }

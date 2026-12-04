@@ -1,5 +1,5 @@
 import { BrowserWindow, ipcMain } from 'electron'
-import { IpcChannels } from '@common'
+import { IpcChannels, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE } from '@common'
 import { handle } from '../helpers'
 import { getMainWindow, showMainWindow } from '../../windows/main'
 
@@ -19,13 +19,17 @@ export function registerWindowHandlers(): void {
     win.webContents.send(IpcChannels.WINDOW_FULLSCREEN_CHANGED, enabled)
     return enabled
   })
-  // 设置页窗口尺寸档位：setBounds 仅改宽高，不改变窗口位置（同 lx-music-desktop）。
+  // 设置页窗口尺寸滑杆：setBounds 仅改宽高，不改变窗口位置（同 lx-music-desktop）。
   // 窗口固定大小（resizable: false），程序改尺寸需临时放开再锁回，兼容 macOS。
   handle(IpcChannels.WINDOW_SET_SIZE, (width: number, height: number) => {
     const win = getMainWindow()
     if (!win || win.isFullScreen()) return
+    if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return
+    // 入参为无级尺寸，夹到允许区间后再应用
+    const nextWidth = Math.max(WINDOW_WIDTH_RANGE.min, Math.min(WINDOW_WIDTH_RANGE.max, width))
+    const nextHeight = Math.max(WINDOW_HEIGHT_RANGE.min, Math.min(WINDOW_HEIGHT_RANGE.max, height))
     win.setResizable(true)
-    win.setBounds({ width, height })
+    win.setBounds({ width: nextWidth, height: nextHeight })
     win.setResizable(false)
   })
   ipcMain.on(IpcChannels.WINDOW_MOVE_BY, (event, deltaX: number, deltaY: number) => {

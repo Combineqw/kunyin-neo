@@ -4,8 +4,16 @@
 import type { MusicSource, QualityId } from './types/music'
 import type { AppSettings } from './types/settings'
 
-/** 五大在线音源顺序（云盘上游已删库，不再实现；local 为本地文件不在其列） */
-export const PLATFORMS: readonly MusicSource[] = ['wy', 'qq', 'qqc', 'kg', 'kw', 'joox'] as const
+/** 内置在线音源顺序（local 为本地文件，不在其列） */
+export const PLATFORMS: readonly MusicSource[] = [
+  'wy',
+  'qq',
+  'qqc',
+  'kg',
+  'kw',
+  'joox',
+  'am'
+] as const
 
 /** 音源显示名（取自 Android 各 Provider.displayName） */
 export const PLATFORM_NAMES: Record<MusicSource, string> = {
@@ -15,6 +23,7 @@ export const PLATFORM_NAMES: Record<MusicSource, string> = {
   kg: '酷狗音乐',
   kw: '酷我音乐',
   joox: 'JOOX',
+  am: 'Apple Music',
   local: '本地'
 }
 
@@ -26,12 +35,13 @@ export const PLATFORM_SHORT_TAGS: Record<MusicSource, string> = {
   kg: 'kg',
   kw: 'kw',
   joox: 'jx',
+  am: 'am',
   local: 'local'
 }
 
 /**
  * 内部音源标识 → 自建后端 getUrl 的 platform 名映射。
- * 见 tool/MusicUrlHelper：qq→qq, kg→kugou, kw→kuwo, wy→wyy, joox→joox。
+ * 见 tool/MusicUrlHelper：qq→qq, kg→kugou, kw→kuwo, wy→wyy, joox→joox, am→apple。
  * local 直接播放本地文件，不走后端。
  */
 export const BACKEND_PLATFORM: Record<MusicSource, string> = {
@@ -41,6 +51,7 @@ export const BACKEND_PLATFORM: Record<MusicSource, string> = {
   kg: 'kugou',
   kw: 'kuwo',
   joox: 'joox',
+  am: 'apple',
   local: ''
 }
 
@@ -165,21 +176,6 @@ export function qualityUpgradeOrder(
   return order
 }
 
-/** 固定列表 id（对应 Android LocalPlaylist 的 favorites/recent 及下载/临时列表） */
-export const LIST_IDS = {
-  DEFAULT: 'default',
-  /** 收藏 / 我喜欢 */
-  LOVE: 'love',
-  /** 最近播放 */
-  RECENT: 'recent',
-  /** 下载 */
-  DOWNLOAD: 'download',
-  /** 临时播放列表（不持久化到用户歌单） */
-  TEMP: 'temp'
-} as const
-
-export type FixedListId = (typeof LIST_IDS)[keyof typeof LIST_IDS]
-
 /** 自建播放地址后端 */
 export const GET_URL_ENDPOINT = 'https://c.wwwweb.top/app/getUrl'
 
@@ -199,6 +195,10 @@ export const WINDOW_SIZE_LIST: readonly WindowSizeItem[] = [
   { id: 5, name: '超大', width: 1385, height: 896 },
   { id: 6, name: '巨大', width: 1700, height: 1070 }
 ] as const
+
+/** 无级窗口尺寸的宽高上下限（px） */
+export const WINDOW_WIDTH_RANGE = { min: 828, max: 1920 } as const
+export const WINDOW_HEIGHT_RANGE = { min: 540, max: 1200 } as const
 
 /** 界面字体大小档位（px；LX 为 html font-size，本应用经 #app zoom 实现整体缩放） */
 export const FONT_SIZE_LIST: readonly { id: number; name: string }[] = [

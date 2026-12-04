@@ -156,3 +156,38 @@ export function parseMusicPayItem(s: any): KuwoMusicItem | null {
     )
   }
 }
+
+interface KwPlaylistTrack {
+  id: string
+  name: string
+  artist?: string
+  artistid?: string
+  album?: string
+  albumid?: string
+  musicPic?: string
+  albumpic?: string
+  duration?: string
+  N_MINFO?: string
+  MINFO?: string
+}
+
+export function parsePlaylistTrack(track: KwPlaylistTrack): KuwoMusicItem | null {
+  const id = num(track?.id)
+  const title = unescapeXml(track?.name ?? '').trim()
+  if (!id || !title) return null
+  const artist = unescapeXml(track.artist ?? '')
+  const singers = splitSingers(artist, track.artistid)
+  const cover = track.albumpic || track.musicPic || ''
+  return {
+    type: 'kw',
+    id,
+    title,
+    artist,
+    album: unescapeXml(track.album ?? ''),
+    albumId: track.albumid,
+    cover: cover.replace('albumcover/120', 'albumcover/500'),
+    duration: num(track.duration) * 1000,
+    qualities: parseMinfo(track.N_MINFO || track.MINFO || ''),
+    singers: singers.length ? singers : undefined
+  }
+}

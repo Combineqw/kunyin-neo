@@ -2,38 +2,208 @@
 
 #![deny(clippy::unwrap_used)]
 
+mod library_index;
+
 use std::collections::HashMap;
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use aurora_audio::{
     enumerate_audio_devices, negotiate_remote_format, probe_capabilities, resolve_replay_gain_db,
-    DspPipelineConfig, NativeAudioSink, NativeDspPipeline, NativePlaybackEngine, PcmFormat,
-    Qmc2Decryptor, RemotePlaybackShadowSession, ReplayGainDsp, StreamCache, StreamDecodeOutput,
-    StreamDecoder,
+    DspPipelineConfig, NativeAudioSink, NativeDspPipeline, NativePlaybackEngine, NativeSinkStatus,
+    PcmFormat, PlaybackState, Qmc2Decryptor, RemotePlaybackShadowSession, ReplayGainDsp,
+    StreamCache, StreamDecodeOutput, StreamDecodeState, StreamDecoder,
 };
 use aurora_core::{
     download::{self, DownloadSession},
     lyrics, matcher, metadata, network, provider, scan, settings_io, sync, theme, AuroraError,
 };
 use aurora_player::PlaybackSession;
-use napi::bindgen_prelude::Buffer;
+use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::{Env, Task};
 use napi_derive::napi;
+
+/// Source scripts and HTTPS requests run on a libuv worker, not Electron's
+/// JavaScript/main thread. The QuickJS runtime itself never crosses threads.
+pub struct LxSourceInspectTask {
+    script: String,
+}
+
+impl Task for LxSourceInspectTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let info = aurora_source::inspect_script(&self.script)
+            .map_err(napi::Error::from_reason)?;
+        serde_json::to_string(&info)
+            .map_err(|error| napi::Error::from_reason(error.to_string()))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct LxSourceResolveTask {
+    script: String,
+    source: String,
+    music_info_json: String,
+    quality: String,
+}
+
+impl Task for LxSourceResolveTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        if self.music_info_json.len() > aurora_source::MAX_SCRIPT_BYTES {
+            return Err(napi::Error::from_reason("LX 歌曲信息超过 1 MiB 限制"));
+        }
+        let music_info: serde_json::Value = serde_json::from_str(&self.music_info_json)
+            .map_err(|_| napi::Error::from_reason("LX 歌曲信息不是有效的 JSON"))?;
+        aurora_source::resolve_script(&self.script, &self.source, &music_info, &self.quality)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Inspect the actual LX initialization handshake; network is disabled.
+#[napi(js_name = "lxSourceInspect", ts_return_type = "Promise<string>")]
+pub fn lx_source_inspect(script: String) -> AsyncTask<LxSourceInspectTask> {
+    AsyncTask::new(LxSourceInspectTask { script })
+}
+
+/// Resolve one bounded LX musicUrl request on a worker thread.
+#[napi(js_name = "lxSourceResolve", ts_return_type = "Promise<string>")]
+pub fn lx_source_resolve(
+    script: String,
+    source: String,
+    music_info_json: String,
+    quality: String,
+) -> AsyncTask<LxSourceResolveTask> {
+    AsyncTask::new(LxSourceResolveTask { script, source, music_info_json, quality })
+}
+
+/// Parse a complete JOOX search payload on a worker rather than crossing the
+/// JavaScript/native boundary for each item in its aggregation arrays.
+pub struct JooxSearchPageTask {
+    response_json: String,
+    page: f64,
+    size: f64,
+}
+
+impl Task for JooxSearchPageTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        aurora_core::joox::parse_search_page_json(&self.response_json, self.page, self.size)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[napi(js_name = "providerParseJooxTrack")]
+pub fn provider_parse_joox_track(item_json: String) -> napi::Result<String> {
+    if item_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("JOOX 响应超过 8 MiB 限制"));
+    }
+    aurora_core::joox::parse_track_json(&item_json).map_err(napi::Error::from_reason)
+}
+
+#[napi(js_name = "providerParseJooxSearchPage", ts_return_type = "Promise<string>")]
+pub fn provider_parse_joox_search_page(
+    response_json: String,
+    page: f64,
+    size: f64,
+) -> napi::Result<AsyncTask<JooxSearchPageTask>> {
+    if response_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("JOOX 响应超过 8 MiB 限制"));
+    }
+    Ok(AsyncTask::new(JooxSearchPageTask { response_json, page, size }))
+}
+
+/// The host retains HTTP/proxy ownership; the shared codec never receives authst.
+#[napi(js_name = "customSourceBuildHttpRequest")]
+pub fn custom_source_build_http_request(item_json: String, quality: String) -> napi::Result<String> {
+    if item_json.len() > aurora_source::MAX_SCRIPT_BYTES {
+        return Err(napi::Error::from_reason("HTTP 音源歌曲信息超过 1 MiB 限制"));
+    }
+    let item: serde_json::Value = serde_json::from_str(&item_json)
+        .map_err(|_| napi::Error::from_reason("HTTP 音源歌曲信息不是有效的 JSON"))?;
+    let request = aurora_source::http::build_request(&item, &quality)
+        .map_err(napi::Error::from_reason)?;
+    serde_json::to_string(&request)
+        .map_err(|_| napi::Error::from_reason("HTTP 音源请求无法序列化"))
+}
+
+pub struct CustomHttpResponseTask {
+    bytes: Vec<u8>,
+    now_ms: f64,
+}
+
+impl Task for CustomHttpResponseTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let response = aurora_source::http::parse_response(&self.bytes, self.now_ms)
+            .map_err(napi::Error::from_reason)?;
+        serde_json::to_string(&response)
+            .map_err(|_| napi::Error::from_reason("HTTP 音源响应无法序列化"))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Decode bounded raw bytes on a worker. Validation failures reject and must
+/// not be treated by hosts as an unavailable-native compatibility fallback.
+#[napi(js_name = "customSourceParseHttpResponse", ts_return_type = "Promise<string>")]
+pub fn custom_source_parse_http_response(
+    bytes: Buffer,
+    now_ms: f64,
+) -> napi::Result<AsyncTask<CustomHttpResponseTask>> {
+    if bytes.len() > aurora_source::MAX_SCRIPT_BYTES {
+        return Err(napi::Error::from_reason("音源响应超过 1 MiB 限制"));
+    }
+    Ok(AsyncTask::new(CustomHttpResponseTask { bytes: bytes.to_vec(), now_ms }))
+}
 
 static PLAYBACK_SESSION: OnceLock<Mutex<PlaybackSession>> = OnceLock::new();
 static NATIVE_AUDIO: OnceLock<Mutex<Option<NativePlaybackEngine>>> = OnceLock::new();
-static QMC2_DECRYPTOR: OnceLock<Mutex<Option<(String, Arc<Qmc2Decryptor>)>>> = OnceLock::new();
+/// 单槽 QMC2 解密器缓存：key 文件路径 + 已建好的解密器。
+type Qmc2DecryptorSlot = Mutex<Option<(String, Arc<Qmc2Decryptor>)>>;
+static QMC2_DECRYPTOR: OnceLock<Qmc2DecryptorSlot> = OnceLock::new();
 static QMC2_STREAMS: OnceLock<Mutex<HashMap<u64, Arc<Qmc2Decryptor>>>> = OnceLock::new();
 static NEXT_QMC2_STREAM_ID: OnceLock<Mutex<u64>> = OnceLock::new();
-static REMOTE_SHADOW_SESSIONS: OnceLock<Mutex<HashMap<String, RemotePlaybackShadowSession>>> =
+static REMOTE_SHADOW_SESSIONS: OnceLock<Mutex<SeqTable<String, RemotePlaybackShadowSession>>> =
     OnceLock::new();
-static STREAM_CACHES: OnceLock<Mutex<HashMap<String, Arc<Mutex<StreamCache>>>>> = OnceLock::new();
-static STREAM_DECODERS: OnceLock<Mutex<HashMap<String, StreamDecoder>>> = OnceLock::new();
-static DSP_PIPELINES: OnceLock<Mutex<HashMap<String, NativeDspPipeline>>> = OnceLock::new();
-static AUDIO_SINKS: OnceLock<Mutex<HashMap<String, Arc<NativeAudioSink>>>> = OnceLock::new();
-static DOWNLOADS: OnceLock<Mutex<HashMap<u64, DownloadSession>>> = OnceLock::new();
+static STREAM_CACHES: OnceLock<Mutex<SeqTable<String, Arc<Mutex<StreamCache>>>>> =
+    OnceLock::new();
+static STREAM_DECODERS: OnceLock<Mutex<SeqTable<String, StreamDecoder>>> = OnceLock::new();
+static DSP_PIPELINES: OnceLock<Mutex<SeqTable<String, NativeDspPipeline>>> = OnceLock::new();
+static AUDIO_SINKS: OnceLock<Mutex<SeqTable<String, Arc<NativeAudioSink>>>> = OnceLock::new();
+/// 下载会话的共享句柄。
+///
+/// 外层 `Arc` 让 `download_write` 只在全局 map 锁里做一次 clone，出锁后再锁会话，
+/// 磁盘写不再把其它下载和 commit/abort 一起串行化。
+/// 内层 `Option` 是为了让 commit/abort 在「从 map 原子摘走」之后还能把会话按值
+/// take 出来（`DownloadSession::commit(self)` 消费所有权），并且这个 take 会先等到
+/// 正在进行的并发 write 结束，不会丢掉最后一块数据。
+type DownloadHandle = Arc<Mutex<Option<DownloadSession>>>;
+static DOWNLOADS: OnceLock<Mutex<HashMap<u64, DownloadHandle>>> = OnceLock::new();
 static NEXT_DOWNLOAD_ID: OnceLock<Mutex<u64>> = OnceLock::new();
 const MAX_QMC2_STREAMS: usize = 64;
 const MAX_REMOTE_SHADOW_SESSIONS: usize = 64;
@@ -41,35 +211,191 @@ const MAX_STREAM_CACHES: usize = 32;
 const MAX_STREAM_DECODERS: usize = 16;
 const MAX_DSP_PIPELINES: usize = 16;
 const MAX_AUDIO_SINKS: usize = 16;
+const MAX_DOWNLOAD_SESSIONS: usize = 64;
 
-fn dsp_pipelines() -> &'static Mutex<HashMap<String, NativeDspPipeline>> {
-    DSP_PIPELINES.get_or_init(|| Mutex::new(HashMap::new()))
+/// Monotonic creation counter shared by every [`SeqTable`].
+static NEXT_CREATED_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// A `HashMap` that also remembers the order its keys were created in.
+///
+/// The bounded handle maps used to evict the first key a `HashMap` yields,
+/// which is *hash* order: `RandomState` reseeds per process, so the victim
+/// was arbitrary and different on every launch. With `MAX_AUDIO_SINKS` at 16 a
+/// normal playlist
+/// reached the cap quickly, and the arbitrary victim was often the sink that
+/// was currently playing while idle entries survived. Recording an explicit
+/// creation sequence makes the victim deterministic (oldest first) and lets
+/// eviction skip entries a caller is still using.
+struct SeqTable<K, V> {
+    entries: HashMap<K, V>,
+    created: HashMap<K, u64>,
 }
 
-fn audio_sinks() -> &'static Mutex<HashMap<String, Arc<NativeAudioSink>>> {
-    AUDIO_SINKS.get_or_init(|| Mutex::new(HashMap::new()))
+impl<K: Eq + std::hash::Hash + Clone, V> SeqTable<K, V> {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            created: HashMap::new(),
+        }
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn contains_key(&self, key: &K) -> bool {
+        self.entries.contains_key(key)
+    }
+
+    fn get(&self, key: &K) -> Option<&V> {
+        self.entries.get(key)
+    }
+
+    fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        self.entries.get_mut(key)
+    }
+
+    /// Insert `value`, giving it a creation sequence the first time this key
+    /// appears. Re-inserting an existing key keeps its original position so a
+    /// re-created handle cannot jump the queue ahead of older residents.
+    fn insert(&mut self, key: K, value: V) {
+        if !self.entries.contains_key(&key) {
+            let seq = NEXT_CREATED_SEQ.fetch_add(1, Ordering::Relaxed);
+            self.created.insert(key.clone(), seq);
+        }
+        self.entries.insert(key, value);
+    }
+
+    fn remove(&mut self, key: &K) -> Option<V> {
+        self.created.remove(key);
+        self.entries.remove(key)
+    }
+
+    /// Remove one entry, oldest first, skipping anything `in_use` reports busy.
+    ///
+    /// The candidate list is sorted by creation sequence, so the victim never
+    /// depends on hash order. Only when *every* resident is in use does it fall
+    /// back to the earliest created one, which is the least destructive choice
+    /// still available.
+    fn evict_one(&mut self, in_use: impl Fn(&V) -> bool) {
+        let mut order: Vec<(u64, K)> = self
+            .created
+            .iter()
+            .map(|(key, seq)| (*seq, key.clone()))
+            .collect();
+        order.sort_by_key(|(seq, _)| *seq);
+        for (_, key) in &order {
+            let busy = self.entries.get(key).map(&in_use).unwrap_or(false);
+            if !busy {
+                let _ = self.remove(key);
+                return;
+            }
+        }
+        if let Some((_, key)) = order.first() {
+            let _ = self.remove(key);
+        }
+    }
 }
 
-fn stream_caches() -> &'static Mutex<HashMap<String, Arc<Mutex<StreamCache>>>> {
-    STREAM_CACHES.get_or_init(|| Mutex::new(HashMap::new()))
+/// A shadow session is in use while it is still streaming: dropping one that
+/// is buffering or playing would tear down audio the renderer is consuming.
+/// `Ready`/`Paused`/`Ended`/`Idle` entries hold no playback path.
+fn shadow_session_in_use(session: &RemotePlaybackShadowSession) -> bool {
+    matches!(
+        session.state,
+        PlaybackState::Buffering | PlaybackState::Playing
+    )
 }
 
-fn stream_decoders() -> &'static Mutex<HashMap<String, StreamDecoder>> {
-    STREAM_DECODERS.get_or_init(|| Mutex::new(HashMap::new()))
+/// A cache is in use while anything still holds a handle to it, while a writer
+/// is inside it right now (`try_lock` failing), or once a reader has consumed
+/// part of it. Evicting such a cache would drop buffered audio a decoder is
+/// mid-read on.
+fn stream_cache_in_use(cache: &Arc<Mutex<StreamCache>>) -> bool {
+    if Arc::strong_count(cache) > 1 {
+        return true;
+    }
+    match cache.try_lock() {
+        Ok(guard) => guard.current_cursor() > 0,
+        Err(_) => true,
+    }
 }
 
-fn downloads() -> &'static Mutex<HashMap<u64, DownloadSession>> {
+/// A decoder is in use while it is actively decoding or parked waiting for the
+/// cache to refill; both mean a playback path still owns its cursor.
+fn stream_decoder_in_use(decoder: &StreamDecoder) -> bool {
+    matches!(
+        decoder.state(),
+        StreamDecodeState::Decoding | StreamDecodeState::Underflow
+    )
+}
+
+/// DSP pipelines are never in use *between* calls: every entry point holds the
+/// map lock for the whole transform, so an eviction can never overlap a
+/// pipeline that is mid-call. Reported as never busy rather than pretending to
+/// a state the adapter cannot observe.
+fn dsp_pipeline_in_use(_pipeline: &NativeDspPipeline) -> bool {
+    false
+}
+
+/// A sink is in use while its worker is playing or buffering.
+fn audio_sink_in_use(sink: &Arc<NativeAudioSink>) -> bool {
+    matches!(
+        sink.snapshot().status,
+        NativeSinkStatus::Playing | NativeSinkStatus::Buffering
+    )
+}
+
+fn dsp_pipelines() -> &'static Mutex<SeqTable<String, NativeDspPipeline>> {
+    DSP_PIPELINES.get_or_init(|| Mutex::new(SeqTable::new()))
+}
+
+fn audio_sinks() -> &'static Mutex<SeqTable<String, Arc<NativeAudioSink>>> {
+    AUDIO_SINKS.get_or_init(|| Mutex::new(SeqTable::new()))
+}
+
+fn stream_caches() -> &'static Mutex<SeqTable<String, Arc<Mutex<StreamCache>>>> {
+    STREAM_CACHES.get_or_init(|| Mutex::new(SeqTable::new()))
+}
+
+fn stream_decoders() -> &'static Mutex<SeqTable<String, StreamDecoder>> {
+    STREAM_DECODERS.get_or_init(|| Mutex::new(SeqTable::new()))
+}
+
+fn downloads() -> &'static Mutex<HashMap<u64, DownloadHandle>> {
     DOWNLOADS.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
 fn next_download_id() -> napi::Result<u64> {
+    // 先取一份占用快照再拿 id 锁：两把锁的获取顺序全程只有这一种，
+    // 不会出现「持 id 锁等 map 锁」与「持 map 锁等 id 锁」互等。
+    let occupied: Vec<u64> = downloads()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("download lock poisoned"))?
+        .keys()
+        .copied()
+        .collect();
     let mut next = NEXT_DOWNLOAD_ID
         .get_or_init(|| Mutex::new(1))
         .lock()
         .map_err(|_| napi::Error::from_reason("download id lock poisoned"))?;
-    let id = *next;
-    *next = next.checked_add(1).unwrap_or(1);
-    Ok(id)
+    // 回绕后直接给出 1 会撞上仍在使用的会话：两个下载共用同一个 id，
+    // 后者的 write 会写进前者的 .tmp，commit 也会把前者的文件改名走。
+    // 所以回绕之后必须跳过已占用的 id，占满到找不到空位才报错。
+    let mut candidate = *next;
+    for _ in 0..=occupied.len() {
+        if candidate == 0 {
+            candidate = 1;
+        }
+        if !occupied.contains(&candidate) {
+            *next = candidate.wrapping_add(1);
+            return Ok(candidate);
+        }
+        candidate = candidate.wrapping_add(1);
+    }
+    Err(napi::Error::from_reason(
+        "download session id 已全部占用，找不到空闲的下载会话 id",
+    ))
 }
 
 fn next_qmc2_stream_id() -> napi::Result<u64> {
@@ -91,8 +417,8 @@ fn native_audio_session() -> &'static Mutex<Option<NativePlaybackEngine>> {
     NATIVE_AUDIO.get_or_init(|| Mutex::new(None))
 }
 
-fn remote_shadow_sessions() -> &'static Mutex<HashMap<String, RemotePlaybackShadowSession>> {
-    REMOTE_SHADOW_SESSIONS.get_or_init(|| Mutex::new(HashMap::new()))
+fn remote_shadow_sessions() -> &'static Mutex<SeqTable<String, RemotePlaybackShadowSession>> {
+    REMOTE_SHADOW_SESSIONS.get_or_init(|| Mutex::new(SeqTable::new()))
 }
 
 fn native_audio_json(
@@ -430,9 +756,9 @@ pub fn remote_playback_shadow_create(
         .lock()
         .map_err(|_| napi::Error::from_reason("remote shadow session lock poisoned"))?;
     if sessions.len() >= MAX_REMOTE_SHADOW_SESSIONS && !sessions.contains_key(&session_id) {
-        if let Some(oldest) = sessions.keys().next().cloned() {
-            sessions.remove(&oldest);
-        }
+        // Oldest-first, and never a handle that is still in use: dropping
+        // one of those would cut audio that is playing right now.
+        sessions.evict_one(shadow_session_in_use);
     }
     let session = RemotePlaybackShadowSession::new(
         &session_id,
@@ -647,9 +973,9 @@ pub fn stream_cache_create(
         .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?;
 
     if caches.len() >= MAX_STREAM_CACHES && !caches.contains_key(&cache_id) {
-        if let Some(oldest) = caches.keys().next().cloned() {
-            caches.remove(&oldest);
-        }
+        // Oldest-first, and never a handle that is still in use: dropping
+        // one of those would cut audio that is playing right now.
+        caches.evict_one(stream_cache_in_use);
     }
 
     let max_mem = max_memory_bytes
@@ -786,9 +1112,9 @@ pub fn stream_decoder_create(
         .map_err(|_| napi::Error::from_reason("stream decoder lock poisoned"))?;
 
     if decoders.len() >= MAX_STREAM_DECODERS && !decoders.contains_key(&decoder_id) {
-        if let Some(oldest) = decoders.keys().next().cloned() {
-            decoders.remove(&oldest);
-        }
+        // Oldest-first, and never a handle that is still in use: dropping
+        // one of those would cut audio that is playing right now.
+        decoders.evict_one(stream_decoder_in_use);
     }
 
     let decoder = StreamDecoder::new(&decoder_id, cache, container_hint, mime_hint);
@@ -934,9 +1260,9 @@ pub fn dsp_pipeline_create(
         .map_err(|_| napi::Error::from_reason("dsp pipeline lock poisoned"))?;
 
     if pipelines.len() >= MAX_DSP_PIPELINES && !pipelines.contains_key(&pipeline_id) {
-        if let Some(oldest) = pipelines.keys().next().cloned() {
-            pipelines.remove(&oldest);
-        }
+        // Oldest-first, and never a handle that is still in use: dropping
+        // one of those would cut audio that is playing right now.
+        pipelines.evict_one(dsp_pipeline_in_use);
     }
 
     let pipeline = NativeDspPipeline::new(format, config);
@@ -971,7 +1297,7 @@ pub fn dsp_pipeline_process(pipeline_id: String, mut chunk: Buffer) -> napi::Res
     if bytes.is_empty() {
         return Ok(Some(chunk));
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(napi::Error::from_reason("chunk buffer size must be a multiple of 4 bytes (f32)"));
     }
 
@@ -987,8 +1313,10 @@ pub fn dsp_pipeline_process(pipeline_id: String, mut chunk: Buffer) -> napi::Res
         pipeline.process_interleaved(samples);
     } else {
         let mut sample_vec: Vec<f32> = bytes
-            .chunks_exact(4)
-            .map(|c| f32::from_le_bytes([c[0], c[1], c[2], c[3]]))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f32::from_le_bytes(*c))
             .collect();
         pipeline.process_interleaved(&mut sample_vec);
         for (i, sample) in sample_vec.iter().enumerate() {
@@ -1071,9 +1399,9 @@ pub fn audio_sink_create(
         .map_err(|_| napi::Error::from_reason("audio sink lock poisoned"))?;
 
     if sinks.len() >= MAX_AUDIO_SINKS && !sinks.contains_key(&sink_id) {
-        if let Some(oldest) = sinks.keys().next().cloned() {
-            sinks.remove(&oldest);
-        }
+        // Oldest-first, and never a handle that is still in use: dropping
+        // one of those would cut audio that is playing right now.
+        sinks.evict_one(audio_sink_in_use);
     }
 
     let sink = Arc::new(NativeAudioSink::new(
@@ -1233,6 +1561,20 @@ pub fn audio_sink_switch_device(
 /// Start a bounded temporary-file download transaction.
 #[napi]
 pub fn download_create(temp_path: String, final_path: String, max_bytes: i64) -> napi::Result<i64> {
+    // 上限检查放在建会话之前：DownloadSession::create 会立刻打开并截断临时文件，
+    // 先建后拒等于把一个已打开的句柄和一份 .tmp 丢在盘上。
+    // 这里也不许静默淘汰旧会话 —— 淘汰就是在用户不知情时删掉他的 .tmp。
+    {
+        let sessions = downloads()
+            .lock()
+            .map_err(|_| napi::Error::from_reason("download lock poisoned"))?;
+        if sessions.len() >= MAX_DOWNLOAD_SESSIONS {
+            return Err(napi::Error::from_reason(format!(
+                "下载会话已达上限（{}），可能有会话未被释放",
+                MAX_DOWNLOAD_SESSIONS
+            )));
+        }
+    }
     let id = next_download_id()?;
     let session = DownloadSession::create(
         Path::new(&temp_path),
@@ -1240,10 +1582,20 @@ pub fn download_create(temp_path: String, final_path: String, max_bytes: i64) ->
         max_bytes.max(0) as u64,
     )
     .map_err(to_napi_error)?;
-    downloads()
+    let mut sessions = downloads()
         .lock()
-        .map_err(|_| napi::Error::from_reason("download lock poisoned"))?
-        .insert(id, session);
+        .map_err(|_| napi::Error::from_reason("download lock poisoned"))?;
+    // 并发 create 可能同时通过上面的预检，插入前在锁内再判一次；
+    // 落选的一方要 abort 自己的会话，否则这份 .tmp 没人认领。
+    if sessions.len() >= MAX_DOWNLOAD_SESSIONS {
+        drop(sessions);
+        let _ = session.abort();
+        return Err(napi::Error::from_reason(format!(
+            "下载会话已达上限（{}），可能有会话未被释放",
+            MAX_DOWNLOAD_SESSIONS
+        )));
+    }
+    sessions.insert(id, Arc::new(Mutex::new(Some(session))));
     Ok(id as i64)
 }
 
@@ -1252,11 +1604,23 @@ pub fn download_write(id: i64, chunk: Buffer) -> napi::Result<String> {
     if id <= 0 {
         return Err(napi::Error::from_reason("invalid download id"));
     }
-    let mut sessions = downloads()
+    // 全局 map 锁里只做一次 Arc::clone，出锁之后再锁单个会话：
+    // write_chunk 是 file.write_all + 3 次 hasher update，原来整段都在全局锁里，
+    // 多任务并发下载时所有写被串行化，commit/abort 也要一起排队。
+    let handle = {
+        let sessions = downloads()
+            .lock()
+            .map_err(|_| napi::Error::from_reason("download lock poisoned"))?;
+        sessions.get(&(id as u64)).map(Arc::clone)
+    }
+    .ok_or_else(|| napi::Error::from_reason("download session not found"))?;
+    // 同一 id 的并发 write 在这里串行；commit/abort 摘走句柄后这里会拿到 None，
+    // 与「摘走之后旧 id 再 write 报 not found」的语义一致。
+    let mut guard = handle
         .lock()
-        .map_err(|_| napi::Error::from_reason("download lock poisoned"))?;
-    let session = sessions
-        .get_mut(&(id as u64))
+        .map_err(|_| napi::Error::from_reason("download session lock poisoned"))?;
+    let session = guard
+        .as_mut()
         .ok_or_else(|| napi::Error::from_reason("download session not found"))?;
     let progress = session.write_chunk(&chunk).map_err(to_napi_error)?;
     serde_json::to_string(&progress).map_err(|error| napi::Error::from_reason(error.to_string()))
@@ -1267,10 +1631,18 @@ pub fn download_commit(id: i64) -> napi::Result<String> {
     if id <= 0 {
         return Err(napi::Error::from_reason("invalid download id"));
     }
-    let session = downloads()
+    // 原子摘走：摘走之后旧 id 的 write 只能拿到 not found。
+    let handle = downloads()
         .lock()
         .map_err(|_| napi::Error::from_reason("download lock poisoned"))?
         .remove(&(id as u64))
+        .ok_or_else(|| napi::Error::from_reason("download session not found"))?;
+    // 出 map 锁之后才锁会话：正在进行的 write 会先写完再让出，最后一块数据不会丢。
+    let mut guard = handle
+        .lock()
+        .map_err(|_| napi::Error::from_reason("download session lock poisoned"))?;
+    let session = guard
+        .take()
         .ok_or_else(|| napi::Error::from_reason("download session not found"))?;
     let progress = session.commit().map_err(to_napi_error)?;
     serde_json::to_string(&progress).map_err(|error| napi::Error::from_reason(error.to_string()))
@@ -1281,19 +1653,31 @@ pub fn download_abort(id: i64) -> napi::Result<bool> {
     if id <= 0 {
         return Ok(false);
     }
-    let session = downloads()
+    let handle = downloads()
         .lock()
         .map_err(|_| napi::Error::from_reason("download lock poisoned"))?
         .remove(&(id as u64));
-    match session {
+    let handle = match handle {
+        Some(handle) => handle,
+        None => return Ok(false),
+    };
+    // 与 commit 同样先出 map 锁再锁会话，避免持锁顺序反转。
+    let mut guard = handle
+        .lock()
+        .map_err(|_| napi::Error::from_reason("download session lock poisoned"))?;
+    match guard.take() {
         Some(session) => session.abort().map(|()| true).map_err(to_napi_error),
         None => Ok(false),
     }
 }
 
-/// Decrypt a downloaded QMC2 file in place with a bounded native buffer.
-/// The file length is unchanged; each chunk is transformed using its absolute
-/// encrypted offset so map and RC4 streams match the HTTP protocol path.
+/// Decrypt a downloaded QMC2 file with a bounded native buffer.
+///
+/// 解密结果先写到同目录临时文件，容器校验通过之后才 rename 覆盖原文件。
+/// 原地改写（打开原文件 read+write 再逐块覆盖）没有回滚点：中途失败或进程被杀，
+/// 用户的原始 .mflac 就是半解密的垃圾，且不可回滚。
+/// 失败一律返回 false 而不是抛错 —— 调用方 src/main/modules/download/manager.ts:558
+/// 用返回值决定是否走 TS 回退路径；抛错会让整个下载任务失败，而原文件其实完好。
 #[napi]
 pub fn audio_decrypt_qmc2_file(path: String, ekey: String) -> napi::Result<bool> {
     let cache = QMC2_DECRYPTOR.get_or_init(|| Mutex::new(None));
@@ -1322,33 +1706,55 @@ pub fn audio_decrypt_qmc2_file(path: String, ekey: String) -> napi::Result<bool>
         }
     };
 
-    let mut file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(&path)
-        .map_err(|error| napi::Error::from_reason(format!("open QMC2 file: {error}")))?;
-    let file_len = file
-        .metadata()
-        .map_err(|error| napi::Error::from_reason(format!("stat QMC2 file: {error}")))?
-        .len();
-    let mut buffer = vec![0_u8; QMC2_FILE_CHUNK_SIZE];
-    let mut offset = 0_u64;
-    while offset < file_len {
-        let count = (file_len - offset).min(buffer.len() as u64) as usize;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|error| napi::Error::from_reason(format!("seek QMC2 file: {error}")))?;
-        file.read_exact(&mut buffer[..count])
-            .map_err(|error| napi::Error::from_reason(format!("read QMC2 file: {error}")))?;
-        let plain = decryptor.decrypt(&buffer[..count], offset);
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|error| napi::Error::from_reason(format!("seek QMC2 output: {error}")))?;
-        file.write_all(&plain)
-            .map_err(|error| napi::Error::from_reason(format!("write QMC2 file: {error}")))?;
-        offset += count as u64;
-    }
-    file.flush()
-        .map_err(|error| napi::Error::from_reason(format!("flush QMC2 file: {error}")))?;
-    Ok(true)
+    let final_path = PathBuf::from(&path);
+    // 任一步失败都返回 false：临时文件由 replace_file_atomically 的 guard 删掉，
+    // 原文件一个字节都不动，TS 回退路径还能再试一次。
+    let outcome = download::replace_file_atomically(
+        &final_path,
+        |file| {
+            let mut source = OpenOptions::new().read(true).open(&final_path).map_err(|error| {
+                AuroraError::download(&final_path, format!("打开 QMC2 文件失败：{error}"))
+            })?;
+            let file_len = source
+                .metadata()
+                .map_err(|error| {
+                    AuroraError::download(&final_path, format!("读取 QMC2 文件大小失败：{error}"))
+                })?
+                .len();
+            let mut buffer = vec![0_u8; QMC2_FILE_CHUNK_SIZE];
+            let mut offset = 0_u64;
+            while offset < file_len {
+                let count = (file_len - offset).min(buffer.len() as u64) as usize;
+                source.read_exact(&mut buffer[..count]).map_err(|error| {
+                    AuroraError::download(&final_path, format!("读取 QMC2 文件失败：{error}"))
+                })?;
+                // 每块按绝对偏移解密，map 与 RC4 两种流才能和 HTTP 路径对齐。
+                let plain = decryptor.decrypt(&buffer[..count], offset);
+                file.write_all(&plain).map_err(|error| {
+                    AuroraError::download(&final_path, format!("写入解密结果失败：{error}"))
+                })?;
+                offset += count as u64;
+            }
+            Ok(())
+        },
+        |temp_path| {
+            let mut head = [0_u8; 4];
+            let read = File::open(temp_path)
+                .and_then(|mut file| file.read(&mut head))
+                .map_err(|error| {
+                    AuroraError::download(&final_path, format!("读取解密结果失败：{error}"))
+                })?;
+            if download::looks_like_audio_head(&head[..read]) {
+                Ok(())
+            } else {
+                Err(AuroraError::download(
+                    &final_path,
+                    "解密结果不是可识别的音频容器（ekey 可能不正确），已保留原始文件",
+                ))
+            }
+        },
+    );
+    Ok(outcome.is_ok())
 }
 
 fn to_napi_error(error: AuroraError) -> napi::Error {
@@ -1599,6 +2005,23 @@ pub fn network_build_headers(
     serde_json::to_string(&headers).map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
+#[napi(object)]
+pub struct NativeContentRange {
+    pub start: f64,
+    pub end: f64,
+    pub total: f64,
+}
+
+/// Parse inclusive offsets from a bounded partial-response header.
+#[napi]
+pub fn network_parse_content_range(header: String) -> Option<NativeContentRange> {
+    network::parse_content_range(&header).map(|range| NativeContentRange {
+        start: range.start as f64,
+        end: range.end as f64,
+        total: range.total as f64,
+    })
+}
+
 /// Plan network stream chunk ranges.
 #[napi]
 pub fn network_plan_stream_range(
@@ -1642,6 +2065,15 @@ pub fn lyrics_compute_syllable_progress(
 }
 
 /// Render structured desktop lyric frame with progress, color palette, and typography.
+///
+/// `weight` / `shadow_opacity` / `stroke_width` 以前在这里写死 600 / 0.72 / 2，
+/// 渲染层想改字重、阴影或描边就只能改 Rust 重编译，等于这三个值对 JS 不可见。
+/// 现在由调用方传：默认语义仍是 600（CSS font-weight 常规档）、
+/// 0.72（阴影不透明度 0..1）、2（描边像素 0..12），越界值由
+/// `compute_desktop_lyric_appearance` 统一 clamp。
+// 12 个参数就是 JS 侧 lyricsRenderDesktopFrame(...) 的实参表，#[napi] 按位置逐一映射；
+// 改成对象或结构体会直接改掉渲染层的调用契约。
+#[allow(clippy::too_many_arguments)]
 #[napi]
 pub fn lyrics_render_desktop_frame(
     main_line: String,
@@ -1653,13 +2085,16 @@ pub fn lyrics_render_desktop_frame(
     text_opacity: f64,
     font_size: u32,
     is_playing: bool,
+    weight: u32,
+    shadow_opacity: f64,
+    stroke_width: u32,
 ) -> napi::Result<String> {
     let appearance = lyrics::compute_desktop_lyric_appearance(
         bg_opacity,
         text_opacity,
-        600,
-        0.72,
-        2,
+        weight,
+        shadow_opacity,
+        stroke_width,
     );
     let frame = lyrics::render_desktop_lyric_frame(
         &main_line,
@@ -1770,4 +2205,166 @@ pub fn download_select_alternative_candidate(
     candidates_json: String,
 ) -> napi::Result<Option<String>> {
     Ok(download::select_alternative_candidate(&target_title, &candidates_json))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::thread;
+    use std::time::Duration;
+
+    fn seq_table(keys: &[&str]) -> SeqTable<String, &'static str> {
+        let mut table = SeqTable::new();
+        for key in keys {
+            table.insert((*key).to_string(), "idle");
+        }
+        table
+    }
+
+    fn keys_of(table: &SeqTable<String, &'static str>) -> Vec<String> {
+        let mut keys: Vec<String> = table.entries.keys().cloned().collect();
+        keys.sort();
+        keys
+    }
+
+    #[test]
+    fn seq_table_evicts_oldest_first_not_hash_order() {
+        let mut table = seq_table(&["d", "a", "c", "b"]);
+        // Creation order is d, a, c, b; hash order for these keys is arbitrary
+        // and differs between runs, which is exactly the bug this replaces.
+        table.evict_one(|_| false);
+        assert!(!table.contains_key(&"d".to_string()));
+        assert_eq!(table.len(), 3);
+
+        table.evict_one(|_| false);
+        assert!(!table.contains_key(&"a".to_string()));
+        assert_eq!(keys_of(&table), vec!["b".to_string(), "c".to_string()]);
+    }
+
+    #[test]
+    fn seq_table_keeps_creation_position_when_a_key_is_reinserted() {
+        let mut table = seq_table(&["first", "second"]);
+        table.insert("first".to_string(), "idle");
+        table.evict_one(|_| false);
+        // Re-inserting must not make an old handle look newly created.
+        assert!(!table.contains_key(&"first".to_string()));
+        assert!(table.contains_key(&"second".to_string()));
+    }
+
+    #[test]
+    fn seq_table_skips_entries_that_are_in_use() {
+        let mut table = seq_table(&["oldest", "middle", "newest"]);
+        table.insert("oldest".to_string(), "busy");
+        table.evict_one(|value| *value == "busy");
+        // The busy entry is skipped; the next-oldest idle one goes instead.
+        assert!(table.contains_key(&"oldest".to_string()));
+        assert!(!table.contains_key(&"middle".to_string()));
+        assert!(table.contains_key(&"newest".to_string()));
+    }
+
+    #[test]
+    fn seq_table_evicts_earliest_created_when_every_entry_is_in_use() {
+        let mut table = seq_table(&["a", "b", "c"]);
+        table.evict_one(|_| true);
+        // Forced eviction still has to be deterministic.
+        assert!(!table.contains_key(&"a".to_string()));
+        assert!(table.contains_key(&"b".to_string()));
+        assert!(table.contains_key(&"c".to_string()));
+    }
+
+    fn build_wav_bytes(sample_count: usize) -> Vec<u8> {
+        let data_len = sample_count * 2;
+        let riff_len = 36 + data_len;
+        let mut bytes = Vec::with_capacity(44 + data_len);
+
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&(riff_len as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&2u16.to_le_bytes());
+        bytes.extend_from_slice(&44100u32.to_le_bytes());
+        bytes.extend_from_slice(&176400u32.to_le_bytes());
+        bytes.extend_from_slice(&4u16.to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
+
+        for i in 0..sample_count {
+            let sample = ((i as f64 / 20.0).sin() * 12000.0) as i16;
+            bytes.extend_from_slice(&sample.to_le_bytes());
+        }
+
+        bytes
+    }
+
+    /// Block until `sink_id` reports `Playing`, so the eviction below races no
+    /// thread. The clip is long enough that playback cannot finish first.
+    fn wait_until_playing(sink_id: &str) {
+        for _ in 0..300 {
+            let status = {
+                let sinks = audio_sinks().lock().expect("audio sink map lock");
+                sinks.get(&sink_id.to_string()).map(|s| s.snapshot().status)
+            };
+            if status == Some(NativeSinkStatus::Playing) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(10));
+        }
+        panic!("sink {sink_id} never reached Playing");
+    }
+
+    #[test]
+    fn audio_sink_eviction_never_evicts_the_sink_that_is_playing() {
+        // Six seconds of 44.1 kHz stereo: far longer than the poll below, so a
+        // sink observed `Playing` is still playing when the eviction runs.
+        let wav_data = build_wav_bytes(44_100 * 2 * 6);
+        let cache_id = "evict-test-cache";
+        let mut cache = StreamCache::new(cache_id, 8 * 1024 * 1024, None);
+        cache.set_total_length(wav_data.len() as u64);
+        cache
+            .write_chunk(0, &wav_data)
+            .expect("cache write must succeed");
+        {
+            let mut caches = stream_caches().lock().expect("cache map lock");
+            caches.insert(cache_id.to_string(), Arc::new(Mutex::new(cache)));
+        }
+
+        for index in 0..MAX_AUDIO_SINKS {
+            let sink_id = format!("evict-{index}");
+            audio_sink_create(
+                sink_id,
+                cache_id.to_string(),
+                Some("wav".to_string()),
+                Some("audio/wav".to_string()),
+                None,
+                Some(true),
+            )
+            .expect("sink creation must succeed");
+        }
+
+        // The oldest entry is the one the hash-order eviction used to reach
+        // first. Start it playing, then overflow the table.
+        audio_sink_play("evict-0".to_string()).expect("play must succeed");
+        wait_until_playing("evict-0");
+
+        audio_sink_create(
+            "evict-overflow".to_string(),
+            cache_id.to_string(),
+            Some("wav".to_string()),
+            Some("audio/wav".to_string()),
+            None,
+            Some(true),
+        )
+        .expect("overflowing sink creation must succeed");
+
+        let sinks = audio_sinks().lock().expect("audio sink map lock");
+        assert_eq!(sinks.len(), MAX_AUDIO_SINKS);
+        let playing = sinks
+            .get(&"evict-0".to_string())
+            .expect("the playing sink must survive eviction");
+        assert_eq!(playing.snapshot().status, NativeSinkStatus::Playing);
+        assert!(sinks.contains_key(&"evict-overflow".to_string()));
+        // The victim is the oldest *idle* handle, never the playing one.
+        assert!(!sinks.contains_key(&"evict-1".to_string()));
+    }
 }
