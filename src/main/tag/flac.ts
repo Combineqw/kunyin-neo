@@ -7,7 +7,6 @@
 import { createReadStream, createWriteStream, existsSync } from 'node:fs'
 import { open, rename, unlink } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
-import type { Writable } from 'node:stream'
 import type { FileHandle } from 'node:fs/promises'
 import type { MusicMeta } from './meta'
 import { parseImage, parseImageFile } from './image'
@@ -149,16 +148,11 @@ export async function writeFlac(filePath: string, meta: MusicMeta): Promise<void
 
   const tempFile = `${filePath}.lxmtemp`
   const fh = await open(filePath, 'r')
-  let openStream: ReturnType<typeof createWriteStream> | null = null
   try {
     const marker = Buffer.alloc(4)
     if ((await fh.read(marker, 0, 4, 0)).bytesRead < 4) throw new Error('Not a valid FLAC file')
     if (marker.toString('latin1') !== 'fLaC') throw new Error('Not a valid FLAC file')
     const { size: fileSize } = await fh.stat()
-
-    const out = createWriteStream(tempFile)
-    openStream = out
-    out.write(marker)
 
     // 先把 metadata 块整体读进内存再决定怎么写：PICTURE 要按 pictureType 匹配、
     // VORBIS_COMMENT 要落在读侧最终生效的那一块，不看清全部块就没法判断替换哪一块。
@@ -211,24 +205,26 @@ export async function writeFlac(filePath: string, meta: MusicMeta): Promise<void
     if (vorbisIndex < 0) kept.push({ type: MDB_TYPE_VORBIS_COMMENT, payload: vorbis })
     if (picture && pictureIndex < 0) kept.push({ type: MDB_TYPE_PICTURE, payload: picture })
 
-    for (let i = 0; i < kept.length; i++) {
-      writeBlock(out, kept[i].type, kept[i].payload, i === kept.length - 1)
-    }
-
-    // 音频帧流式复制
-    await pipeline(createReadStream(filePath, { start: audioOffset }), out)
-    openStream = null
+    const headers = kept.map((block, i) =>
+      buildBlockHeader(block.type, block.payload.length, i === kept.length - 1)
+    )
+    await pipeline(
+      async function* ({ signal }: { signal?: AbortSignal } = {}) {
+        yield marker
+        for (let i = 0; i < kept.length; i++) {
+          yield headers[i]
+          yield kept[i].payload
+        }
+        yield* createReadStream(filePath, { start: audioOffset, signal })
+      },
+      createWriteStream(tempFile)
+    )
 
     // Windows 不允许在仍有读句柄时替换源文件；关闭后再执行原子替换。
     await fh.close()
 
     await replaceWithBackup(filePath, tempFile)
   } catch (e) {
-    // 异常路径上写流可能还开着：Windows 上句柄没释放就删不掉临时文件。
-    if (openStream && !openStream.closed) {
-      openStream.destroy()
-      await new Promise<void>((resolve) => openStream!.once('close', () => resolve()))
-    }
     // 正式文件已经不存在时，临时文件是唯一完整副本，绝不能删。
     if (existsSync(filePath)) await unlink(tempFile).catch(() => {})
     throw e
@@ -237,17 +233,16 @@ export async function writeFlac(filePath: string, meta: MusicMeta): Promise<void
   }
 }
 
-function writeBlock(out: Writable, type: number, payload: Buffer, isLast: boolean): void {
+function buildBlockHeader(type: number, length: number, isLast: boolean): Buffer {
   // 块长只有 24 位：超出的高位被静默丢弃，写出的块与内存里的 payload 长度对不上，
   // 播放器会按错位的边界解析后面的块，整份 FLAC 直接报废。
-  if (payload.length > 0xffffff) {
-    throw new Error(`FLAC 元数据块最大 16MiB，当前 ${payload.length} 字节，已中止写入`)
+  if (length > 0xffffff) {
+    throw new Error(`FLAC 元数据块最大 16MiB，当前 ${length} 字节，已中止写入`)
   }
   const header = Buffer.alloc(4)
   header[0] = (type & 0x7f) | (isLast ? 0x80 : 0)
-  header[1] = (payload.length >>> 16) & 0xff
-  header[2] = (payload.length >>> 8) & 0xff
-  header[3] = payload.length & 0xff
-  out.write(header)
-  out.write(payload)
+  header[1] = (length >>> 16) & 0xff
+  header[2] = (length >>> 8) & 0xff
+  header[3] = length & 0xff
+  return header
 }

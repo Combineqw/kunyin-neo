@@ -462,6 +462,7 @@ try {
     '超过 16MiB 的 PICTURE 必须抛错'
   )
   assert.ok(readFileSync(guardFlac).equals(guardBefore), '抛错后 FLAC 必须原样保留')
+  assert.ok(!existsSync(guardFlac + '.lxmtemp'), '异常路径不能留下临时文件')
   ok('writeFlac：17MiB PICTURE → 抛错，FLAC 未被改写（块长只有 24 位）')
 
   // ogg.ts 用 TS 参数属性，--experimental-strip-types 下 import 即抛错，只能做源码不变量

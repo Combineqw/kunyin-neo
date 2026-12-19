@@ -24,7 +24,9 @@ import {
   type QQMusicItem,
   type UserInfo
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type ProviderSearchOptions } from '../base'
+import { parseSearchTracks } from '../parseSearchTracks'
+import { parseCatalogEntries } from '../parseCatalogEntries'
 import { requestJson } from '../../net/request'
 import { num, parseTrackInfo, stripEm } from './item'
 import { zzcSign } from './sign'
@@ -32,7 +34,10 @@ import { decodeLegacyLyric, isLyricEmpty, parseTxLyric } from './lyric'
 import {
   nativeParsePlaylistEntry,
   nativeParseAlbumEntry,
-  nativeParseArtistEntry
+  nativeParseArtistEntry,
+  type NativeAlbumEntry,
+  type NativeArtistEntry,
+  type NativePlaylistEntry
 } from '../../native/bridge'
 
 const GUID = '1F70E520B2EAA7D25E11760783C53CA9'
@@ -105,7 +110,12 @@ export class QqProvider extends BaseProvider {
     })
   }
 
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<MusicListResult> {
     // 源码走 musicu.fcg 的 music.search.SearchCgiService（旧 client_search_cp 端点对数据中心 IP 常年空）。
     const req = {
       comm: this.authComm({
@@ -140,12 +150,11 @@ export class QqProvider extends BaseProvider {
     }
     const json = await zzcRequest<any>(req).catch(() => null)
     const data = json?.['music.search.SearchCgiService']?.data ?? json?.req?.data
-    if (!data) return this.emptyList(page, size)
+    if (!data) return this.failedSongSearch(page, size, options)
     const list = asArray<any>(data.body?.song?.list ?? data.body?.item_song)
     const seen = new Set<number>()
-    const result = list
-      .map((x: any) => parseTrackInfo(x))
-      .filter((x: any): x is QQMusicItem => !!x && !seen.has(x.id) && (seen.add(x.id), true))
+    const items = await parseSearchTracks('qq', list, parseTrackInfo)
+    const result = items.filter((item) => !seen.has(item.id) && (seen.add(item.id), true))
     const hasNext = num(data.meta?.nextpage, -1) > page
     return { source: 'qq', hasNext, page, size, result }
   }
@@ -182,7 +191,12 @@ export class QqProvider extends BaseProvider {
       .filter((x: any): x is string => !!x)
   }
 
-  async searchAlbum(keyword: string, page = 0, size = 20): Promise<AlbumSearchResult> {
+  async searchAlbum(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<AlbumSearchResult> {
     const req = {
       comm: this.authComm({
         _channelid: '0',
@@ -215,15 +229,23 @@ export class QqProvider extends BaseProvider {
     }
     const json = await zzcRequest<any>(req).catch(() => null)
     const data = json?.['music.search.SearchCgiService']?.data
-    if (!data) return this.emptyPage(page, size)
+    if (!data) return this.failedCatalogSearch('专辑', page, size, options)
     const total = num(data.meta?.sum, 0)
-    const result = (data.body?.album?.list ?? [])
-      .map((a: any) => this.parseAlbumEntry(a))
-      .filter((x: any): x is AlbumInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'qq',
+      'album',
+      data.body?.album?.list ?? [],
+      (row, native) => this.parseAlbumEntry(row, native)
+    )
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }
   }
 
-  async searchArtist(keyword: string, page = 0, size = 20): Promise<ArtistSearchResult> {
+  async searchArtist(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<ArtistSearchResult> {
     const req = {
       comm: this.authComm({
         _channelid: '0',
@@ -251,11 +273,14 @@ export class QqProvider extends BaseProvider {
     }
     const json = await zzcRequest<any>(req).catch(() => null)
     const data = json?.['music.search.SearchCgiService']?.data
-    if (!data) return this.emptyPage(page, size)
+    if (!data) return this.failedCatalogSearch('歌手', page, size, options)
     const total = num(data.meta?.sum, 0)
-    const result = (data.body?.singer?.list ?? [])
-      .map((a: any) => this.parseSingerEntry(a))
-      .filter((x: any): x is ArtistInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'qq',
+      'artist',
+      data.body?.singer?.list ?? [],
+      (row, native) => this.parseSingerEntry(row, native)
+    )
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -285,13 +310,16 @@ export class QqProvider extends BaseProvider {
         }
       }
     }
-    const json = await zzcRequest<any>(req).catch(() => null)
+    const json = await zzcRequest<any>(req)
     const data = json?.['music.search.SearchCgiService']?.data
-    if (!data) return this.emptyPage(page, size)
+    if (!data) throw new Error('QQ 音乐歌单目录暂不可用')
     const total = num(data.meta?.sum, 0)
-    const result = asArray<any>(data.body?.songlist?.list ?? data.body?.songlist)
-      .map((pl: any) => this.parsePlaylistEntry(pl))
-      .filter((x: any): x is PlayListInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'qq',
+      'playlist',
+      asArray<any>(data.body?.songlist?.list ?? data.body?.songlist),
+      (row, native) => this.parsePlaylistEntry(row, native)
+    )
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -358,9 +386,8 @@ export class QqProvider extends BaseProvider {
     if (!data) return this.emptyList(page, size)
     const total = num(data.total_song_num ?? data.songnum, 0)
     const seen = new Set<number>()
-    const result = (data.songlist ?? [])
-      .map((s: any) => parseTrackInfo(s))
-      .filter((x: any): x is QQMusicItem => !!x && !seen.has(x.id) && (seen.add(x.id), true))
+    const items = await parseSearchTracks('qq', data.songlist ?? [], parseTrackInfo)
+    const result = items.filter((item) => !seen.has(item.id) && (seen.add(item.id), true))
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -384,9 +411,11 @@ export class QqProvider extends BaseProvider {
   async getAlbumSongs(albumMid: string): Promise<MusicListResult> {
     const json = await this.fetchAlbumPayload(albumMid)
     const list = json?.req_2?.data?.songList ?? []
-    const result = list
-      .map((el: any) => parseTrackInfo(el.songInfo))
-      .filter((x: any): x is QQMusicItem => !!x)
+    const result = await parseSearchTracks(
+      'qq',
+      asArray<any>(list).map((entry) => entry?.songInfo),
+      parseTrackInfo
+    )
     return { source: 'qq', hasNext: false, page: 0, size: result.length, result }
   }
 
@@ -546,9 +575,11 @@ export class QqProvider extends BaseProvider {
     const data = json?.req_0?.data
     if (!data) return this.emptyList(page, size)
     const total = num(data.totalNum, 0)
-    const result = (data.songList ?? [])
-      .map((s: any) => parseTrackInfo(s.songInfo))
-      .filter((x: any): x is QQMusicItem => !!x)
+    const result = await parseSearchTracks(
+      'qq',
+      asArray<any>(data.songList).map((entry) => entry?.songInfo),
+      parseTrackInfo
+    )
     return { source: 'qq', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -806,10 +837,10 @@ export class QqProvider extends BaseProvider {
     return zzcRequest<any>(req).catch(() => null)
   }
 
-  private parseAlbumEntry(o: any): AlbumInfoResult | null {
+  private parseAlbumEntry(o: any, nativeEntry?: NativeAlbumEntry | null): AlbumInfoResult | null {
     const mid = o.albumMID
     if (!mid) return null
-    const rustParsed = nativeParseAlbumEntry('qq', o)
+    const rustParsed = nativeEntry === undefined ? nativeParseAlbumEntry('qq', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'qq',
@@ -833,10 +864,13 @@ export class QqProvider extends BaseProvider {
     }
   }
 
-  private parseSingerEntry(o: any): ArtistInfoResult | null {
+  private parseSingerEntry(
+    o: any,
+    nativeEntry?: NativeArtistEntry | null
+  ): ArtistInfoResult | null {
     const mid = o.singerMID
     if (!mid) return null
-    const rustParsed = nativeParseArtistEntry('qq', o)
+    const rustParsed = nativeEntry === undefined ? nativeParseArtistEntry('qq', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'qq',
@@ -857,11 +891,14 @@ export class QqProvider extends BaseProvider {
     }
   }
 
-  private parsePlaylistEntry(o: any): PlayListInfoResult | null {
+  private parsePlaylistEntry(
+    o: any,
+    nativeEntry?: NativePlaylistEntry | null
+  ): PlayListInfoResult | null {
     const id = o.dissid ?? o.tid ?? o.dirid ?? o.id
     const name = stripEm(o.dissname ?? o.title ?? o.dirname ?? o.dirName ?? '')
     if (id == null || !name) return null
-    const rustParsed = nativeParsePlaylistEntry('qq', o)
+    const rustParsed = nativeEntry === undefined ? nativeParsePlaylistEntry('qq', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'qq',

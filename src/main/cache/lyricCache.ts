@@ -41,7 +41,7 @@ export function setCachedLyric(item: MusicItem, lyric: Lyric): void {
 
 /** 与 player/enrich 同口径：主歌词为空即视为「没词」 */
 function hasMainLyric(lyric: Lyric): boolean {
-  return !!(lyric.char.trim() || lyric.lrc.trim())
+  return !!(lyric.ttml?.trim() || lyric.char.trim() || lyric.lrc.trim())
 }
 
 /**

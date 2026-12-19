@@ -4,7 +4,14 @@
  */
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import type { LocalPlaylist, MusicItem } from '@common'
+import {
+  getMusicItemCollectionKey as keyOf,
+  type LocalPlaylist,
+  type MusicItem,
+  type PlaylistPage,
+  type PlaylistPageOptions,
+  type PlaylistTrackReplacementResult
+} from '@common'
 import { usePlayerStore } from './player'
 
 /**
@@ -20,32 +27,57 @@ export const useLibraryStore = defineStore('library', () => {
   const playlists = ref<LocalPlaylist[]>([])
   /** 收藏歌曲的 uniqueKey 集合（`id_type`），用于按钮态快速判定 */
   const favoriteKeys = ref<Set<string>>(new Set())
+  let playlistLoad: Promise<void> | undefined
+  let playlistLoadSequence = 0
+  let appliedPlaylistLoad = 0
+  let favoriteLoadSequence = 0
 
-  function keyOf(item: MusicItem): string {
-    return `${item.id}_${item.type}`
-  }
   /** contextBridge 无法克隆 Pinia 响应式 Proxy，过 IPC 前转普通对象 */
   function plain(item: MusicItem): MusicItem {
     return JSON.parse(JSON.stringify(item)) as MusicItem
   }
 
-  async function loadPlaylists(): Promise<void> {
-    playlists.value = await window.api.library.playlists()
+  function loadPlaylists(): Promise<void> {
+    const sequence = ++playlistLoadSequence
+    const request = window.api.library.playlists()
+      .then((items) => {
+        if (sequence <= appliedPlaylistLoad) return
+        appliedPlaylistLoad = sequence
+        playlists.value = items
+      })
+      .finally(() => {
+        if (playlistLoad === request) playlistLoad = undefined
+      })
+    playlistLoad = request
+    return request
   }
 
-  /** 拉取「我的收藏」全部歌曲并重建 favoriteKeys（用于列表按钮态） */
+  function ensurePlaylistsLoaded(): Promise<void> {
+    return playlistLoad ?? (appliedPlaylistLoad ? Promise.resolve() : loadPlaylists())
+  }
+
+  /** 按收藏键刷新按钮态，旧桥接层仍可读取完整歌单。 */
   async function refreshFavorites(): Promise<void> {
+    const sequence = ++favoriteLoadSequence
+    const api = window.api.library
+    const keys = api.favoriteKeys ? await api.favoriteKeys() : await readFavoriteSongs()
+    if (sequence === favoriteLoadSequence) favoriteKeys.value = new Set(keys)
+  }
+
+  async function readFavoriteSongs(): Promise<string[]> {
     const fav = playlists.value.find((p) => p.systemKind === 'favorites')
-    if (!fav) {
-      favoriteKeys.value = new Set()
-      return
-    }
+    if (!fav) return []
     const songs = await window.api.library.playlistSongs(fav.id)
-    favoriteKeys.value = new Set(songs.map(keyOf))
+    return songs.filter((item) => item != null).map(keyOf)
   }
 
   async function refresh(): Promise<void> {
-    await loadPlaylists()
+    const playlists = loadPlaylists()
+    if (window.api.library.favoriteKeys) {
+      await Promise.all([playlists, refreshFavorites()])
+      return
+    }
+    await playlists
     await refreshFavorites()
   }
 
@@ -55,6 +87,7 @@ export const useLibraryStore = defineStore('library', () => {
 
   async function toggleFavorite(item: MusicItem): Promise<boolean> {
     const now = await window.api.library.toggleFavorite(plain(item))
+    ++favoriteLoadSequence
     // 乐观更新本地集合（广播回来会再校准）
     const k = keyOf(item)
     const next = new Set(favoriteKeys.value)
@@ -92,6 +125,10 @@ export const useLibraryStore = defineStore('library', () => {
     await window.api.library.addToPlaylist(playlistId, plain(item))
   }
 
+  async function addToPlaylistBatch(playlistId: number, items: MusicItem[]): Promise<void> {
+    await window.api.library.addToPlaylistBatch(playlistId, items.map(plain))
+  }
+
   async function removeFromPlaylist(playlistId: number, item: MusicItem): Promise<void> {
     await window.api.library.removeFromPlaylist(playlistId, plain(item))
     // 删除歌单条目 ≠ 删除曲库歌曲：歌本身还在，正在播放的上下文不该被打断。
@@ -101,17 +138,52 @@ export const useLibraryStore = defineStore('library', () => {
     // 代价：队列里保留这条歌单引用直到下次进入该歌单；换来的是播放不被破坏。
   }
 
+  async function replacePlaylistTrack(
+    playlistId: number,
+    item: MusicItem,
+    replacement: MusicItem
+  ): Promise<PlaylistTrackReplacementResult> {
+    return window.api.library.replacePlaylistTrack(playlistId, plain(item), plain(replacement))
+  }
+
   async function playlistSongs(playlistId: number): Promise<MusicItem[]> {
     return window.api.library.playlistSongs(playlistId)
   }
 
+  async function playlistPage(
+    playlistId: number,
+    options: PlaylistPageOptions
+  ): Promise<PlaylistPage> {
+    // Keep the original list operation available for older preload APIs.
+    if (!window.api.library.playlistPage) {
+      const songs = await playlistSongs(playlistId)
+      const words = options.query.trim().toLowerCase().split(/\s+/).filter(Boolean)
+      const filtered = songs.filter((item) =>
+        words.every((word) =>
+          [item.title, item.artist, item.album].some((field) => field?.toLowerCase().includes(word))
+        )
+      )
+      const locateKey = options.locate && keyOf(options.locate)
+      const position = locateKey
+        ? filtered.findIndex((item) => keyOf(item) === locateKey)
+        : -1
+      return {
+        songs: filtered.slice(options.offset, options.offset + options.limit),
+        total: filtered.length,
+        position: position < 0 ? null : position,
+        revision: 0
+      }
+    }
+    return window.api.library.playlistPage(playlistId, options)
+  }
+
   /**
    * 曲库变更刷新的合并定时器。
-   * 主进程 notifyChange 逐条广播，批量加歌（ListAddDialog / 每日推荐）会连着来几十次；
-   * 每次 refresh 都要 loadPlaylists + 拉全部收藏歌重建 Set，逐条跑等于几十倍浪费。
+   * 连续操作可以发来多条通知，合并歌单列表和收藏索引的刷新。
    */
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   function scheduleRefresh(): void {
+    ++favoriteLoadSequence
     if (refreshTimer) clearTimeout(refreshTimer)
     refreshTimer = setTimeout(() => {
       refreshTimer = null
@@ -124,6 +196,7 @@ export const useLibraryStore = defineStore('library', () => {
     const off = window.api.library.onChange(() => scheduleRefresh())
     return () => {
       off()
+      ++favoriteLoadSequence
       // 取消订阅后不能再有定时器把已卸载界面的刷新跑起来。
       if (refreshTimer) {
         clearTimeout(refreshTimer)
@@ -137,6 +210,7 @@ export const useLibraryStore = defineStore('library', () => {
     favoriteKeys,
     refresh,
     loadPlaylists,
+    ensurePlaylistsLoaded,
     refreshFavorites,
     isFavorite,
     toggleFavorite,
@@ -145,8 +219,11 @@ export const useLibraryStore = defineStore('library', () => {
     renamePlaylist,
     movePlaylist,
     addToPlaylist,
+    addToPlaylistBatch,
     removeFromPlaylist,
+    replacePlaylistTrack,
     playlistSongs,
+    playlistPage,
     subscribe
   }
 })

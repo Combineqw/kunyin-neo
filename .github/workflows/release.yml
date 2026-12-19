@@ -48,6 +48,18 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Windows Rust build dependencies
+        if: runner.os == 'Windows'
+        run: npm ci --prefix crates/aurora-native --no-audit --no-fund
+
+      - name: Build Windows x64 Rust module
+        if: runner.os == 'Windows'
+        run: npm run native:build
+
+      - name: Check Windows x64 Rust module
+        if: runner.os == 'Windows'
+        run: node -e "require('./crates/aurora-native/aurora-native.win32-x64-msvc.node')"
+
       - name: Build renderer & main
         run: npm run build
 

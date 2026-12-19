@@ -4,7 +4,9 @@
  * 试听列表 ↔ defaultList，我的收藏 ↔ loveList，其它自建歌单 ↔ userList[*].list。
  * 只同步用户自建歌单（remoteSource 空）与已被 LX 关联的歌单（remoteSource=='lx'）。
  */
-import { getMusicItemKey, type MusicItem } from '@common'
+import { getMusicItemKey, getZeroIdKugouHash, type MusicItem } from '@common'
+import { getMusicItemStorageId } from '../../store/song-storage'
+import { runLibraryWrite } from '../../store/library-write-queue'
 import * as store from '../../store/library'
 import { SyncProtocol } from './protocol'
 import { md5OfListData } from './crypto'
@@ -66,36 +68,46 @@ export class SyncListBridge {
       [SyncProtocol.FEATURE_LIST]: SyncProtocol.FEATURE_VERSION_LIST
     }))
 
-    rpc.register('list_sync_get_md5', () => {
-      const md5 = md5OfListData(this.buildListData())
-      this.pendingHandshakeMd5 = md5
-      return md5
-    })
-    rpc.register('list_sync_get_list_data', () => {
-      this.handshakeListDataSent = true
-      const data = this.buildListData()
-      this.pendingHandshakeMd5 = md5OfListData(data)
-      return data
-    })
-    rpc.register('list_sync_set_list_data', (args) => {
-      const payload = args[0]
-      if (!payload || typeof payload !== 'object') {
-        throw new Error('list_sync_set_list_data: missing payload')
-      }
-      this.applyListData(
-        payload as Json,
-        this.initialSyncActive ? this.shouldRemoveMissingOnListData() : true
-      )
-      this.lastSyncedMd5 = md5OfListData(this.buildListData())
-      return null
-    })
+    rpc.register('list_sync_get_md5', () =>
+      runLibraryWrite(() => {
+        const md5 = md5OfListData(this.buildListData())
+        this.pendingHandshakeMd5 = md5
+        return md5
+      })
+    )
+    rpc.register('list_sync_get_list_data', () =>
+      runLibraryWrite(() => {
+        this.handshakeListDataSent = true
+        const data = this.buildListData()
+        this.pendingHandshakeMd5 = md5OfListData(data)
+        return data
+      })
+    )
+    rpc.register('list_sync_set_list_data', (args) =>
+      runLibraryWrite(() => {
+        if (this.activeRpc !== rpc) return null
+        const payload = args[0]
+        if (!payload || typeof payload !== 'object') {
+          throw new Error('list_sync_set_list_data: missing payload')
+        }
+        this.applyListData(
+          payload as Json,
+          this.initialSyncActive ? this.shouldRemoveMissingOnListData() : true
+        )
+        this.lastSyncedMd5 = md5OfListData(this.buildListData())
+        return null
+      })
+    )
     rpc.register('list_sync_get_sync_mode', () => this.resolveMode())
 
-    rpc.register('onListSyncAction', (args) => {
-      const action = args[0]
-      if (action && typeof action === 'object') this.handleSyncAction(action as Json)
-      return null
-    })
+    rpc.register('onListSyncAction', (args) =>
+      runLibraryWrite(() => {
+        if (this.activeRpc !== rpc) return null
+        const action = args[0]
+        if (action && typeof action === 'object') this.handleSyncAction(action as Json)
+        return null
+      })
+    )
 
     rpc.register('list_sync_finished', () => {
       void this.markHandshakeFinished(500)
@@ -178,11 +190,15 @@ export class SyncListBridge {
       this.pendingLocalPush = true
       return
     }
-    const payload = this.buildListData()
-    const md5 = md5OfListData(payload)
-    if (!force && md5 === this.lastSyncedMd5) return
     try {
+      const payload = await runLibraryWrite(() =>
+        this.activeRpc === rpc ? this.buildListData() : null
+      )
+      if (!payload || this.activeRpc !== rpc) return
+      const md5 = md5OfListData(payload)
+      if (!force && md5 === this.lastSyncedMd5) return
       await rpc.call('onListSyncAction', { action: 'list_data_overwrite', data: payload })
+      if (this.activeRpc !== rpc) return
       this.lastSyncedMd5 = md5
       this.retryAttempts = 0
       if (this.retryTimer) {
@@ -190,6 +206,7 @@ export class SyncListBridge {
         this.retryTimer = null
       }
     } catch {
+      if (this.activeRpc !== rpc) return
       // 只置 pendingLocalPush 是不够的：它唯一的消费点是 scheduleReadyFlush，
       // 只在 listReady 由假转真那一次发生。listReady 已为真时再没人接，这次本地
       // 变更就永久丢了，直到用户又改一次歌单。这里自己排一个带退避的重试。
@@ -220,7 +237,10 @@ export class SyncListBridge {
       this.scheduleReadyFlush(delayReadyMs, false)
       return
     }
-    const current = md5OfListData(this.buildListData())
+    const rpc = this.activeRpc
+    const data = await runLibraryWrite(() => (this.activeRpc === rpc ? this.buildListData() : null))
+    if (!data || this.activeRpc !== rpc) return
+    const current = md5OfListData(data)
     const pending = this.pendingHandshakeMd5
     const localListWasAccepted =
       this.handshakeListDataSent && pending != null && current === pending
@@ -340,29 +360,30 @@ export class SyncListBridge {
     return this.resolveMode() === 'overwrite_remote_local'
   }
 
+  /** Remote full-list updates carry ordering as well as membership. */
   private replacePlaylist(pid: number, lxSongs: Json[], removeMissing: boolean): void {
     const existing = new Map<string, MusicItem>()
     for (const { songJson } of store.queryPlaylistSongsRaw(pid)) {
       const item = safeParse(songJson)
       if (!item) continue
-      existing.set(getMusicItemKey(item), item)
+      existing.set(getSyncSongKey(item), item)
     }
 
     const now = Date.now()
     let pos = 0
     const seen = new Set<string>()
+    const order: { id: number; source: string }[] = []
     for (const el of lxSongs) {
       if (!el || typeof el !== 'object') continue
       const item = songFromJson(el)
       if (!item) continue
-      const key = getMusicItemKey(item)
+      const key = getSyncSongKey(item)
       if (seen.has(key)) continue
       seen.add(key)
-      if (existing.delete(key)) {
-        // 已存在，不调整顺序
-      } else {
+      if (!existing.delete(key)) {
         store.addToPlaylistDirect(pid, JSON.stringify(item), now + pos, pos)
       }
+      order.push({ id: getMusicItemStorageId(item), source: item.type })
       pos++
     }
 
@@ -372,9 +393,10 @@ export class SyncListBridge {
         // 不能因为「列表里没有」就当作远端已删除，否则一次整表覆盖就把本地歌单清空。
         const song = songToJson(item)
         if (song.id == null || song.source == null) continue
-        store.removeFromPlaylistDirect(pid, item.id, item.type)
+        store.removeFromPlaylistDirect(pid, getMusicItemStorageId(item), item.type)
       }
     }
+    store.reorderPlaylistDirect(pid, order)
   }
 
   // ─── Action 处理 ───
@@ -498,7 +520,7 @@ export class SyncListBridge {
       const lxId = typeof el === 'string' ? el : undefined
       if (!lxId) continue
       const item = idToLocal.get(lxId)
-      if (item) store.removeFromPlaylistDirect(pid, item.id, item.type)
+      if (item) store.removeFromPlaylistDirect(pid, getMusicItemStorageId(item), item.type)
     }
   }
 
@@ -532,8 +554,9 @@ export class SyncListBridge {
       if (!old) continue
       const updated = songFromJson(el)
       if (!updated) continue
-      const pos = this.currentPosition(pid, old.id, old.type)
-      store.removeFromPlaylistDirect(pid, old.id, old.type)
+      const id = getMusicItemStorageId(old)
+      const pos = this.currentPosition(pid, id, old.type)
+      store.removeFromPlaylistDirect(pid, id, old.type)
       if (pos >= 0) store.addToPlaylistDirect(pid, JSON.stringify(updated), Date.now(), pos)
       else store.appendSongDirect(pid, JSON.stringify(updated), Date.now())
     }
@@ -542,7 +565,7 @@ export class SyncListBridge {
   private currentPosition(pid: number, songId: number, source: string): number {
     for (const { songJson, position } of store.queryPlaylistSongsRaw(pid)) {
       const item = safeParse(songJson)
-      if (item && item.id === songId && item.type === source) return position
+      if (item && getMusicItemStorageId(item) === songId && item.type === source) return position
     }
     return -1
   }
@@ -563,7 +586,7 @@ export class SyncListBridge {
       if (!lxId) continue
       const item = byLxId.get(lxId)
       if (!item) continue
-      store.removeFromPlaylistDirect(fromPid, item.id, item.type)
+      store.removeFromPlaylistDirect(fromPid, getMusicItemStorageId(item), item.type)
       store.appendSongDirect(toPid, JSON.stringify(item), now)
     }
   }
@@ -580,7 +603,12 @@ export class SyncListBridge {
       if (!lxId) return
       const item = byLxId.get(lxId)
       if (item) {
-        store.moveSongInPlaylistDirect(pid, item.id, item.type, Math.max(0, position + offset))
+        store.moveSongInPlaylistDirect(
+          pid,
+          getMusicItemStorageId(item),
+          item.type,
+          Math.max(0, position + offset)
+        )
       }
     })
   }
@@ -644,6 +672,11 @@ export class SyncListBridge {
     }
     return map
   }
+}
+
+function getSyncSongKey(item: MusicItem): string {
+  const hash = getZeroIdKugouHash(item)
+  return hash ? `kg_${hash}` : getMusicItemKey(item)
 }
 
 function safeParse(json: string): MusicItem | null {

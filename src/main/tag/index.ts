@@ -59,7 +59,10 @@ export async function writeAudioTags(filePath: string, meta: MusicMeta): Promise
   // image path. Keep the established TypeScript path for `picture` so image
   // parsing and dimensions remain byte-for-byte compatible while the native
   // writer takes over the common metadata-only path.
-  if (!meta.picture && ['.mp3', '.flac', '.ogg', '.opus'].some((ext) => lower.endsWith(ext))) {
+  if (
+    lower.endsWith('.m4a') ||
+    (!meta.picture && ['.mp3', '.flac', '.ogg', '.opus'].some((ext) => lower.endsWith(ext)))
+  ) {
     if (nativeWriteAudioTags(filePath, meta)) return
   }
   if (lower.endsWith('.mp3')) return writeMp3(filePath, meta)
@@ -106,6 +109,11 @@ function fillIfMissing<K extends keyof MusicMeta>(
  */
 export async function fillAudioTags(filePath: string, meta: MusicMeta): Promise<void> {
   const existing = await readAudioTags(filePath)
+  // The M4A writer preserves existing MP4 atoms and can add the first tag.
+  if (existing == null && filePath.toLowerCase().endsWith('.m4a')) {
+    await writeAudioTags(filePath, meta)
+    return
+  }
   // readAudioTags 返回 null 是「读不到」而非「没有标签」：解析异常、扩展名不支持，
   // 或解析器主动放弃（如 ID3 头部畸形）都走这条。此时若当成空对象重建整份标签，
   // 文件原有的歌手/专辑/内嵌歌词/封面会被全部抹掉，故宁可不写。

@@ -87,6 +87,12 @@ function makeRuntime(seed) {
   const sandbox = {
     ...state,
     loadToken: 0,
+    // M107：cyclePlayMode 末尾按原生播放状态决定是否重设无缝接曲预设，沙箱需提供同名模块级状态与函数。
+    nativeAudioActive: false,
+    nativeRemoteSessionId: undefined,
+    armNativeGaplessNext: async () => undefined,
+    playlistSkippedTrack: { value: '' },
+    playlistMediaLoadToken: undefined,
     retriedAfterError: false,
     console,
     JSON,

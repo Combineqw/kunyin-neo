@@ -17,6 +17,9 @@ pub mod provider_qq;
 pub mod provider_wy;
 pub mod remote_audio;
 pub mod credential_store;
+pub mod lx_source;
+pub mod custom_sources;
+pub mod source_window;
 
 pub use theme::{AppleTheme, ThemeMode, AppleColors, AppleMetrics};
 pub use state::{AppState, AppRoute, AppTrack, DspSettings};

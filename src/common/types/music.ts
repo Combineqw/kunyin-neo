@@ -7,7 +7,7 @@
 
 /** 音源标识（反序列化分发用）。注意：与后端 getUrl 的 platform 名不同，映射见 crypto/请求层。
  * `local` 为本地文件（不走任何 Provider / 后端），仅出现在歌单里。 */
-export type MusicSource = 'wy' | 'qq' | 'qqc' | 'kg' | 'kw' | 'joox' | 'local'
+export type MusicSource = 'wy' | 'qq' | 'qqc' | 'kg' | 'kw' | 'joox' | 'am' | 'qs' | 'local'
 
 /** 跨平台统一的音质键 */
 export type QualityId = '128k' | '320k' | 'flac' | 'hires' | 'master' | 'atmos' | 'atmos_plus'
@@ -49,7 +49,7 @@ export interface ReplayGainInfo {
  * 返回 null 表示该歌手无法定位（菜单里就不该给入口）。
  */
 export function getSingerRouteId(singer: Singer, source: MusicSource): string | null {
-  if (source === 'qq') return singer.extra || null
+  if (source === 'qq' || source === 'qs') return singer.extra || null
   return singer.singerId > 0 ? String(singer.singerId) : null
 }
 
@@ -109,6 +109,19 @@ export interface JooxMusicItem extends BaseMusicItem {
   mid?: string
 }
 
+/** Apple Music */
+export interface AppleMusicItem extends BaseMusicItem {
+  type: 'am'
+  previewUrl?: string
+}
+
+/** 汽水音乐。id 是安全数值代理，trackId 保存原始雪花 ID，避免 number 丢失精度。 */
+export interface QsMusicItem extends BaseMusicItem {
+  type: 'qs'
+  trackId: string
+  vid?: string
+}
+
 /** 本地文件（「添加本地歌曲」导入）。id 为文件路径哈希（确定性，重复导入自动去重）。 */
 export interface LocalMusicItem extends BaseMusicItem {
   type: 'local'
@@ -116,10 +129,36 @@ export interface LocalMusicItem extends BaseMusicItem {
 }
 
 export type MusicItem =
-  NeteaseMusicItem | QQMusicItem | KugouMusicItem | KuwoMusicItem | JooxMusicItem | LocalMusicItem
+  | NeteaseMusicItem
+  | QQMusicItem
+  | KugouMusicItem
+  | KuwoMusicItem
+  | JooxMusicItem
+  | AppleMusicItem
+  | QsMusicItem
+  | LocalMusicItem
+
+export type MusicItemIdentity = Pick<MusicItem, 'id' | 'type'> & {
+  hash?: string
+  trackId?: string
+}
+
+/** LX imports can identify a Kugou track by hash alone. */
+export function getZeroIdKugouHash(item: MusicItemIdentity): string | undefined {
+  if (item.type !== 'kg' || item.id !== 0 || typeof item.hash !== 'string') return
+  return item.hash.trim().toLowerCase() || undefined
+}
+
+/** Identity used by playlist membership and favorites. */
+export function getMusicItemCollectionKey(item: MusicItemIdentity): string {
+  const hash = getZeroIdKugouHash(item)
+  if (item.type === 'qs' && item.trackId) return `${item.trackId}_qs`
+  return hash ? `0_kg_${hash}` : `${item.id}_${item.type}`
+}
 
 /** 唯一键：一般为 `type_id`，酷狗优先 `kg_hash`。 */
 export function getMusicItemKey(item: MusicItem): string {
+  if (item.type === 'qs' && item.trackId) return `qs_${item.trackId}`
   if (item.type === 'kg' && item.hash) return `kg_${item.hash}`
   // 酷狗歌词直链重定向目标（RedirectDialog buildKgTarget）没有 hash 且 id 恒为 0，
   // 不区分会让所有此类目标共享 `kg_0` 一个键（歌词缓存互相串）；用 downloadId 区分
@@ -132,6 +171,8 @@ export function getMusicItemKey(item: MusicItem): string {
  * 空串表示无该项。渲染层再交给 music-lyric-kit 解析。
  */
 export interface Lyric {
+  /** 原始 TTML，可用于保留词级时间。 */
+  ttml?: string
   /** 主歌词（LRC / 增强 LRC / YRC 归一化后） */
   lrc: string
   /** 翻译 */

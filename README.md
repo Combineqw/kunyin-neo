@@ -6,7 +6,7 @@
 
 **多平台在线音乐 + 面向发烧友的本地曲库。**
 
-坤音 neo 基于 KunYin Desktop 持续演进，保留在线搜索、播放、歌单和歌词能力，逐步补齐本地音乐管理、音量均衡与桌面体验。**当前已交付产品是 Electron + Vue 3 + TypeScript 客户端**；共享 Rust 核心经 `crates/aurora-native` 的 N-API 适配层逐步接入，保留兼容回退。`crates/aurora-app` 是 Win32/GDI 原生壳实验，`src-tauri` 是 Tauri v2 验证壳，两者均不等价于完整产品。真机主观体验仍由项目所有者验收。
+坤音 neo 基于 KunYin Desktop 持续演进，保留在线搜索、播放、歌单和歌词能力，逐步补齐本地音乐管理、音量均衡与桌面体验。**当前已交付产品是 Electron + Vue 3 + TypeScript 客户端**；共享 Rust 核心经 `crates/aurora-native` 的 N-API 适配层逐步接入，保留兼容回退。`crates/aurora-app` 是 Win32/GDI 原生壳；`src-tauri` 保留历史验证源码，Tauri 启动入口与测试已退役。纯 Rust Win32 客户端使用独立 Windows x64 预览构建与安装入口，功能和真机体验仍按项验收，Electron 安装链保持独立。
 
 接手前基线为 `ed74b84`，最新工程批次 M92；发布数据沿用该批历史记录。本轮只改文档，复跑 `npm run verify` 与 aurora-app 测试均通过；Tauri 构建检查未通过，详见交接手册。未重新打安装包或进行产品体验验收。
 
@@ -52,8 +52,8 @@
 | M3 地基批 | 失焦暂停、封面取色、玻璃三档与动效基础                         | 已完成，待所有者主观验收                          |
 | M4 四季极光 | 春夏秋冬主题、日期自动/手动切换与 0.28s 过渡                     | 已完成，待所有者主观验收                          |
 | M5 功能批 | F1 本地信息补全、F1.5 ReplayGain、F3' 曲库管家、F2 聚合搜索       | 已完成；F4' 仅完成 WASAPI 评估                   |
-| M6 双绑定 | `aurora-core` 共享 Electron N-API 与独立 Tauri v2 验证壳           | 已完成，未替换 Electron 主壳                     |
-| M9 原生切片 | Tauri Rust commands：设置读写、曲库扫描、歌词解析、能力探针          | 已完成切片，Electron 主壳仍为默认产品          |
+| M6 双绑定 | `aurora-core` 共享 Electron N-API 与独立 Tauri v2 验证壳           | 历史验证壳，已退役，未替换 Electron 主壳                     |
+| M9 原生切片 | 历史 Tauri Rust commands：设置读写、曲库扫描、歌词解析、能力探针          | 验证壳已退役，Electron 主壳仍为正式产品          |
 | M10-M12 Rust 数据与标签 | SQLite 曲库 CRUD、Lofty 标签读写、Electron 本地元数据桥接 | 已完成影子路径，保留兼容回退                  |
 | M18-M21 Rust 播放与解码边界 | 播放会话、Electron 播放影子桥、Symphonia 本地解码 | 已完成边界，实际声音仍由 HTMLAudio 输出        |
 | M22 Rust 设备输出 | Windows CPAL/WASAPI shared 默认设备、有界 PCM 队列、输出快照 | 已完成输出边界，尚未接入生产播放生命周期      |
@@ -104,7 +104,7 @@
 - **曲库基建**：增量扫描、SQLite FTS5、虚拟滚动与缓存，围绕大型曲库逐步验证。
 - **在线体验**：封面缓存、歌单虚拟滚动和下一首预加载。
 - **桌面体验**：继续完善扫描进度岛、封面取色、玻璃与光照、统一动效 tokens、极光返工及失焦暂停的真机验收。
-- **架构演进**：Electron 继续交付，共享 Rust 核心按模块逐步迁移；Win32/GDI 与 Tauri 壳作为独立实验分别评估，不预设替换主壳或切换发布渠道。
+- **架构演进**：Electron 继续作为现有交付主线，共享 Rust 核心经 N-API 逐步接管；Tauri 已退役。Win32/GDI 是独立的纯 Rust Windows 预览版，通过 `npm run rust:build:win` 编译、`npm run rust:package:win` 打包至 `dist/rust-native/`，与 Electron 使用不同安装目录、可执行文件和文件关联。
 
 性能目标需要基准与真机数据支持；不预先承诺内存下降幅度或具体完成时间。
 
@@ -118,7 +118,7 @@
 
 **已发布的 Electron Windows 安装包**：[Combineqw/kunyin-desktop · v1.1.0](https://github.com/Combineqw/kunyin-desktop/releases/tag/v1.1.0)，发布于 **2026-11-08**，安装包为 **94,004,088 字节**。这是 M92 的历史交付记录，安装包未签名；已记录该包的安装、启动与卸载检查，不等于干净机器、真实服务或听音体验全部验收。
 
-项目源码与身份仍为 [Combineqw/kunyin-neo](https://github.com/Combineqw/kunyin-neo)；上述 Release 位于另一个发布仓库。当前本机工作副本未配置 git remote，`git remote -v` 为空。`electron-builder.yml` 的 `publish` 仍为 `owner: ikunshare` / `repo: kunyin-desktop`，**自动更新渠道尚未切换**，不能由 fork 上已有 Release 推断客户端会从该渠道更新。
+项目源码与身份仍为 [Combineqw/kunyin-neo](https://github.com/Combineqw/kunyin-neo)；上述 Release 位于另一个发布仓库。1.2.0 开发状态、验证命令和接手顺序见 [Alpha 7 交接方案](./docs/ALPHA_7_HANDOFF.md)。`electron-builder.yml` 的 `publish` 仍为 `owner: ikunshare` / `repo: kunyin-desktop`，**自动更新渠道尚未切换**，不能由 fork 上已有 Release 推断客户端会从该渠道更新。
 
 源码构建按下方步骤执行；交接记录与源码包范围、冻结版本及核验方式见 [开发交接手册的源码包章节](./DEVELOPMENT_HANDOFF.md#源码包交付物)。
 

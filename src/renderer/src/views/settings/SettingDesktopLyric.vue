@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, onMounted, reactive, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
-import { DEFAULT_SETTINGS, type AppSettings } from '@common'
+import { DEFAULT_SETTINGS, type AppSettings, type DesktopLyricOpacityTarget } from '@common'
 import { useSettingsStore } from '../../stores/settings'
 import { usePlayerStore } from '../../stores/player'
 import { useApi } from '../../composables/useApi'
@@ -9,6 +9,8 @@ import { listSystemFonts } from '../../composables/useFonts'
 import BaseBtn from '../../components/BaseBtn.vue'
 import BaseCheckbox from '../../components/BaseCheckbox.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
+import AuroraCurrents from '../../components/AuroraCurrents.vue'
+import '../../assets/desktop-lyric-surface.css'
 
 const store = useSettingsStore()
 const player = usePlayerStore()
@@ -20,8 +22,44 @@ const desktopModeList = [
   { id: 'lyrics', label: '纯歌词' },
   { id: 'combined', label: '歌词与迷你播放器' }
 ]
+const auroraModes: { id: AppSettings['lyrics']['desktopAurora']; label: string }[] = [
+  { id: 'flow', label: '流动' },
+  { id: 'static', label: '静态' },
+  { id: 'off', label: '关闭' }
+]
+
+const backgroundOpacityKey = computed(() =>
+  settings.value.lyrics.desktopMode === 'combined' ? 'desktopCombinedBgOpacity' : 'desktopBgOpacity'
+)
+const draftOpacity = reactive<Record<DesktopLyricOpacityTarget, number | null>>({
+  background: null,
+  text: null
+})
+const opacityFrames = { background: 0, text: 0 }
+const opacityRevisions = { background: 0, text: 0 }
+const opacityError = ref('')
+const backgroundOpacity = computed(
+  () => draftOpacity.background ?? Math.round(settings.value.lyrics[backgroundOpacityKey.value] * 100)
+)
+const textOpacity = computed(() => draftOpacity.text ?? settings.value.lyrics.desktopOpacity)
+const preview = ref<HTMLElement>()
+const previewVisible = ref(false)
+const previewMode = computed(() => {
+  const { lyrics, behavior } = settings.value
+  if (!backgroundOpacity.value || lyrics.desktopAurora === 'off') return 'off'
+  return lyrics.desktopAurora === 'static' || !behavior.showAnimation || behavior.themeFps === 0
+    ? 'static'
+    : 'flow'
+})
+let previewObserver: IntersectionObserver | undefined
 
 onMounted(async () => {
+  if (preview.value) {
+    previewObserver = new IntersectionObserver(([entry]) => {
+      previewVisible.value = entry.isIntersecting
+    })
+    previewObserver.observe(preview.value)
+  }
   const platform = await api.app.getPlatform()
   const fonts = await listSystemFonts(platform)
   fontList.value = [
@@ -29,24 +67,42 @@ onMounted(async () => {
     ...fonts.map((font) => ({ id: font, label: font.replace(/(^"|"$)/g, '') }))
   ]
 })
+onBeforeUnmount(() => {
+  previewObserver?.disconnect()
+  clearOpacityPreview('background')
+  clearOpacityPreview('text')
+})
+onDeactivated(() => {
+  clearOpacityPreview('background')
+  clearOpacityPreview('text')
+})
+watch(backgroundOpacityKey, () => clearOpacityPreview('background'))
 
 const previewStyle = computed<Record<string, string>>(() => {
   const s = settings.value.lyrics
-  const background = `rgba(9, 12, 11, ${Math.max(0, Math.min(1, s.desktopBgOpacity))})`
+  const bgOpacity = backgroundOpacity.value / 100
+  const fontSize = Math.max(16, Math.min(34, s.desktopFontSize * 0.72))
   return {
-    background: s.desktopGradientBar
-      ? `linear-gradient(90deg, transparent, ${background}  ${Math.max(0, (100 - s.desktopGradientWidth) / 2)}%, ${background} ${Math.min(100, 100 - (100 - s.desktopGradientWidth) / 2)}%, transparent)`
-      : background,
+    '--dl-background-opacity': String(Math.max(0, Math.min(1, bgOpacity))),
+    '--dl-focus-x': s.desktopAlign === 'right' ? '78%' : s.desktopAlign === 'left' ? '22%' : '50%',
+    '--dl-focus-y': 'var(--preview-anchor)',
+    '--dl-corner-radius': `${s.desktopCornerRadius}px`,
+    '--dl-solid-background-opacity': bgOpacity === 0 ? '0' : '1',
+    '--dl-gradient-edge': `${(100 - s.desktopGradientWidth) / 2}%`,
+    '--dl-gradient-opacity': String(s.desktopGradientOpacity),
+    '--dl-shadow-x': `${s.desktopShadowX}px`,
+    '--dl-shadow-y': `${s.desktopShadowY}px`,
+    '--dl-shadow-blur': `${s.desktopShadowBlur}px`,
+    '--dl-shadow-opacity': String(s.desktopShadowOpacity),
+    '--preview-anchor': s.desktopScrollAlign === 'top' ? '24%' : '50%',
+    '--preview-line-spacing': `${fontSize + s.desktopLineGap * 0.72}px`,
     fontFamily: s.desktopFont ? `"${s.desktopFont}"` : 'inherit',
-    fontSize: `${Math.max(16, Math.min(34, s.desktopFontSize * 0.72))}px`,
+    fontSize: `${fontSize}px`,
     fontWeight: String(s.desktopFontWeight),
     textAlign: s.desktopAlign,
-    textShadow: s.desktopShadowEnabled
-      ? `${s.desktopShadowX}px ${s.desktopShadowY}px ${s.desktopShadowBlur}px rgba(0, 0, 0, ${s.desktopShadowOpacity})`
-      : 'none',
     WebkitTextStroke: `${s.desktopStrokeWidth}px ${s.desktopStrokeColor}`,
     paintOrder: 'stroke fill',
-    opacity: String(Math.max(0.06, Math.min(1, s.desktopOpacity / 100))),
+    '--dl-text-opacity': String(Math.max(0.06, Math.min(1, textOpacity.value / 100))),
     '--preview-normal': s.desktopColorNormal,
     '--preview-active': s.desktopColorActive
   }
@@ -80,6 +136,44 @@ function setNumber(
   const raw = Number((event.target as HTMLInputElement).value) / scale
   const value = Math.max(min, Math.min(max, Number.isFinite(raw) ? raw : min))
   updateLyrics({ [key]: value } as Partial<AppSettings['lyrics']>)
+}
+
+function previewOpacity(target: DesktopLyricOpacityTarget, event: Event): void {
+  const value = (event.target as HTMLInputElement).valueAsNumber
+  if (!Number.isFinite(value)) return
+  opacityRevisions[target]++
+  draftOpacity[target] = value
+  if (opacityFrames[target]) return
+  opacityFrames[target] = requestAnimationFrame(() => {
+    opacityFrames[target] = 0
+    api.desktopLyric.previewOpacity(draftOpacity[target], target)
+  })
+}
+
+function clearOpacityPreview(target: DesktopLyricOpacityTarget): void {
+  opacityRevisions[target]++
+  cancelAnimationFrame(opacityFrames[target])
+  opacityFrames[target] = 0
+  if (draftOpacity[target] === null) return
+  draftOpacity[target] = null
+  api.desktopLyric.previewOpacity(null, target)
+}
+
+async function commitOpacity(target: DesktopLyricOpacityTarget, event: Event): Promise<void> {
+  previewOpacity(target, event)
+  const value = draftOpacity[target]
+  if (value === null) return
+  const revision = opacityRevisions[target]
+  const key = target === 'text' ? 'desktopOpacity' : backgroundOpacityKey.value
+  opacityError.value = ''
+  try {
+    const next = target === 'text' ? value : value / 100
+    if (settings.value.lyrics[key] !== next) await store.update({ lyrics: { [key]: next } })
+  } catch {
+    opacityError.value = '不透明度保存失败'
+  } finally {
+    if (revision === opacityRevisions[target]) clearOpacityPreview(target)
+  }
 }
 
 function setColor(
@@ -161,7 +255,7 @@ function resetAll(): void {
           label="锁定并允许点击穿透"
           @update:model-value="updateLyrics({ desktopLocked: $event as boolean })"
         />
-        <small>锁定后请从此处解锁。</small>
+        <small>解锁后可拖动歌词窗口右下角调整大小。</small>
       </div>
       <div class="option-item">
         <BaseCheckbox
@@ -267,7 +361,7 @@ function resetAll(): void {
       </div>
     </div>
     <div class="setting-group">
-      <span class="group-label">滚动位置</span>
+      <span class="group-label">焦点行垂直位置</span>
       <div>
         <BaseCheckbox
           id="setting_dl_scroll_top"
@@ -292,7 +386,7 @@ function resetAll(): void {
       </div>
     </div>
     <div class="setting-group">
-      <span class="group-label">文字对齐</span>
+      <span class="group-label">文字水平对齐</span>
       <div>
         <BaseCheckbox
           v-for="item in [
@@ -388,30 +482,83 @@ function resetAll(): void {
       </label>
       <label class="range-item">
         <span
-          >歌词不透明度 <b>{{ settings.lyrics.desktopOpacity }}%</b></span
+          >歌词不透明度 <b>{{ textOpacity }}%</b></span
         >
         <input
           type="range"
           min="6"
           max="100"
           step="1"
-          :value="settings.lyrics.desktopOpacity"
-          @input="setNumber('desktopOpacity', $event, 6, 100)"
-          @change="setNumber('desktopOpacity', $event, 6, 100)"
+          :value="textOpacity"
+          @input="previewOpacity('text', $event)"
+          @change="commitOpacity('text', $event)"
+          @pointercancel="clearOpacityPreview('text')"
         />
       </label>
       <label class="range-item">
         <span
-          >背景不透明度 <b>{{ Math.round(settings.lyrics.desktopBgOpacity * 100) }}%</b></span
+          >背景不透明度 <b>{{ backgroundOpacity }}%</b></span
         >
         <input
           type="range"
           min="0"
           max="100"
           step="1"
-          :value="Math.round(settings.lyrics.desktopBgOpacity * 100)"
-          @input="setNumber('desktopBgOpacity', $event, 0, 1, 100)"
-          @change="setNumber('desktopBgOpacity', $event, 0, 1, 100)"
+          :value="backgroundOpacity"
+          @input="previewOpacity('background', $event)"
+          @change="commitOpacity('background', $event)"
+          @pointercancel="clearOpacityPreview('background')"
+        />
+      </label>
+      <p v-if="opacityError" role="alert">{{ opacityError }}</p>
+      <fieldset class="aurora-choice">
+        <legend>极光背景</legend>
+        <div class="aurora-options">
+          <label v-for="mode in auroraModes" :key="mode.id">
+            <input
+              type="radio"
+              name="desktop-lyric-aurora"
+              :value="mode.id"
+              :checked="settings.lyrics.desktopAurora === mode.id"
+              @change="updateLyrics({ desktopAurora: mode.id })"
+            />
+            <span>{{ mode.label }}</span>
+          </label>
+        </div>
+      </fieldset>
+      <div
+        ref="preview"
+        class="lyric-preview desktop-lyric-surface"
+        :class="{
+          'gradient-bar': settings.lyrics.desktopGradientBar,
+          'text-shadow': settings.lyrics.desktopShadowEnabled
+        }"
+        :data-aurora="previewMode"
+        :style="previewStyle"
+      >
+        <AuroraCurrents
+          v-if="previewMode !== 'off'"
+          floating
+          :static-scene="previewMode === 'static'"
+          :paused="!previewVisible"
+          :fps="settings.behavior.themeFps"
+          :appearance="settings.appearance"
+        />
+        <span v-if="settings.lyrics.desktopScrollAlign === 'center'" class="preview-normal preview-before">
+          光落在窗台上
+        </span>
+        <span class="preview-active">我把早晨留给你</span>
+        <span class="preview-normal preview-after">风从海面吹过</span>
+      </div>
+      <label class="range-item">
+        <span>背景圆角 <b>{{ settings.lyrics.desktopCornerRadius }} px</b></span>
+        <input
+          type="range"
+          min="0"
+          max="48"
+          step="1"
+          :value="settings.lyrics.desktopCornerRadius"
+          @change="setNumber('desktopCornerRadius', $event, 0, 48)"
         />
       </label>
       <label class="range-item">
@@ -572,11 +719,6 @@ function resetAll(): void {
       </label>
     </div>
 
-    <div class="lyric-preview" :style="previewStyle">
-      <span class="preview-active">坤音neo 把旋律留在此刻</span>
-      <span class="preview-normal">下一句歌词将在这里亮起</span>
-    </div>
-
     <div class="button-row">
       <BaseBtn min outline @click="resetColors">恢复默认颜色</BaseBtn>
     </div>
@@ -701,6 +843,55 @@ function resetAll(): void {
 .range-item input {
   width: 100%;
 }
+.aurora-choice {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.aurora-choice legend {
+  margin-bottom: 9px;
+  padding: 0;
+  color: var(--color-font-label);
+  font-size: 10px;
+}
+.aurora-options {
+  display: inline-grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  max-width: 100%;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+}
+.aurora-options label {
+  position: relative;
+  min-width: 0;
+  color: var(--color-font);
+  text-align: center;
+}
+.aurora-options input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+.aurora-options span {
+  display: block;
+  padding: 5px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 16px;
+}
+.aurora-options input:checked + span {
+  color: var(--color-primary-font);
+  background: var(--color-primary-background);
+}
+.aurora-options input:focus-visible + span {
+  outline: 2px solid var(--color-focus-ring, var(--color-primary));
+  outline-offset: -2px;
+}
 .weight-options {
   padding-top: 16px;
   border-top: 1px solid var(--color-border);
@@ -742,38 +933,43 @@ function resetAll(): void {
 }
 .lyric-preview {
   position: relative;
-  min-height: 116px;
-  margin-top: 16px;
-  padding: 26px 30px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 10px;
+  grid-column: 1 / -1;
+  min-height: 144px;
   overflow: hidden;
-  border-radius: 10px;
   color: var(--preview-normal);
-  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
 }
-.lyric-preview::after {
-  content: 'LIVE STYLE';
+.lyric-preview > span {
   position: absolute;
-  top: 10px;
-  right: 12px;
-  font:
-    600 7px/1 ui-monospace,
-    SFMono-Regular,
-    Consolas,
-    monospace;
-  letter-spacing: 0.18em;
-  opacity: 0.28;
+  z-index: 1;
+  inset-inline: 20px;
+  top: var(--preview-anchor);
+  transform: translateY(-50%);
+  opacity: var(--dl-text-opacity);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
 }
 .preview-active {
   color: var(--preview-active);
-  font-weight: 720;
 }
-.preview-normal {
-  font-size: 0.72em;
-  opacity: 0.72;
+.lyric-preview .preview-normal {
+  font-size: 0.87em;
+  opacity: calc(var(--dl-text-opacity) * var(--dl-neighbor-opacity));
+  filter: blur(var(--dl-neighbor-blur));
+}
+.lyric-preview .preview-before {
+  top: calc(var(--preview-anchor) - var(--preview-line-spacing));
+}
+.lyric-preview .preview-after {
+  top: calc(var(--preview-anchor) + var(--preview-line-spacing));
+}
+.lyric-preview.text-shadow > .preview-active {
+  text-shadow: var(--dl-focus-shadow);
+}
+@media (prefers-contrast: more), (forced-colors: active) {
+  .preview-normal {
+    filter: none;
+  }
 }
 .button-row {
   margin-top: 12px;

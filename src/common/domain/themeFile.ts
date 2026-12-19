@@ -33,7 +33,6 @@ function isSafeColor(value: string): boolean {
 function isSafeLocalPath(value: string): boolean {
   const v = value.trim()
   if (!v) return true // 空串 = 无背景图
-  if (/^[a-z][a-z0-9+.-]*:/i.test(v)) return false // http: / file: / data: / blob: ...
   if (FORBIDDEN_RE.test(v)) return false
   return /^([a-z]:[\\/]|[\\/])/i.test(v)
 }
@@ -126,6 +125,20 @@ export function themeConfigFromJson(value: unknown): ThemeFileConfig {
 export function themeConfigToJson(config: ThemeFileConfig): ThemeFileConfig {
   // 先过一遍校验，保证导出的文件一定能被导入（也防止把非法值写进文件）
   return themeConfigFromJson({ ...config })
+}
+
+/** Read existing settings without losing valid themes when one entry is damaged. */
+export function recoverStoredCustomThemes(value: unknown): ThemeFileConfig[] {
+  if (!Array.isArray(value)) return []
+  const themes: ThemeFileConfig[] = []
+  for (const entry of value) {
+    try {
+      themes.push(themeConfigFromJson(entry))
+    } catch {
+      // A damaged theme is omitted from the runtime settings.
+    }
+  }
+  return themes
 }
 
 /** 文件名安全化（与 animation 导出保持一致的处理）。 */

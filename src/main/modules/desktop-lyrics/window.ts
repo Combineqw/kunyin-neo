@@ -16,10 +16,11 @@ import { sendToAllRenderers } from '../../ipc/helpers'
 import { installWindowBoundary } from '../../windows/navigation-guard'
 
 let lyricWindow: BrowserWindow | null = null
-/** 最近一次状态，新窗口打开时立即回灌 */
+/** 首次绘制前保留已收到的快照。 */
 let lastState: DesktopLyricState | null = null
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null
 let alwaysOnTopTimer: ReturnType<typeof setInterval> | null = null
+let resizeStart: { bounds: Rectangle; maxWidth: number; maxHeight: number } | null = null
 
 const DEFAULT_WIDTH = 640
 const DEFAULT_HEIGHT = 180
@@ -72,32 +73,31 @@ function applyAlwaysOnTop(settings: AppSettings): void {
   if (!win || win.isDestroyed()) return
   const { desktopAlwaysOnTop, desktopAlwaysOnTopLoop } = settings.lyrics
   win.setAlwaysOnTop(desktopAlwaysOnTop, 'screen-saver')
-  if (!desktopAlwaysOnTop || !desktopAlwaysOnTopLoop) return
+  if (!desktopAlwaysOnTop || !desktopAlwaysOnTopLoop || !isLyricVisible(win)) return
   alwaysOnTopTimer = setInterval(() => {
-    if (!lyricWindow || lyricWindow.isDestroyed()) {
+    if (!isLyricVisible(win)) {
       clearAlwaysOnTopLoop()
       return
     }
-    lyricWindow.setAlwaysOnTop(true, 'screen-saver')
+    win.setAlwaysOnTop(true, 'screen-saver')
   }, 500)
 }
 
 function persistBounds(): void {
-  const win = lyricWindow
-  if (!win || win.isDestroyed()) return
+  if (resizeStart) return
   if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
-  saveBoundsTimer = setTimeout(() => {
-    if (!lyricWindow || lyricWindow.isDestroyed()) return
-    const bounds = lyricWindow.getBounds()
-    updateSettings({
-      lyrics: {
-        desktopX: bounds.x,
-        desktopY: bounds.y,
-        desktopWidth: bounds.width,
-        desktopHeight: bounds.height
-      }
-    })
-  }, 350)
+  saveBoundsTimer = setTimeout(saveBounds, 350)
+}
+
+function saveBounds(): void {
+  if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
+  saveBoundsTimer = null
+  if (!lyricWindow || lyricWindow.isDestroyed()) return
+  const { x, y, width, height } = lyricWindow.getBounds()
+  const s = getSettings().lyrics
+  if (s.desktopX === x && s.desktopY === y && s.desktopWidth === width && s.desktopHeight === height)
+    return
+  updateSettings({ lyrics: { desktopX: x, desktopY: y, desktopWidth: width, desktopHeight: height } })
 }
 
 function applyWindowBehavior(settings: AppSettings): void {
@@ -105,11 +105,18 @@ function applyWindowBehavior(settings: AppSettings): void {
   if (!win || win.isDestroyed()) return
   const s = settings.lyrics
 
-  win.setResizable(!s.desktopLocked)
+  win.setResizable(process.platform === 'linux' && !s.desktopLocked)
   win.setIgnoreMouseEvents(s.desktopLocked, { forward: true })
   win.setSkipTaskbar(!s.desktopShowTaskbar)
   applyAlwaysOnTop(settings)
 
+  if (resizeStart) {
+    if (s.desktopLocked) {
+      resizeStart = null
+      saveBounds()
+    }
+    return
+  }
   const current = win.getBounds()
   let target: Rectangle =
     s.desktopX == null || s.desktopY == null
@@ -155,7 +162,7 @@ function createLyricWindow(): BrowserWindow {
     // Linux 缺少合成器时透明窗口不可靠，维持功能但使用不透明深色底降级。
     transparent: process.platform !== 'linux',
     backgroundColor: process.platform === 'linux' ? '#171918' : '#00000000',
-    resizable: !s.desktopLocked,
+    resizable: process.platform === 'linux' && !s.desktopLocked,
     minimizable: false,
     maximizable: false,
     fullscreenable: false,
@@ -200,16 +207,28 @@ function createLyricWindow(): BrowserWindow {
   win.once('ready-to-show', () => {
     applyWindowBehavior(getSettings())
     if (!shouldHideForFullscreen(getSettings())) win.showInactive()
-    if (lastState) win.webContents.send(IpcChannels.DESKTOP_LYRIC_STATE, lastState)
+    sendLyricState(win)
   })
+  win.webContents.on('did-finish-load', () => sendLyricState(win))
 
+  const onVisibility = (): void => notifyLyricVisibility(win)
+  win.on('show', onVisibility)
+  win.on('hide', onVisibility)
+  win.on('minimize', onVisibility)
+  win.on('restore', onVisibility)
   win.on('move', persistBounds)
   win.on('resize', persistBounds)
+  win.on('close', () => {
+    if (resizeStart || saveBoundsTimer) saveBounds()
+    resizeStart = null
+  })
   win.on('closed', () => {
     if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
     saveBoundsTimer = null
     clearAlwaysOnTopLoop()
     lyricWindow = null
+    lastState = null
+    sendVisibilityToMain(false)
   })
 
   lyricWindow = win
@@ -266,6 +285,35 @@ function sendCommand(command: MiniPlayerCommand): void {
   }
 }
 
+function sendLyricState(win: BrowserWindow): void {
+  if (!lastState || !isLyricVisible(win)) return
+  win.webContents.send(IpcChannels.DESKTOP_LYRIC_STATE, {
+    ...lastState,
+    windowVisible: true
+  })
+}
+
+function isLyricVisible(win = lyricWindow): boolean {
+  return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+}
+
+function notifyLyricVisibility(win: BrowserWindow): void {
+  const visible = isLyricVisible(win)
+  if (visible) {
+    applyAlwaysOnTop(getSettings())
+  } else {
+    clearAlwaysOnTopLoop()
+    lastState = null
+  }
+  if (!win.isDestroyed()) win.webContents.send(IpcChannels.DESKTOP_LYRIC_VISIBILITY, visible)
+  sendVisibilityToMain(visible)
+}
+
+function sendVisibilityToMain(visible: boolean): void {
+  const win = getMainWindow()
+  if (win && !win.isDestroyed()) win.webContents.send(IpcChannels.DESKTOP_LYRIC_VISIBILITY, visible)
+}
+
 export function toggleDesktopLyric(enabled: boolean): void {
   commitLyricSettings({ desktopEnabled: enabled })
 }
@@ -277,16 +325,60 @@ export function registerDesktopLyricModule(): void {
   })
 
   // 主窗口推状态 → 缓存 + 转发歌词窗
-  ipcMain.on(IpcChannels.DESKTOP_LYRIC_PUSH, (_e, state: DesktopLyricState) => {
+  ipcMain.handle(IpcChannels.DESKTOP_LYRIC_VISIBILITY, () => isLyricVisible())
+  ipcMain.on(IpcChannels.DESKTOP_LYRIC_PUSH, (event, state: DesktopLyricState) => {
+    if (event.sender !== getMainWindow()?.webContents || !lyricWindow || !isLyricVisible()) return
     lastState = state
-    if (lyricWindow && !lyricWindow.isDestroyed()) {
-      lyricWindow.webContents.send(IpcChannels.DESKTOP_LYRIC_STATE, state)
-    }
+    sendLyricState(lyricWindow)
   })
 
-  // 保留独立锁定通道兼容旧歌词窗；新工具栏也会直接更新 settings。
+  ipcMain.on(
+    IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY,
+    (event, value: unknown, target: unknown = 'background') => {
+      if (event.sender !== getMainWindow()?.webContents || !lyricWindow || lyricWindow.isDestroyed())
+        return
+      if (value !== null && (typeof value !== 'number' || !Number.isFinite(value))) return
+      if (target !== 'background' && target !== 'text') return
+      const opacity =
+        value === null ? null : Math.max(target === 'text' ? 6 : 0, Math.min(100, value))
+      lyricWindow.webContents.send(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, opacity, target)
+    }
+  )
+
   ipcMain.on(IpcChannels.DESKTOP_LYRIC_SET_LOCK, (_e, locked: boolean) => {
     commitLyricSettings({ desktopLocked: locked })
+  })
+
+  ipcMain.on(IpcChannels.DESKTOP_LYRIC_RESIZE, (event, phase: unknown, dx: unknown, dy: unknown) => {
+    const win = lyricWindow
+    if (!win || win.isDestroyed() || event.sender !== win.webContents) return
+    if (phase === 'start') {
+      const { desktopLocked, desktopLockScreen } = getSettings().lyrics
+      if (desktopLocked) return
+      if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
+      saveBoundsTimer = null
+      const bounds = win.getBounds()
+      const area = screen.getDisplayMatching(bounds).workArea
+      resizeStart = {
+        bounds,
+        maxWidth: Math.max(MIN_WIDTH, desktopLockScreen ? area.x + area.width - bounds.x : area.width),
+        maxHeight: Math.max(MIN_HEIGHT, desktopLockScreen ? area.y + area.height - bounds.y : area.height)
+      }
+      return
+    }
+    const start = resizeStart
+    if (!start || (phase !== 'move' && phase !== 'end')) return
+    if (typeof dx === 'number' && typeof dy === 'number' && Number.isFinite(dx) && Number.isFinite(dy)) {
+      const { bounds, maxWidth, maxHeight } = start
+      const width = Math.min(maxWidth, Math.max(MIN_WIDTH, bounds.width + Math.round(dx)))
+      const height = Math.min(maxHeight, Math.max(MIN_HEIGHT, bounds.height + Math.round(dy)))
+      const current = win.getBounds()
+      if (current.width !== width || current.height !== height) win.setBounds({ ...bounds, width, height })
+    }
+    if (phase === 'end') {
+      resizeStart = null
+      saveBounds()
+    }
   })
 
   ipcMain.on(IpcChannels.DESKTOP_LYRIC_COMMAND, (_e, command: MiniPlayerCommand) => {

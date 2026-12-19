@@ -10,7 +10,7 @@ use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
-use symphonia::core::codecs::audio::{AudioDecoder, AudioDecoderOptions};
+use symphonia::core::codecs::audio::{AudioCodecId, AudioDecoder, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
 use symphonia::core::formats::probe::Hint;
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo, TrackType};
@@ -167,6 +167,7 @@ pub struct StreamDecoder {
     decoder: Option<Box<dyn AudioDecoder>>,
     track_id: u32,
     info: Option<AudioStreamInfo>,
+    codec_id: Option<AudioCodecId>,
     state: StreamDecodeState,
     decoded_frames: u64,
     min_probe_bytes: usize,
@@ -191,6 +192,7 @@ impl StreamDecoder {
             decoder: None,
             track_id: 0,
             info: None,
+            codec_id: None,
             state: StreamDecodeState::AwaitingHeader,
             decoded_frames: 0,
             min_probe_bytes: 44, // Minimal WAV header size, MP3/FLAC will expand naturally
@@ -367,10 +369,22 @@ impl StreamDecoder {
         self.format_reader = Some(probed);
         self.decoder = Some(decoder);
         self.track_id = track_id;
+        self.codec_id = Some(codec_params.codec);
         self.info = Some(info.clone());
         self.state = StreamDecodeState::Ready;
 
         Ok(Some(info))
+    }
+
+    /// Codec identifier of the probed stream, if probing has completed.
+    pub fn codec_id(&self) -> Option<AudioCodecId> {
+        self.codec_id
+    }
+
+    /// True for lossless FLAC streams, the only format allowed for gapless
+    /// hand-off between two independently cached tracks.
+    pub fn is_lossless_flac(&self) -> bool {
+        self.codec_id == Some(symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC)
     }
 
     /// Decode the next audio packet from the stream into PCM chunk.
@@ -525,7 +539,9 @@ impl StreamDecoder {
         // Scoped so the reader borrow ends before the decoder is replaced.
         let (track_id, codec_params) = {
             let format_reader = self.format_reader.as_mut().ok_or_else(|| {
-                StreamDecodeError::Invalid("cannot rebuild a decoder before the stream is probed".to_string())
+                StreamDecodeError::Invalid(
+                    "cannot rebuild a decoder before the stream is probed".to_string(),
+                )
             })?;
             let track = format_reader
                 .default_track(TrackType::Audio)
@@ -584,6 +600,23 @@ impl StreamDecoder {
 
     /// Seek stream to target timestamp in milliseconds.
     pub fn seek_ms(&mut self, target_ms: u64) -> Result<(), StreamDecodeError> {
+        // FLAC streams without a usable seek table can reject timestamp seeks
+        // even at zero after EOF. Reopen from the already cached header.
+        if target_ms == 0 {
+            self.format_reader = None;
+            self.decoder = None;
+            self.info = None;
+            self.codec_id = None;
+            self.decoded_frames = 0;
+            self.reset_recoveries = 0;
+            self.state = StreamDecodeState::AwaitingHeader;
+            return match self.try_probe()? {
+                Some(_) => Ok(()),
+                None => Err(StreamDecodeError::SeekFailed(
+                    "stream header is not buffered".to_string(),
+                )),
+            };
+        }
         let format_reader = self.format_reader.as_mut().ok_or_else(|| {
             StreamDecodeError::Invalid("cannot seek before stream is probed".to_string())
         })?;
@@ -795,7 +828,8 @@ mod tests {
         cache.set_total_length(wav_data.len() as u64);
         cache.write_chunk(0, &wav_data).unwrap();
 
-        let (mut decoder, _shared) = StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
+        let (mut decoder, _shared) =
+            StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
         let info = decoder.try_probe().unwrap().unwrap();
         let track_id_before = decoder.track_id;
         assert_eq!(decoder.state(), StreamDecodeState::Ready);
@@ -825,7 +859,8 @@ mod tests {
         cache.set_total_length(wav_data.len() as u64);
         cache.write_chunk(0, &wav_data).unwrap();
 
-        let (mut decoder, _shared) = StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
+        let (mut decoder, _shared) =
+            StreamDecoder::from_cache(cache, Some("wav".to_string()), None);
         decoder.try_probe().unwrap().unwrap();
 
         for attempt in 1..=StreamDecoder::MAX_RESET_RECOVERIES {

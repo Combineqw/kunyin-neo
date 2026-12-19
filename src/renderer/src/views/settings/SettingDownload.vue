@@ -123,6 +123,15 @@ function openDir(): void {
         :list="qualityList"
         @update:model-value="setQuality"
       />
+      <div class="gap-top">
+        <BaseCheckbox
+          id="setting_dl_apple_flac"
+          :model-value="settings.download.appleAlacToFlac"
+          label="将 Apple Music 无损音频保存为 FLAC"
+          @update:model-value="store.update({ download: { appleAlacToFlac: $event as boolean } })"
+        />
+        <p class="p">关闭后保留 ALAC 的 M4A 文件。</p>
+      </div>
     </div>
   </dd>
 

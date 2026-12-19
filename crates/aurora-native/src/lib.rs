@@ -2,12 +2,19 @@
 
 #![deny(clippy::unwrap_used)]
 
+pub mod cenc;
+pub mod library_index;
+pub mod local_audio;
+pub mod play_history;
+pub mod prefetch;
+pub mod qs;
+
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use aurora_audio::{
     enumerate_audio_devices, negotiate_remote_format, probe_capabilities, resolve_replay_gain_db,
@@ -20,8 +27,605 @@ use aurora_core::{
     lyrics, matcher, metadata, network, provider, scan, settings_io, sync, theme, AuroraError,
 };
 use aurora_player::PlaybackSession;
-use napi::bindgen_prelude::Buffer;
+use napi::bindgen_prelude::{AsyncTask, Buffer};
+use napi::{Env, Task};
 use napi_derive::napi;
+
+const MAX_CENC_INIT_SEGMENT_BYTES: usize = 16 * 1024 * 1024;
+const MAX_CENC_RANGE_BYTES: usize = 16 * 1024 * 1024;
+
+pub struct CencSessionCreateTask {
+    init_segment: Vec<u8>,
+    key_id: Vec<u8>,
+    key: Vec<u8>,
+}
+
+impl Task for CencSessionCreateTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        cenc::create_session(&self.init_segment, &self.key_id, &self.key)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, session_id: String) -> napi::Result<Self::JsValue> {
+        Ok(session_id)
+    }
+}
+
+/// Parse a CENC-protected fragmented MP4 init segment and retain its ClearKey.
+#[napi(js_name = "audioCencSessionCreate", ts_return_type = "Promise<string>")]
+pub fn audio_cenc_session_create(
+    init_segment: Buffer,
+    key_id: Buffer,
+    key: Buffer,
+) -> napi::Result<AsyncTask<CencSessionCreateTask>> {
+    if init_segment.len() > MAX_CENC_INIT_SEGMENT_BYTES {
+        return Err(napi::Error::from_reason("CENC 初始化段超过 16 MiB 限制"));
+    }
+    if key_id.len() != 16 || key.len() != 16 {
+        return Err(napi::Error::from_reason(
+            "CENC KID 与 ClearKey 必须各为 16 字节",
+        ));
+    }
+    Ok(AsyncTask::new(CencSessionCreateTask {
+        init_segment: init_segment.to_vec(),
+        key_id: key_id.to_vec(),
+        key: key.to_vec(),
+    }))
+}
+
+pub struct CencRangeDecryptTask {
+    session_id: String,
+    range_start: u64,
+    bytes: Vec<u8>,
+}
+
+impl Task for CencRangeDecryptTask {
+    type Output = Vec<u8>;
+    type JsValue = Buffer;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        cenc::decrypt_range(&self.session_id, self.range_start, &mut self.bytes)
+            .map_err(napi::Error::from_reason)?;
+        Ok(std::mem::take(&mut self.bytes))
+    }
+
+    fn resolve(&mut self, _env: Env, bytes: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(Buffer::from(bytes))
+    }
+}
+
+/// Decrypt complete CENC samples inside a fetched moof/mdat range on a worker.
+#[napi(js_name = "audioCencDecryptRange", ts_return_type = "Promise<Buffer>")]
+pub fn audio_cenc_decrypt_range(
+    session_id: String,
+    range_start: i64,
+    bytes: Buffer,
+) -> napi::Result<AsyncTask<CencRangeDecryptTask>> {
+    if range_start < 0 || bytes.len() > MAX_CENC_RANGE_BYTES {
+        return Err(napi::Error::from_reason("CENC 分片范围无效或超过 16 MiB"));
+    }
+    Ok(AsyncTask::new(CencRangeDecryptTask {
+        session_id,
+        range_start: range_start as u64,
+        bytes: bytes.to_vec(),
+    }))
+}
+
+/// Release a native CENC session after the current track is stopped.
+#[napi(js_name = "audioCencSessionClose")]
+pub fn audio_cenc_session_close(session_id: String) -> napi::Result<bool> {
+    cenc::close_session(&session_id).map_err(napi::Error::from_reason)
+}
+
+const MAX_CENC_MDAT_RANGES: usize = 4096;
+const MAX_CENC_MDAT_RANGES_JSON_BYTES: usize = 1024 * 1024;
+
+pub struct CencClassicSessionCreateTask {
+    moov: Vec<u8>,
+    file_size: u64,
+    mdat_ranges_json: String,
+    expected_key_id: Option<Vec<u8>>,
+    key: Vec<u8>,
+}
+
+impl Task for CencClassicSessionCreateTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let values: serde_json::Value = serde_json::from_str(&self.mdat_ranges_json)
+            .map_err(|_| napi::Error::from_reason("CENC mdat 范围不是有效 JSON"))?;
+        let ranges = values
+            .as_array()
+            .ok_or_else(|| napi::Error::from_reason("CENC mdat 范围必须为数组"))?;
+        if ranges.len() > MAX_CENC_MDAT_RANGES {
+            return Err(napi::Error::from_reason("CENC mdat 范围数量超过限制"));
+        }
+        let mut parsed = Vec::with_capacity(ranges.len());
+        for range in ranges {
+            let offset = range
+                .get("offset")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| napi::Error::from_reason("CENC mdat 偏移无效"))?;
+            let length = range
+                .get("length")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| napi::Error::from_reason("CENC mdat 长度无效"))?;
+            parsed.push(aurora_audio::CencByteRange { offset, length });
+        }
+        let key_id = self.expected_key_id.as_deref();
+        cenc::create_classic_session(&self.moov, self.file_size, &parsed, key_id, &self.key)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, session_id: String) -> napi::Result<Self::JsValue> {
+        Ok(session_id)
+    }
+}
+
+/// Create a classic MP4 CENC session from a bounded moov range and mdat payload index.
+#[napi(
+    js_name = "audioCencClassicSessionCreate",
+    ts_return_type = "Promise<string>"
+)]
+pub fn audio_cenc_classic_session_create(
+    moov: Buffer,
+    file_size: i64,
+    mdat_payload_ranges_json: String,
+    expected_key_id: Option<Buffer>,
+    key: Buffer,
+) -> napi::Result<AsyncTask<CencClassicSessionCreateTask>> {
+    if file_size < 0 || moov.len() > MAX_CENC_INIT_SEGMENT_BYTES {
+        return Err(napi::Error::from_reason(
+            "CENC classic MP4 元数据范围无效或超过限制",
+        ));
+    }
+    if mdat_payload_ranges_json.len() > MAX_CENC_MDAT_RANGES_JSON_BYTES {
+        return Err(napi::Error::from_reason("CENC mdat 范围列表超过 1 MiB"));
+    }
+    if key.len() != 16
+        || expected_key_id
+            .as_ref()
+            .is_some_and(|value| value.len() != 16)
+    {
+        return Err(napi::Error::from_reason(
+            "CENC ClearKey 与可选 KID 必须各为 16 字节",
+        ));
+    }
+    Ok(AsyncTask::new(CencClassicSessionCreateTask {
+        moov: moov.to_vec(),
+        file_size: file_size as u64,
+        mdat_ranges_json: mdat_payload_ranges_json,
+        expected_key_id: expected_key_id.map(|bytes| bytes.to_vec()),
+        key: key.to_vec(),
+    }))
+}
+
+/// Return classic CENC audio metadata. Key material and KID remain native-only.
+#[napi(js_name = "audioCencClassicSessionInfo")]
+pub fn audio_cenc_classic_session_info(session_id: String) -> napi::Result<String> {
+    let info = cenc::classic_session_info(&session_id).map_err(napi::Error::from_reason)?;
+    serde_json::to_string(&serde_json::json!({
+        "sampleFormat": info.sample_format,
+        "timeScale": info.time_scale,
+        "sampleCount": info.sample_count,
+        "durationTicks": info.duration_ticks
+    }))
+    .map_err(|_| napi::Error::from_reason("CENC 元数据无法序列化"))
+}
+
+/// List indexed classic samples that intersect an absolute byte range.
+#[napi(js_name = "audioCencClassicSamplesForRange")]
+pub fn audio_cenc_classic_samples_for_range(
+    session_id: String,
+    start: i64,
+    length: i64,
+) -> napi::Result<String> {
+    if start < 0 || length < 0 || length > MAX_CENC_RANGE_BYTES as i64 {
+        return Err(napi::Error::from_reason("CENC 样本查询范围无效"));
+    }
+    let samples = cenc::classic_samples_for_range(&session_id, start as u64, length as u64)
+        .map_err(napi::Error::from_reason)?;
+    let values = samples
+        .into_iter()
+        .map(|sample| {
+            serde_json::json!({
+                "sampleIndex": sample.sample_index,
+                "offset": sample.offset,
+                "length": sample.length,
+                "decodeTimeTicks": sample.decode_time_ticks,
+                "durationTicks": sample.duration_ticks
+            })
+        })
+        .collect::<Vec<_>>();
+    serde_json::to_string(&values).map_err(|_| napi::Error::from_reason("CENC 样本列表无法序列化"))
+}
+
+/// Clear the CENC-only metadata boxes in a same-sized classic MP4 moov.
+#[napi(js_name = "audioCencClassicMoovClear")]
+pub fn audio_cenc_classic_moov_clear(session_id: String, mut moov: Buffer) -> napi::Result<Buffer> {
+    if moov.len() > MAX_CENC_INIT_SEGMENT_BYTES {
+        return Err(napi::Error::from_reason("CENC moov 超过 16 MiB 限制"));
+    }
+    cenc::clear_classic_moov(&session_id, moov.as_mut()).map_err(napi::Error::from_reason)?;
+    Ok(moov)
+}
+
+pub struct CencClassicRangeDecryptTask {
+    session_id: String,
+    range_start: u64,
+    bytes: Vec<u8>,
+    sample_index: Option<u64>,
+}
+
+impl Task for CencClassicRangeDecryptTask {
+    type Output = Vec<u8>;
+    type JsValue = Buffer;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        if let Some(sample_index) = self.sample_index {
+            cenc::decrypt_classic_sample(&self.session_id, sample_index, &mut self.bytes)
+                .map_err(napi::Error::from_reason)?;
+        } else {
+            cenc::decrypt_classic_range(&self.session_id, self.range_start, &mut self.bytes)
+                .map_err(napi::Error::from_reason)?;
+        }
+        Ok(std::mem::take(&mut self.bytes))
+    }
+
+    fn resolve(&mut self, _env: Env, bytes: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(Buffer::from(bytes))
+    }
+}
+
+/// Decrypt every complete classic CENC sample in a padded byte range.
+#[napi(
+    js_name = "audioCencClassicRangeDecrypt",
+    ts_return_type = "Promise<Buffer>"
+)]
+pub fn audio_cenc_classic_range_decrypt(
+    session_id: String,
+    range_start: i64,
+    bytes: Buffer,
+) -> napi::Result<AsyncTask<CencClassicRangeDecryptTask>> {
+    if range_start < 0 || bytes.len() > MAX_CENC_RANGE_BYTES {
+        return Err(napi::Error::from_reason(
+            "CENC classic 解密范围无效或超过 16 MiB",
+        ));
+    }
+    Ok(AsyncTask::new(CencClassicRangeDecryptTask {
+        session_id,
+        range_start: range_start as u64,
+        bytes: bytes.to_vec(),
+        sample_index: None,
+    }))
+}
+
+/// Decrypt one full indexed classic CENC sample on a worker thread.
+#[napi(
+    js_name = "audioCencClassicSampleDecrypt",
+    ts_return_type = "Promise<Buffer>"
+)]
+pub fn audio_cenc_classic_sample_decrypt(
+    session_id: String,
+    sample_index: i64,
+    bytes: Buffer,
+) -> napi::Result<AsyncTask<CencClassicRangeDecryptTask>> {
+    if sample_index < 0 || bytes.len() > MAX_CENC_RANGE_BYTES {
+        return Err(napi::Error::from_reason("CENC classic 样本解密参数无效"));
+    }
+    Ok(AsyncTask::new(CencClassicRangeDecryptTask {
+        session_id,
+        range_start: 0,
+        bytes: bytes.to_vec(),
+        sample_index: Some(sample_index as u64),
+    }))
+}
+
+pub struct CencClassicFileClearTask {
+    input_path: String,
+    output_path: String,
+    key_hex: String,
+    expected_kid_hex: Option<String>,
+}
+
+impl Task for CencClassicFileClearTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let info = cenc::clear_classic_mp4_file(
+            &self.input_path,
+            &self.output_path,
+            &self.key_hex,
+            self.expected_kid_hex.as_deref(),
+        )
+        .map_err(napi::Error::from_reason)?;
+        serde_json::to_string(&serde_json::json!({
+            "sampleFormat": info.sample_format,
+            "timeScale": info.time_scale,
+            "sampleCount": info.sample_count,
+            "durationTicks": info.duration_ticks
+        }))
+        .map_err(|_| napi::Error::from_reason("CENC 文件元数据无法序列化"))
+    }
+
+    fn resolve(&mut self, _env: Env, metadata_json: String) -> napi::Result<Self::JsValue> {
+        Ok(metadata_json)
+    }
+}
+
+/// Produce a clear AAC/FLAC MP4 with bounded-memory copying and sample decryption.
+#[napi(
+    js_name = "audioCencClassicFileClear",
+    ts_return_type = "Promise<string>"
+)]
+pub fn audio_cenc_classic_file_clear(
+    input_path: String,
+    output_path: String,
+    key_hex: String,
+    expected_kid_hex: Option<String>,
+) -> napi::Result<AsyncTask<CencClassicFileClearTask>> {
+    if input_path.len() > 32_768
+        || output_path.len() > 32_768
+        || key_hex.len() > 128
+        || expected_kid_hex.as_ref().is_some_and(|kid| kid.len() > 128)
+    {
+        return Err(napi::Error::from_reason("CENC 文件清除参数超过限制"));
+    }
+    Ok(AsyncTask::new(CencClassicFileClearTask {
+        input_path,
+        output_path,
+        key_hex,
+        expected_kid_hex,
+    }))
+}
+/// Source scripts and HTTPS requests run on a libuv worker, not Electron's
+/// JavaScript/main thread. The QuickJS runtime itself never crosses threads.
+pub struct LxSourceInspectTask {
+    script: String,
+}
+
+impl Task for LxSourceInspectTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let info = aurora_source::inspect_script(&self.script).map_err(napi::Error::from_reason)?;
+        serde_json::to_string(&info).map_err(|error| napi::Error::from_reason(error.to_string()))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+pub struct LxSourceResolveTask {
+    script: String,
+    source: String,
+    music_info_json: String,
+    quality: String,
+}
+
+impl Task for LxSourceResolveTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        if self.music_info_json.len() > aurora_source::MAX_SCRIPT_BYTES {
+            return Err(napi::Error::from_reason("LX 歌曲信息超过 1 MiB 限制"));
+        }
+        let music_info: serde_json::Value = serde_json::from_str(&self.music_info_json)
+            .map_err(|_| napi::Error::from_reason("LX 歌曲信息不是有效的 JSON"))?;
+        aurora_source::resolve_script(&self.script, &self.source, &music_info, &self.quality)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Inspect the actual LX initialization handshake; network is disabled.
+#[napi(js_name = "lxSourceInspect", ts_return_type = "Promise<string>")]
+pub fn lx_source_inspect(script: String) -> AsyncTask<LxSourceInspectTask> {
+    AsyncTask::new(LxSourceInspectTask { script })
+}
+
+/// Resolve one bounded LX musicUrl request on a worker thread.
+#[napi(js_name = "lxSourceResolve", ts_return_type = "Promise<string>")]
+pub fn lx_source_resolve(
+    script: String,
+    source: String,
+    music_info_json: String,
+    quality: String,
+) -> AsyncTask<LxSourceResolveTask> {
+    AsyncTask::new(LxSourceResolveTask {
+        script,
+        source,
+        music_info_json,
+        quality,
+    })
+}
+
+/// Parse a complete JOOX search payload on a worker rather than crossing the
+/// JavaScript/native boundary for each item in its aggregation arrays.
+pub struct JooxSearchPageTask {
+    response_json: String,
+    page: f64,
+    size: f64,
+}
+
+impl Task for JooxSearchPageTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        aurora_core::joox::parse_search_page_json(&self.response_json, self.page, self.size)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+#[napi(js_name = "providerParseJooxTrack")]
+pub fn provider_parse_joox_track(item_json: String) -> napi::Result<String> {
+    if item_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("JOOX 响应超过 8 MiB 限制"));
+    }
+    aurora_core::joox::parse_track_json(&item_json).map_err(napi::Error::from_reason)
+}
+
+pub struct ProviderTrackBatchTask {
+    source: String,
+    rows_json: String,
+}
+
+impl Task for ProviderTrackBatchTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        provider::parse_track_batch(&self.source, &self.rows_json).map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
+        Ok(output)
+    }
+}
+
+#[napi(
+    js_name = "providerParseTrackBatch",
+    ts_return_type = "Promise<string>"
+)]
+pub fn provider_parse_track_batch(
+    source: String,
+    rows_json: String,
+) -> napi::Result<AsyncTask<ProviderTrackBatchTask>> {
+    if rows_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("搜索结果超过 8 MiB 限制"));
+    }
+    Ok(AsyncTask::new(ProviderTrackBatchTask { source, rows_json }))
+}
+
+pub struct ProviderCatalogBatchTask {
+    source: String,
+    kind: String,
+    rows_json: String,
+}
+
+impl Task for ProviderCatalogBatchTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<String> {
+        provider::parse_catalog_batch(&self.source, &self.kind, &self.rows_json)
+            .map_err(napi::Error::from_reason)
+    }
+
+    fn resolve(&mut self, _env: Env, output: String) -> napi::Result<String> {
+        Ok(output)
+    }
+}
+
+#[napi(
+    js_name = "providerParseCatalogBatch",
+    ts_return_type = "Promise<string>"
+)]
+pub fn provider_parse_catalog_batch(
+    source: String,
+    kind: String,
+    rows_json: String,
+) -> napi::Result<AsyncTask<ProviderCatalogBatchTask>> {
+    if rows_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("目录结果超过 8 MiB 限制"));
+    }
+    Ok(AsyncTask::new(ProviderCatalogBatchTask {
+        source,
+        kind,
+        rows_json,
+    }))
+}
+
+#[napi(
+    js_name = "providerParseJooxSearchPage",
+    ts_return_type = "Promise<string>"
+)]
+pub fn provider_parse_joox_search_page(
+    response_json: String,
+    page: f64,
+    size: f64,
+) -> napi::Result<AsyncTask<JooxSearchPageTask>> {
+    if response_json.len() > 8 * 1024 * 1024 {
+        return Err(napi::Error::from_reason("JOOX 响应超过 8 MiB 限制"));
+    }
+    Ok(AsyncTask::new(JooxSearchPageTask {
+        response_json,
+        page,
+        size,
+    }))
+}
+
+/// The host retains HTTP/proxy ownership; the shared codec never receives authst.
+#[napi(js_name = "customSourceBuildHttpRequest")]
+pub fn custom_source_build_http_request(
+    item_json: String,
+    quality: String,
+) -> napi::Result<String> {
+    if item_json.len() > aurora_source::MAX_SCRIPT_BYTES {
+        return Err(napi::Error::from_reason("HTTP 音源歌曲信息超过 1 MiB 限制"));
+    }
+    let item: serde_json::Value = serde_json::from_str(&item_json)
+        .map_err(|_| napi::Error::from_reason("HTTP 音源歌曲信息不是有效的 JSON"))?;
+    let request =
+        aurora_source::http::build_request(&item, &quality).map_err(napi::Error::from_reason)?;
+    serde_json::to_string(&request).map_err(|_| napi::Error::from_reason("HTTP 音源请求无法序列化"))
+}
+
+pub struct CustomHttpResponseTask {
+    bytes: Vec<u8>,
+    now_ms: f64,
+}
+
+impl Task for CustomHttpResponseTask {
+    type Output = String;
+    type JsValue = String;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let response = aurora_source::http::parse_response(&self.bytes, self.now_ms)
+            .map_err(napi::Error::from_reason)?;
+        serde_json::to_string(&response)
+            .map_err(|_| napi::Error::from_reason("HTTP 音源响应无法序列化"))
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Decode bounded raw bytes on a worker. Validation failures reject and must
+/// not be treated by hosts as an unavailable-native compatibility fallback.
+#[napi(
+    js_name = "customSourceParseHttpResponse",
+    ts_return_type = "Promise<string>"
+)]
+pub fn custom_source_parse_http_response(
+    bytes: Buffer,
+    now_ms: f64,
+) -> napi::Result<AsyncTask<CustomHttpResponseTask>> {
+    if bytes.len() > aurora_source::MAX_SCRIPT_BYTES {
+        return Err(napi::Error::from_reason("音源响应超过 1 MiB 限制"));
+    }
+    Ok(AsyncTask::new(CustomHttpResponseTask {
+        bytes: bytes.to_vec(),
+        now_ms,
+    }))
+}
 
 static PLAYBACK_SESSION: OnceLock<Mutex<PlaybackSession>> = OnceLock::new();
 static NATIVE_AUDIO: OnceLock<Mutex<Option<NativePlaybackEngine>>> = OnceLock::new();
@@ -32,8 +636,7 @@ static QMC2_STREAMS: OnceLock<Mutex<HashMap<u64, Arc<Qmc2Decryptor>>>> = OnceLoc
 static NEXT_QMC2_STREAM_ID: OnceLock<Mutex<u64>> = OnceLock::new();
 static REMOTE_SHADOW_SESSIONS: OnceLock<Mutex<SeqTable<String, RemotePlaybackShadowSession>>> =
     OnceLock::new();
-static STREAM_CACHES: OnceLock<Mutex<SeqTable<String, Arc<Mutex<StreamCache>>>>> =
-    OnceLock::new();
+static STREAM_CACHES: OnceLock<Mutex<SeqTable<String, Arc<Mutex<StreamCache>>>>> = OnceLock::new();
 static STREAM_DECODERS: OnceLock<Mutex<SeqTable<String, StreamDecoder>>> = OnceLock::new();
 static DSP_PIPELINES: OnceLock<Mutex<SeqTable<String, NativeDspPipeline>>> = OnceLock::new();
 static AUDIO_SINKS: OnceLock<Mutex<SeqTable<String, Arc<NativeAudioSink>>>> = OnceLock::new();
@@ -858,6 +1461,60 @@ pub fn stream_cache_write_chunk(cache_id: String, offset: i64, chunk: Buffer) ->
     Ok(bytes_written as i64)
 }
 
+/// One owned block targeting the original cache instance.
+pub struct StreamCacheWriteTask {
+    cache: Weak<Mutex<StreamCache>>,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+impl Task for StreamCacheWriteTask {
+    type Output = i64;
+    type JsValue = i64;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        let cache = self
+            .cache
+            .upgrade()
+            .ok_or_else(|| napi::Error::from_reason("stream cache closed"))?;
+        let written = cache
+            .lock()
+            .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?
+            .write_chunk(self.offset, &self.data)
+            .map_err(|error| napi::Error::from_reason(error.to_string()))?;
+        Ok(written as i64)
+    }
+
+    fn resolve(&mut self, _env: Env, output: Self::Output) -> napi::Result<Self::JsValue> {
+        Ok(output)
+    }
+}
+
+/// Write a bounded remote block on a worker without holding the registry lock during I/O.
+#[napi(ts_return_type = "Promise<number>")]
+pub fn stream_cache_write_chunk_async(
+    cache_id: String,
+    offset: i64,
+    chunk: Buffer,
+) -> napi::Result<AsyncTask<StreamCacheWriteTask>> {
+    if offset < 0 || chunk.len() > 256 * 1024 {
+        return Err(napi::Error::from_reason(
+            "invalid remote stream cache block",
+        ));
+    }
+    let cache = stream_caches()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?
+        .get(&cache_id)
+        .map(Arc::downgrade)
+        .ok_or_else(|| napi::Error::from_reason("stream cache not found"))?;
+    Ok(AsyncTask::new(StreamCacheWriteTask {
+        cache,
+        offset: offset as u64,
+        data: chunk.to_vec(),
+    }))
+}
+
 /// Read cached stream bytes at specific offset.
 #[napi]
 pub fn stream_cache_read(
@@ -900,6 +1557,27 @@ pub fn stream_cache_stats(cache_id: String) -> napi::Result<Option<String>> {
     serde_json::to_string(&guard.stats())
         .map(Some)
         .map_err(|err| napi::Error::from_reason(err.to_string()))
+}
+
+/// Size the next range using the cache's current decoder position.
+#[napi]
+pub fn stream_cache_next_online_read_size(
+    cache_id: String,
+    offset: i64,
+    max_length: u32,
+) -> napi::Result<u32> {
+    let offset = u64::try_from(offset)
+        .map_err(|_| napi::Error::from_reason("stream offset out of range"))?;
+    let cache = stream_caches()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?
+        .get(&cache_id)
+        .cloned()
+        .ok_or_else(|| napi::Error::from_reason("stream cache not found"))?;
+    let cache = cache
+        .lock()
+        .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?;
+    Ok(cache.next_online_read_size(offset, max_length))
 }
 
 /// Set known total stream length (from Content-Length or on stream end).
@@ -1083,7 +1761,9 @@ pub fn dsp_pipeline_create(
     config_json: Option<String>,
 ) -> napi::Result<String> {
     if sample_rate <= 0 || channels <= 0 {
-        return Err(napi::Error::from_reason("sample_rate and channels must be positive"));
+        return Err(napi::Error::from_reason(
+            "sample_rate and channels must be positive",
+        ));
     }
     let config = if let Some(json_str) = config_json {
         serde_json::from_str::<DspPipelineConfig>(&json_str)
@@ -1134,13 +1814,18 @@ pub fn dsp_pipeline_configure(pipeline_id: String, config_json: String) -> napi:
 
 /// In-place process interleaved PCM f32 chunk buffer through the DSP pipeline.
 #[napi]
-pub fn dsp_pipeline_process(pipeline_id: String, mut chunk: Buffer) -> napi::Result<Option<Buffer>> {
+pub fn dsp_pipeline_process(
+    pipeline_id: String,
+    mut chunk: Buffer,
+) -> napi::Result<Option<Buffer>> {
     let bytes: &mut [u8] = chunk.as_mut();
     if bytes.is_empty() {
         return Ok(Some(chunk));
     }
     if !bytes.len().is_multiple_of(4) {
-        return Err(napi::Error::from_reason("chunk buffer size must be a multiple of 4 bytes (f32)"));
+        return Err(napi::Error::from_reason(
+            "chunk buffer size must be a multiple of 4 bytes (f32)",
+        ));
     }
 
     let mut pipelines = dsp_pipelines()
@@ -1229,8 +1914,9 @@ pub fn audio_sink_create(
 
     let dsp_config = if let Some(json_str) = dsp_config_json {
         Some(
-            serde_json::from_str::<DspPipelineConfig>(&json_str)
-                .map_err(|err| napi::Error::from_reason(format!("invalid DSP config JSON: {err}")))?,
+            serde_json::from_str::<DspPipelineConfig>(&json_str).map_err(|err| {
+                napi::Error::from_reason(format!("invalid DSP config JSON: {err}"))
+            })?,
         )
     } else {
         None
@@ -1363,6 +2049,141 @@ pub fn audio_sink_snapshot(sink_id: String) -> napi::Result<Option<String>> {
     serde_json::to_string(&sink.snapshot())
         .map(Some)
         .map_err(|err| napi::Error::from_reason(err.to_string()))
+}
+
+/// Arm the next track for gapless hand-off at the current track's EOF.
+///
+/// `next_cache_id` is a `StreamCache` already filled with the successor's
+/// bytes. Returns false when the sink or cache is missing or the successor is
+/// not a compatible lossless FLAC stream (the caller keeps the normal
+/// ended-then-next behavior).
+#[napi]
+pub fn audio_sink_queue_next(
+    sink_id: String,
+    next_cache_id: String,
+    next_track_id: u32,
+) -> napi::Result<bool> {
+    let sinks = audio_sinks()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("audio sink lock poisoned"))?;
+    let Some(sink) = sinks.get(&sink_id) else {
+        return Ok(false);
+    };
+    let cache = {
+        let caches = stream_caches()
+            .lock()
+            .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?;
+        caches.get(&next_cache_id).cloned()
+    };
+    let Some(cache) = cache else {
+        return Ok(false);
+    };
+    match sink.queue_next(cache, next_track_id as usize) {
+        Ok(()) => Ok(true),
+        Err(error) => {
+            eprintln!("gapless queue_next rejected: {error}");
+            Ok(false)
+        }
+    }
+}
+
+/// Consume up to `frames` from a virtual sink's queue (diagnostics/tests; a
+/// hardware sink is driven by CPAL and returns 0).
+#[napi]
+pub fn audio_sink_drain_virtual(sink_id: String, frames: u32) -> u32 {
+    audio_sinks()
+        .lock()
+        .ok()
+        .and_then(|sinks| {
+            sinks
+                .get(&sink_id)
+                .map(|sink| sink.drain_virtual_frames(frames as usize) as u32)
+        })
+        .unwrap_or(0)
+}
+
+/// Drop any armed gapless successor without touching the playing track.
+#[napi]
+pub fn audio_sink_clear_queue_next(sink_id: String) -> bool {
+    audio_sinks()
+        .lock()
+        .ok()
+        .and_then(|sinks| sinks.get(&sink_id).map(|sink| sink.clear_queue_next()))
+        .map(|()| true)
+        .unwrap_or(false)
+}
+
+/// Arm the next track with optional metadata JSON (AutoMix / analysis / logs).
+/// Falls back to the legacy FLAC-only arming when the mix engine is off.
+#[napi]
+pub fn audio_sink_queue_next_with_meta(
+    sink_id: String,
+    next_cache_id: String,
+    next_track_id: u32,
+    meta_json: Option<String>,
+) -> napi::Result<bool> {
+    let sinks = audio_sinks()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("audio sink lock poisoned"))?;
+    let Some(sink) = sinks.get(&sink_id) else {
+        return Ok(false);
+    };
+    let cache = {
+        let caches = stream_caches()
+            .lock()
+            .map_err(|_| napi::Error::from_reason("stream cache lock poisoned"))?;
+        caches.get(&next_cache_id).cloned()
+    };
+    let Some(cache) = cache else {
+        return Ok(false);
+    };
+    match sink.arm_next_track(cache, next_track_id as usize, meta_json.as_deref()) {
+        Ok(()) => Ok(true),
+        Err(error) => {
+            eprintln!("automix arm rejected: {error}");
+            Ok(false)
+        }
+    }
+}
+
+/// Configure the dual-deck gapless / AutoMix engine of a sink.
+/// `options_json`: { mode: "off"|"gaplessOnly"|"autoMix", maxTransitionMs, allowTempoAdjust, loudnessBalance }.
+#[napi]
+pub fn audio_sink_set_mix_options(sink_id: String, options_json: String) -> napi::Result<bool> {
+    let sinks = audio_sinks()
+        .lock()
+        .map_err(|_| napi::Error::from_reason("audio sink lock poisoned"))?;
+    let Some(sink) = sinks.get(&sink_id) else {
+        return Ok(false);
+    };
+    let options: aurora_mix::MixOptions = serde_json::from_str(&options_json)
+        .map_err(|err| napi::Error::from_reason(format!("invalid mix options JSON: {err}")))?;
+    sink.set_mix_options(options);
+    Ok(true)
+}
+
+/// Cancel the armed successor / in-flight transition only; deck A keeps playing.
+#[napi]
+pub fn audio_sink_cancel_transition(sink_id: String) -> bool {
+    audio_sinks()
+        .lock()
+        .ok()
+        .and_then(|sinks| {
+            sinks
+                .get(&sink_id)
+                .map(|sink| sink.cancel_mix_transition())
+        })
+        .unwrap_or(false)
+}
+
+/// Structured transition decision log as a JSON array string.
+#[napi]
+pub fn audio_sink_transition_log(sink_id: String) -> String {
+    audio_sinks()
+        .lock()
+        .ok()
+        .and_then(|sinks| sinks.get(&sink_id).map(|sink| sink.transition_logs_json()))
+        .unwrap_or_else(|| "[]".to_string())
 }
 
 /// Close and destroy native audio sink session.
@@ -1554,9 +2375,12 @@ pub fn audio_decrypt_qmc2_file(path: String, ekey: String) -> napi::Result<bool>
     let outcome = download::replace_file_atomically(
         &final_path,
         |file| {
-            let mut source = OpenOptions::new().read(true).open(&final_path).map_err(|error| {
-                AuroraError::download(&final_path, format!("打开 QMC2 文件失败：{error}"))
-            })?;
+            let mut source = OpenOptions::new()
+                .read(true)
+                .open(&final_path)
+                .map_err(|error| {
+                    AuroraError::download(&final_path, format!("打开 QMC2 文件失败：{error}"))
+                })?;
             let file_len = source
                 .metadata()
                 .map_err(|error| {
@@ -1760,28 +2584,19 @@ pub fn provider_parse_media_info_response(
 
 /// Parse raw remote playlist entry JSON into standard format.
 #[napi]
-pub fn provider_parse_playlist_entry(
-    source: String,
-    entry_json: String,
-) -> napi::Result<String> {
+pub fn provider_parse_playlist_entry(source: String, entry_json: String) -> napi::Result<String> {
     provider::parse_playlist_entry_json(&source, &entry_json).map_err(to_napi_error)
 }
 
 /// Parse raw remote album entry JSON into standard format.
 #[napi]
-pub fn provider_parse_album_entry(
-    source: String,
-    entry_json: String,
-) -> napi::Result<String> {
+pub fn provider_parse_album_entry(source: String, entry_json: String) -> napi::Result<String> {
     provider::parse_album_entry_json(&source, &entry_json).map_err(to_napi_error)
 }
 
 /// Parse raw remote artist entry JSON into standard format.
 #[napi]
-pub fn provider_parse_artist_entry(
-    source: String,
-    entry_json: String,
-) -> napi::Result<String> {
+pub fn provider_parse_artist_entry(source: String, entry_json: String) -> napi::Result<String> {
     provider::parse_artist_entry_json(&source, &entry_json).map_err(to_napi_error)
 }
 
@@ -1847,6 +2662,23 @@ pub fn network_build_headers(
     serde_json::to_string(&headers).map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
+#[napi(object)]
+pub struct NativeContentRange {
+    pub start: f64,
+    pub end: f64,
+    pub total: f64,
+}
+
+/// Parse inclusive offsets from a bounded partial-response header.
+#[napi]
+pub fn network_parse_content_range(header: String) -> Option<NativeContentRange> {
+    network::parse_content_range(&header).map(|range| NativeContentRange {
+        start: range.start as f64,
+        end: range.end as f64,
+        total: range.total as f64,
+    })
+}
+
 /// Plan network stream chunk ranges.
 #[napi]
 pub fn network_plan_stream_range(
@@ -1878,10 +2710,7 @@ pub fn lyrics_parse_syllables(lrc_text: String) -> napi::Result<String> {
 
 /// Compute real-time karaoke syllable progress within a line.
 #[napi]
-pub fn lyrics_compute_syllable_progress(
-    line_json: String,
-    time_ms: i64,
-) -> napi::Result<String> {
+pub fn lyrics_compute_syllable_progress(line_json: String, time_ms: i64) -> napi::Result<String> {
     let line: lyrics::SyllableLine = serde_json::from_str(&line_json)
         .map_err(|e| napi::Error::from_reason(format!("invalid syllable line json: {e}")))?;
     let time = time_ms.max(0) as u64;
@@ -2014,7 +2843,9 @@ pub fn download_sniff_audio_extension(file_path: String) -> napi::Result<Option<
 /// Parse FLAC sample rate and bit depth tag from STREAMINFO header (e.g. [16Bit-44.1kHz]).
 #[napi]
 pub fn download_parse_flac_quality_tag(file_path: String) -> napi::Result<Option<String>> {
-    Ok(download::parse_flac_streaminfo_tag_file(Path::new(&file_path)))
+    Ok(download::parse_flac_streaminfo_tag_file(Path::new(
+        &file_path,
+    )))
 }
 
 /// Normalize download title for cross-source alternative candidate search.
@@ -2029,7 +2860,10 @@ pub fn download_select_alternative_candidate(
     target_title: String,
     candidates_json: String,
 ) -> napi::Result<Option<String>> {
-    Ok(download::select_alternative_candidate(&target_title, &candidates_json))
+    Ok(download::select_alternative_candidate(
+        &target_title,
+        &candidates_json,
+    ))
 }
 #[cfg(test)]
 mod tests {

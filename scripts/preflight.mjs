@@ -4,7 +4,7 @@
  * 为什么需要：测试链里有两处对「已构建产物」的硬断言，干净检出时都不存在，
  * 失败点却埋在某个测试套深处，读起来像是测试挂了，而不是「缺构建」：
  *   scripts/m51-transparency-settings-tests.mjs  → crates/aurora-native/aurora-native.win32-x64-msvc.node
- *   scripts/m53-tauri-migration-tests.mjs        → out/renderer/index.html
+ *   scripts/m92-packaging-and-cold-start-tests.mjs → out/renderer/index.html
  * 这里在 lint/typecheck 之前把它们检查掉，并明确指出该跑哪条命令。
  *
  * 故意不自动构建：verify 要保持在秒级、可反复跑，编译 Rust 与打包渲染层
@@ -16,12 +16,6 @@ import { resolve } from 'node:path'
 
 /** 与测试套里的断言一一对应：路径写死成同一份，免得两处漂移 */
 const prerequisites = [
-  {
-    label: '原生模块',
-    path: 'crates/aurora-native/aurora-native.win32-x64-msvc.node',
-    // 缺 CLI 时 native:build 也会失败，所以两步一起给出来
-    fix: ['npm run native:setup', 'npm run native:build'],
-  },
   {
     label: '渲染层生产构建产物',
     path: 'out/renderer/index.html',

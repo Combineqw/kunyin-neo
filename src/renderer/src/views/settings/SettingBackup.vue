@@ -28,11 +28,13 @@ async function restoreBackup(): Promise<void> {
   }
   try {
     const r = await api.backup.restore(path, { restoreSettings: true, restorePlaylists: true })
-    backupMsg.value = `恢复完成：收藏 +${r.favoritesAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
-    await store.load()
+    const counts = `收藏 +${r.favoritesAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
+    backupMsg.value = r.settingsError
+      ? `歌单恢复完成（${counts}）。设置写入失败，原设置已保留。`
+      : `恢复完成：${counts}`
+    if (r.settingsRestored) await store.load().catch(() => undefined)
   } catch {
-    backupMsg.value = '备份恢复中断，可能已有部分内容恢复'
-    await store.load().catch(() => undefined)
+    backupMsg.value = '备份恢复失败，歌单未更改'
   }
 }
 
@@ -53,7 +55,7 @@ async function importLxFile(): Promise<void> {
     }
     backupMsg.value = `LX 导入完成：收藏 +${r.favoritesAdded}，试听 +${r.trialAdded}，歌单 +${r.playlistsCreated}，歌曲 +${r.songsAdded}`
   } catch {
-    backupMsg.value = 'LX 导入中断，可能已有部分歌曲导入'
+    backupMsg.value = 'LX 导入失败，歌单未更改'
   }
 }
 </script>

@@ -204,6 +204,7 @@ pub mod win32 {
     const WM_APP_WY_SEARCH_COMPLETE: u32 = 0x8008;
     const WM_APP_QQ_PLAYBACK_COMPLETE: u32 = 0x8009;
     const WM_APP_WY_PLAYBACK_COMPLETE: u32 = 0x800A;
+    const WM_APP_OPEN_SOURCE_MANAGER: u32 = 0x800B;
     const MAX_SEARCH_PASTE_UNITS: usize = 16 * 1024;
 
     struct ClipboardGuard;
@@ -270,6 +271,13 @@ pub mod win32 {
                 0
             }
             WM_SIZE => {
+                if let Ok(mut guard) = APP_INSTANCE.lock() {
+                    if let Some(app) = guard.as_mut() {
+                        let mut rect: RECT = std::mem::zeroed();
+                        GetClientRect(hwnd, &mut rect);
+                        app.state.scroll_search(0, crate::state::AppState::search_visible_rows(rect.bottom));
+                    }
+                }
                 InvalidateRect(hwnd, null(), 0);
                 0
             }
@@ -367,6 +375,17 @@ pub mod win32 {
             }
             WM_APP_WY_PLAYBACK_COMPLETE => {
                 finish_wy_playback(hwnd, wparam as u64);
+                0
+            }
+            WM_APP_OPEN_SOURCE_MANAGER => {
+                // Creating an owned window sends focus messages synchronously.
+                // Open outside APP_INSTANCE's lock so WM_KILLFOCUS can reenter.
+                if let Err(error) = crate::source_window::open(hwnd) {
+                    if let Ok(mut guard) = APP_INSTANCE.lock() {
+                        if let Some(app) = guard.as_mut() { app.state.playback_error = Some(error); }
+                    }
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 0
             }
             WM_KEYDOWN => {
@@ -492,6 +511,13 @@ pub mod win32 {
                                 let visible_rows = (available_rows / 48).max(1);
                                 let step = (visible_rows / 2).max(1) as isize;
                                 app.state.scroll_library(if delta > 0 { -step } else { step }, visible_rows);
+                                InvalidateRect(hwnd, null(), 0);
+                            } else if matches!(&app.state.current_route, AppRoute::Search) {
+                                let mut rect: RECT = std::mem::zeroed();
+                                GetClientRect(hwnd, &mut rect);
+                                let visible_rows = crate::state::AppState::search_visible_rows(rect.bottom);
+                                let step = (visible_rows / 2).max(1) as isize;
+                                app.state.scroll_search(if delta > 0 { -step } else { step }, visible_rows);
                                 InvalidateRect(hwnd, null(), 0);
                             }
                         }
@@ -1152,7 +1178,10 @@ pub mod win32 {
                     if cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    let resolved = crate::remote_audio::resolve_kugou_url(&track.hash, quality);
+                    let resolved = crate::custom_sources::resolve_preferred_url(
+                        "kg", &crate::custom_sources::lx_music_info(&track, "kg"), quality,
+                        || crate::remote_audio::resolve_kugou_url(&track.hash, quality),
+                    );
                     match resolved {
                         Ok(resolved) => {
                             let stream_result = crate::remote_audio::stream_audio(
@@ -1231,14 +1260,17 @@ pub mod win32 {
                     if cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    let resolved = match crate::credential_store::load_authst() {
+                    let resolved = crate::custom_sources::resolve_preferred_url(
+                        "kw", &crate::custom_sources::lx_music_info(&track, "kw"), quality,
+                        || match crate::credential_store::load_authst() {
                         Ok(credential) => crate::remote_audio::resolve_kuwo_url(
                             &track.id,
                             quality,
                             credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
                         ),
                         Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
-                    };
+                        },
+                    );
                     match resolved {
                         Ok(resolved) => {
                             let stream_result = crate::remote_audio::stream_audio(
@@ -1474,14 +1506,17 @@ pub mod win32 {
                     if cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    let resolved = match crate::credential_store::load_authst() {
+                    let resolved = crate::custom_sources::resolve_preferred_url(
+                        "qq", &crate::custom_sources::lx_music_info(&track, "qq"), quality,
+                        || match crate::credential_store::load_authst() {
                         Ok(credential) => crate::remote_audio::resolve_qq_url(
                             &track.id,
                             quality,
                             credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
                         ),
                         Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
-                    };
+                        },
+                    );
                     match resolved {
                         Ok(resolved) => {
                             let stream_result = crate::remote_audio::stream_audio(
@@ -1624,14 +1659,17 @@ pub mod win32 {
                     if cancelled.load(Ordering::Acquire) {
                         return;
                     }
-                    let resolved = match crate::credential_store::load_authst() {
+                    let resolved = crate::custom_sources::resolve_preferred_url(
+                        "wy", &crate::custom_sources::lx_music_info(&track, "wy"), quality,
+                        || match crate::credential_store::load_authst() {
                         Ok(credential) => crate::remote_audio::resolve_wy_url(
                             &track.id,
                             quality,
                             credential.as_ref().map(|value| value.as_str()).unwrap_or(""),
                         ),
                         Err(error) => Err(format!("无法读取安全保存的卡密：{error}")),
-                    };
+                        },
+                    );
                     match resolved {
                         Ok(resolved) => {
                             let stream_result = crate::remote_audio::stream_audio(
@@ -1982,10 +2020,14 @@ pub mod win32 {
                     let bar_left = center_x - 180;
                     let bar_right = center_x + 180;
                     if (bar_left..=bar_right).contains(&x) && (win_height - 28..=win_height - 8).contains(&y) {
-                        let frac = (x - bar_left) as f32 / (bar_right - bar_left) as f32;
-                        let duration = app.state.snapshot().duration_ms.max(180_000);
-                        let target_ms = (frac * duration as f32) as u64;
-                        app.state.seek_to(target_ms);
+                        let duration = app.state.snapshot().duration_ms;
+                        if let Some(target_ms) = PlayerBarView::compute_seek_position(
+                            x - bar_left,
+                            bar_right - bar_left,
+                            duration,
+                        ) {
+                            app.state.seek_to(target_ms);
+                        }
                         InvalidateRect(hwnd, null(), 0);
                         return;
                     }
@@ -2087,6 +2129,10 @@ pub mod win32 {
                         }
                     }
                     AppRoute::Settings => {
+                        if (340..=390).contains(&y) && (win_width - 220..=win_width - 40).contains(&x) {
+                            PostMessageW(hwnd, WM_APP_OPEN_SOURCE_MANAGER, 0, 0);
+                            return;
+                        }
                         if (452..=500).contains(&y)
                             && (260..=win_width - 240).contains(&x)
                         {
@@ -2192,10 +2238,8 @@ pub mod win32 {
                             }
                         }
                         if app.state.search_source_tab == SearchSourceTab::Kg {
-                            if x >= 230 && y >= 176 && y < win_height - 90 {
-                                let row_y = y - 176;
-                                let row_idx = (row_y / 48) as usize;
-                                if row_y % 48 < 44 {
+                            if x >= 230 {
+                                if let Some(row_idx) = app.state.search_row_index(y, win_height) {
                                     if let Some((generation, track, cancelled)) =
                                         app.state.begin_kg_playback(row_idx)
                                     {
@@ -2219,10 +2263,8 @@ pub mod win32 {
                             return;
                         }
                         if app.state.search_source_tab == SearchSourceTab::Kw {
-                            if x >= 230 && y >= 176 && y < win_height - 90 {
-                                let row_y = y - 176;
-                                let row_idx = (row_y / 48) as usize;
-                                if row_y % 48 < 44 {
+                            if x >= 230 {
+                                if let Some(row_idx) = app.state.search_row_index(y, win_height) {
                                     if let Some((generation, track, cancelled)) =
                                         app.state.begin_kw_playback(row_idx)
                                     {
@@ -2246,10 +2288,8 @@ pub mod win32 {
                             return;
                         }
                         if app.state.search_source_tab == SearchSourceTab::Qq {
-                            if x >= 230 && y >= 176 && y < win_height - 90 {
-                                let row_y = y - 176;
-                                let row_idx = (row_y / 48) as usize;
-                                if row_y % 48 < 44 {
+                            if x >= 230 {
+                                if let Some(row_idx) = app.state.search_row_index(y, win_height) {
                                     if let Some((generation, track, cancelled)) =
                                         app.state.begin_qq_playback(row_idx)
                                     {
@@ -2273,10 +2313,8 @@ pub mod win32 {
                             return;
                         }
                         if app.state.search_source_tab == SearchSourceTab::Wy {
-                            if x >= 230 && y >= 176 && y < win_height - 90 {
-                                let row_y = y - 176;
-                                let row_idx = (row_y / 48) as usize;
-                                if row_y % 48 < 44 {
+                            if x >= 230 {
+                                if let Some(row_idx) = app.state.search_row_index(y, win_height) {
                                     if let Some((generation, track, cancelled)) =
                                         app.state.begin_wy_playback(row_idx)
                                     {
@@ -2300,11 +2338,9 @@ pub mod win32 {
                             return;
                         }
                         // Results rows
-                        if x >= 230 && y >= 176 && y < win_height - 90 {
-                            let row_y = y - 176;
-                            let row_idx = (row_y / 48) as usize;
-                            let songs = app.state.filtered_search_results();
-                            if row_y % 48 < 44 && row_idx < songs.len() {
+                        if x >= 230 {
+                            if let Some(row_idx) = app.state.search_row_index(y, win_height) {
+                                let songs = app.state.filtered_search_results();
                                 if let Err(error) = app.state.play_queue_at(songs, row_idx) {
                                     app.state.playback_error = Some(error);
                                 }
@@ -2539,7 +2575,10 @@ pub mod win32 {
                         .unwrap_or_else(get_sample_tracks),
                     0,
                 ),
-            AppRoute::Search => (app.state.filtered_search_results(), 0),
+                AppRoute::Search => (
+                    app.state.filtered_search_results(),
+                    app.state.search_offset_for_view(crate::state::AppState::search_visible_rows(height)),
+                ),
                 AppRoute::Favorites => (app.state.favorites_model.filtered_tracks(), 0),
                 AppRoute::Trial => (app.state.trial_model.queue.clone(), 0),
                 _ => (get_sample_tracks(), 0),
@@ -2699,8 +2738,9 @@ pub mod win32 {
             DT_RIGHT | DT_SINGLELINE,
         );
 
-        for (idx, song) in app.state.kg_search_results.iter().enumerate() {
-            let row_top = col_y + 28 + idx as i32 * 48;
+        let start_index = app.state.search_offset_for_view(crate::state::AppState::search_visible_rows(height));
+        for (idx, song) in app.state.kg_search_results.iter().enumerate().skip(start_index) {
+            let row_top = col_y + 28 + (idx - start_index) as i32 * 48;
             if row_top + 48 > height - 80 {
                 break;
             }
@@ -2776,8 +2816,9 @@ pub mod win32 {
         );
         DrawTextW(mem_dc, to_wide(&total).as_ptr(), -1, &mut total_rect, DT_RIGHT | DT_SINGLELINE);
 
-        for (idx, song) in app.state.kw_search_results.iter().enumerate() {
-            let row_top = col_y + 28 + idx as i32 * 48;
+        let start_index = app.state.search_offset_for_view(crate::state::AppState::search_visible_rows(height));
+        for (idx, song) in app.state.kw_search_results.iter().enumerate().skip(start_index) {
+            let row_top = col_y + 28 + (idx - start_index) as i32 * 48;
             if row_top + 48 > height - 80 {
                 break;
             }
@@ -2915,8 +2956,9 @@ pub mod win32 {
             DT_RIGHT | DT_SINGLELINE,
         );
 
-        for (idx, song) in app.state.qq_search_results.iter().enumerate() {
-            let row_top = col_y + 28 + idx as i32 * 48;
+        let start_index = app.state.search_offset_for_view(crate::state::AppState::search_visible_rows(height));
+        for (idx, song) in app.state.qq_search_results.iter().enumerate().skip(start_index) {
+            let row_top = col_y + 28 + (idx - start_index) as i32 * 48;
             if row_top + 48 > height - 80 {
                 break;
             }
@@ -3108,8 +3150,9 @@ pub mod win32 {
             DT_RIGHT | DT_SINGLELINE,
         );
 
-        for (idx, song) in app.state.wy_search_results.iter().enumerate() {
-            let row_top = col_y + 28 + idx as i32 * 48;
+        let start_index = app.state.search_offset_for_view(crate::state::AppState::search_visible_rows(height));
+        for (idx, song) in app.state.wy_search_results.iter().enumerate().skip(start_index) {
+            let row_top = col_y + 28 + (idx - start_index) as i32 * 48;
             if row_top + 48 > height - 80 {
                 break;
             }
@@ -3829,8 +3872,15 @@ pub mod win32 {
 
                 SelectObject(mem_dc, font_body_bold);
                 SetTextColor(mem_dc, rgb(52, 199, 89));
-                let mut eng_t = RECT { left: 260, top: 353, right: width - 60, bottom: 377 };
-                DrawTextW(mem_dc, to_wide("● WASAPI 独占硬件输出 · 100% 纯 Rust 音频管线 · 极低延迟 3.2ms · 零 WebView 内存常驻").as_ptr(), -1, &mut eng_t, DT_LEFT | DT_SINGLELINE);
+                let mut eng_t = RECT { left: 260, top: 353, right: width - 240, bottom: 377 };
+                DrawTextW(mem_dc, to_wide("本地解码 · 十段均衡器 · WASAPI 音频输出").as_ptr(), -1, &mut eng_t, DT_LEFT | DT_SINGLELINE);
+                let source_brush = CreateSolidBrush(rgb(20, 104, 205));
+                let source_rect = RECT { left: width - 220, top: 340, right: width - 40, bottom: 390 };
+                FillRect(mem_dc, &source_rect, source_brush);
+                DeleteObject(source_brush);
+                SetTextColor(mem_dc, rgb(255, 255, 255));
+                let mut source_label = source_rect;
+                DrawTextW(mem_dc, to_wide("自定义音源管理").as_ptr(), -1, &mut source_label, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
 
                 let authst_title = CreateSolidBrush(rgb(24, 26, 32));
                 let authst_box = RECT { left: 240, top: 410, right: width - 40, bottom: 565 };
@@ -4365,8 +4415,8 @@ pub mod win32 {
         // Progress Bar & Time
         let snap = app.map(|a| a.state.snapshot()).unwrap_or_default();
         let pos_ms = snap.position_ms;
-        let dur_ms = snap.duration_ms.max(180_000);
-        let progress_frac = (pos_ms as f32 / dur_ms as f32).clamp(0.0, 1.0);
+        let dur_ms = snap.duration_ms;
+        let progress_frac = PlayerBarView::compute_progress_fraction(pos_ms, dur_ms);
 
         // Time strings
         SelectObject(mem_dc, font_small);
@@ -4548,6 +4598,7 @@ pub mod win32 {
         let mut msg: MSG = unsafe { std::mem::zeroed() };
         unsafe {
             while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
+                if crate::source_window::translate(&msg) { continue; }
                 TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

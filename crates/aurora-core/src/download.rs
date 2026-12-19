@@ -292,9 +292,8 @@ where
     validate(&temp_path)?;
     // Windows 上 rename 覆盖已存在文件是成功的（ReplaceFile 语义），与 TS 侧
     // `src/main/crypto/mflac.ts` 的「先写临时文件再 rename」一致。
-    rename(&temp_path, final_path).map_err(|error| {
-        AuroraError::download(final_path, format!("替换目标文件失败：{error}"))
-    })?;
+    rename(&temp_path, final_path)
+        .map_err(|error| AuroraError::download(final_path, format!("替换目标文件失败：{error}")))?;
     guard.disarm();
     Ok(())
 }
@@ -316,10 +315,8 @@ pub fn parse_flac_streaminfo_tag_bytes(buf: &[u8]) -> Option<String> {
     if buf[4] & 0x7f != 0 || u32::from_be_bytes([0, buf[5], buf[6], buf[7]]) != 34 {
         return None;
     }
-    let sample_rate = (((buf[18] as u32) << 12)
-        | ((buf[19] as u32) << 4)
-        | ((buf[20] as u32) >> 4))
-        & 0xfffff;
+    let sample_rate =
+        (((buf[18] as u32) << 12) | ((buf[19] as u32) << 4) | ((buf[20] as u32) >> 4)) & 0xfffff;
     let bits_per_sample = (((buf[20] & 0x01) << 4) | (buf[21] >> 4)) + 1;
     if sample_rate == 0 {
         return None;
@@ -417,7 +414,10 @@ mod tests {
         assert_eq!(sniff_audio_extension_bytes(b"OggS\x00\x02"), Some(".ogg"));
         assert_eq!(sniff_audio_extension_bytes(b"fLaC\x00\x00"), Some(".flac"));
         assert_eq!(sniff_audio_extension_bytes(b"ID3\x03\x00"), Some(".mp3"));
-        assert_eq!(sniff_audio_extension_bytes(&[0xff, 0xfb, 0x90, 0x64]), Some(".mp3"));
+        assert_eq!(
+            sniff_audio_extension_bytes(&[0xff, 0xfb, 0x90, 0x64]),
+            Some(".mp3")
+        );
         assert_eq!(sniff_audio_extension_bytes(b"RIFF\x00\x00"), None);
     }
 
@@ -465,7 +465,10 @@ mod tests {
             .map(|entry| entry.file_name().to_string_lossy().into_owned())
             .filter(|name| name.ends_with(".bak"))
             .collect();
-        assert!(leftovers.is_empty(), "提交成功后不应残留备份：{leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "提交成功后不应残留备份：{leftovers:?}"
+        );
     }
 
     #[test]
@@ -510,7 +513,10 @@ mod tests {
     fn normalize_download_title_strips_path_separators() {
         // 歌名里的斜杠必须剔除，否则落盘时会跑到别的目录去
         assert_eq!(normalize_download_title("A/B\\C"), "abc");
-        assert_eq!(normalize_download_title("七里香 (Live) - 周杰伦"), "七里香live周杰伦");
+        assert_eq!(
+            normalize_download_title("七里香 (Live) - 周杰伦"),
+            "七里香live周杰伦"
+        );
     }
 
     #[test]
@@ -587,7 +593,10 @@ mod tests {
                 if looks_like_audio_head(&head) {
                     Ok(())
                 } else {
-                    Err(AuroraError::download(&final_path, "解密结果不是可识别的音频容器"))
+                    Err(AuroraError::download(
+                        &final_path,
+                        "解密结果不是可识别的音频容器",
+                    ))
                 }
             },
         );
@@ -612,12 +621,18 @@ mod tests {
                 if looks_like_audio_head(&head) {
                     Ok(())
                 } else {
-                    Err(AuroraError::download(&final_path, "解密结果不是可识别的音频容器"))
+                    Err(AuroraError::download(
+                        &final_path,
+                        "解密结果不是可识别的音频容器",
+                    ))
                 }
             },
         )
         .expect("replace");
-        assert_eq!(fs::read(&final_path).expect("read"), b"fLaC\x00\x00\x00\x22");
+        assert_eq!(
+            fs::read(&final_path).expect("read"),
+            b"fLaC\x00\x00\x00\x22"
+        );
         assert!(no_temp_left(final_path.parent().expect("parent")));
     }
 

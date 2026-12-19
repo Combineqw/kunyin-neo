@@ -1,11 +1,13 @@
 /** Main renderer to desktop lyrics/combined overlay state bridge. */
-import { onUnmounted, watch } from 'vue'
+import { computed, onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePlayerStore } from '../stores/player'
 import { useSettingsStore } from '../stores/settings'
 import { useLibraryStore } from '../stores/library'
 import type { DesktopLyricState, Lyric } from '@common'
 import { subscribeRuntimeSync } from './runtimeSyncScheduler'
+import { useOverlayCoverColors } from './useOverlayCoverColors'
+import { useOverlayVisibility } from './useOverlayVisibility'
 
 /**
  * Pushes playback state to the desktop overlay while keeping audio and queue
@@ -16,22 +18,30 @@ export function useDesktopLyricBridge(): void {
   const settings = useSettingsStore()
   const library = useLibraryStore()
   const { current, playing, currentTime, duration } = storeToRefs(player)
+  const visible = useOverlayVisibility(window.api.desktopLyric)
+  const active = computed(() => settings.settings.lyrics.desktopEnabled && visible.value)
 
   let cached: Lyric | null = null
   let cachedItem: DesktopLyricState['item'] = null
+  let cachedTrack: typeof current.value
+  let loaded = false
   let loadToken = 0
-
-  function enabled(): boolean {
-    return settings.settings.lyrics.desktopEnabled
-  }
+  const coverColors = useOverlayCoverColors(() => {
+    const s = settings.settings.lyrics
+    const opacity = s.desktopMode === 'combined' ? s.desktopCombinedBgOpacity : s.desktopBgOpacity
+    return active.value && s.desktopAurora !== 'off' && opacity > 0
+      ? current.value?.cover
+      : undefined
+  })
 
   function push(): void {
-    if (!enabled()) return
+    if (!active.value) return
     const c = current.value
-    const hasLyric = !!(cached && (cached.char || cached.lrc))
+    const hasLyric = !!(cached && (cached.ttml?.trim() || cached.char || cached.lrc))
     const state: DesktopLyricState = {
       hasLyric,
       lyric: cached ? cached.char || cached.lrc : '',
+      ttml: cached?.ttml,
       translate: cached?.trans ?? '',
       roman: (cached?.chroma || cached?.roma) ?? '',
       currentTime: player.getAccurateCurrentTime(),
@@ -41,6 +51,7 @@ export function useDesktopLyricBridge(): void {
       musicName: c?.title,
       musicSinger: c?.artist ? [c.artist] : [],
       cover: c?.cover ?? '',
+      coverColors: coverColors.value,
       duration: duration.value,
       liked: !!c && library.isFavorite(c),
       item: cachedItem
@@ -50,21 +61,24 @@ export function useDesktopLyricBridge(): void {
 
   /** Load lyrics for the current track and drop stale responses after a seek. */
   async function loadLyric(): Promise<void> {
+    if (!active.value) return
+    const track = current.value
     const token = ++loadToken
     cached = null
-    cachedItem = current.value ? JSON.parse(JSON.stringify(current.value)) : null
-    if (!current.value || !enabled()) {
-      push()
-      return
-    }
+    cachedTrack = track
+    cachedItem = track ? JSON.parse(JSON.stringify(track)) : null
+    loaded = false
+    push()
+    if (!cachedItem) return
     try {
-      const plain = JSON.parse(JSON.stringify(current.value))
-      const ly = await window.api.player.lyric(plain)
+      const ly = await window.api.player.lyric(cachedItem)
       if (token !== loadToken) return
       cached = ly
     } catch {
+      if (token !== loadToken) return
       cached = null
     }
+    loaded = true
     push()
   }
 
@@ -93,14 +107,15 @@ export function useDesktopLyricBridge(): void {
   function syncTimerState(): void {
     unsubscribeSync?.()
     unsubscribeSync = null
-    if (settings.settings.lyrics.desktopEnabled && playing.value) {
+    if (active.value && playing.value) {
       // 走时推送按上方间隔节流；切歌/暂停/拖动等状态变化仍由各自的 watch 立即 push。
       unsubscribeSync = subscribeRuntimeSync(pushTick)
     }
   }
 
   watch(current, () => void loadLyric())
-  watch(() => library.favoriteKeys, push, { deep: true })
+  watch(coverColors, push)
+  watch(() => !!current.value && library.isFavorite(current.value), push)
   watch(duration, push)
   watch(playing, () => {
     push()
@@ -111,13 +126,18 @@ export function useDesktopLyricBridge(): void {
   })
 
   watch(
-    () => settings.settings.lyrics.desktopEnabled,
+    active,
     (on) => {
-      if (on) void loadLyric()
+      if (on) {
+        if (cachedTrack !== current.value || !loaded) void loadLyric()
+        else push()
+      } else {
+        loadToken++
+      }
       syncTimerState()
-    }
+    },
+    { immediate: true }
   )
-  syncTimerState()
 
   onUnmounted(() => {
     unsubscribeSync?.()

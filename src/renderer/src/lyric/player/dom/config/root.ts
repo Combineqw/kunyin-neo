@@ -103,6 +103,8 @@ export const DEFAULT: Root = freezeObjectDeep({
   },
 
   effect: {
+    peripheralOpacity: 1,
+    focusRange: 2.2,
     scale: {
       enabled: false,
       min: 0.65,
@@ -117,6 +119,7 @@ export const DEFAULT: Root = freezeObjectDeep({
 
   scroll: {
     anchor: 50,
+    anchorMainText: false,
     animation: {
       mode: Scroll.Animation.Mode.Smooth,
       duration: 500,

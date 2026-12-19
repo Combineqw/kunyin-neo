@@ -133,7 +133,7 @@ export abstract class BaseLineElement {
 
     // `opacity` depends on both `hide` (override to 0) and `opacity` itself.
     if (current.hide !== prev.hide || current.opacity !== prev.opacity) {
-      style.opacity = current.hide ? '0' : current.opacity ? `${current.opacity}` : ''
+      style.opacity = current.hide ? '0' : (current.opacity?.toString() ?? '')
     }
 
     if (current.blur !== prev.blur) {

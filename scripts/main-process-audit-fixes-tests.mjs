@@ -88,6 +88,15 @@ export const crashReporter = { start() {} }
 STUBS.set(
   'stub:bridge-runtime',
   `const ctl = globalThis.__bridgeCtl
+export function getNativePlayHistory() { return null }
+export async function nativeParseProviderTracks() { return null }
+export function nativeStreamCacheLoadFile(cacheId, filePath) {
+  return ctl.loadLocal?.(cacheId, filePath) ?? null
+}
+export function nativeStreamCacheCancelFileLoad(cacheId) {
+  ctl.cancelled?.push(cacheId)
+  return true
+}
 export function nativeStreamCacheCreate(cacheId, maxBytes, dir) {
   if (ctl.failCreate) return null
   ctl.created.push({ cacheId, maxBytes, dir })
@@ -104,6 +113,8 @@ export function nativeStreamCacheRead() { return null }
 export function nativeStreamCacheStats() { return null }
 export function nativeAudioSinkCreate(sinkId, cacheId) { return ctl.failSink ? null : { sinkId, cacheId } }
 export function nativeAudioSinkSnapshot(sinkId) { return { sinkId } }
+export function nativeAudioSinkQueueNext() { return true }
+export function nativeAudioSinkClearQueueNext() { return true }
 export function nativeAudioSinkClose() { return true }
 export function nativeAudioSinkSetVolume() { return true }
 export function nativeAudioSinkSwitchDevice() { return true }
@@ -152,6 +163,8 @@ export function initLibrary() {}
 export function onLibraryChange() {}
 export function getPlaylists() { return ctl.playlists }
 export function queryPlaylistSongs(playlistId) { return ctl.songsByPlaylist[playlistId] ?? [] }
+export async function getPlaylistsAsync() { return getPlaylists() }
+export async function queryPlaylistSongsAsync(playlistId) { return queryPlaylistSongs(playlistId) }
 export function createPlaylist() { return 0 }
 export function deletePlaylist() {}
 export function renamePlaylist() {}
@@ -163,13 +176,14 @@ export function isFavorite() { return false }
 export function toggleFavorite() { return false }
 export function addToTrial() {}
 export function queryTrialSongs() { return [] }
+export async function queryTrialSongsAsync() { return queryTrialSongs() }
 export function getRedirect() { return null }
 export function setRedirect() {}
 export function clearRedirect() {}
 export function migrateLocalSongPath() {}
 export function sortPlaylistSongs() {}
 export function replacePlaylistSongs() {}
-export function addToPlaylistBatch() { return { added: 0, skipped: 0 } }
+export async function addToPlaylistBatchAsync() { return { added: 0, skipped: 0 } }
 export function updateSongInfos() {}
 `
 )
@@ -203,6 +217,7 @@ STUBS.set(
   `export function num(v, d) { const n = Number(v); return Number.isFinite(n) ? n : d }
 export function parseMusicElements() { return [] }
 export function parseMusicPayItem() { return null }
+export function parsePlaylistTrack() { return null }
 export function parseSearchItem() { return null }
 export function unescapeXml(v) { return v ?? '' }`
 )
@@ -210,6 +225,7 @@ STUBS.set('stub:providers-lyric', 'export async function getKwLyric() { return n
 STUBS.set(
   'stub:net-request',
   `export async function requestBuffer(url) { globalThis.__netCtl.lastUrl = url; return globalThis.__netCtl.buffer }
+export async function requestJson() { return {} }
 export async function requestText() { return '' }`
 )
 const commonUrl = pathToFileURL(join(repo, 'src/common/index.ts')).href
@@ -347,6 +363,26 @@ await check('I-1d 损坏文件被移走后再次加载不再重复备份', '第�
   assert.equal(corruptBackups().length, before)
 })
 
+await check('设置加载跳过破损主题并保留其他设置', '只过滤坏主题，磁盘原文件保留', async () => {
+  const theme = {
+    id: 'legacy-theme',
+    name: '旧版主题',
+    primary: '#305060',
+    font: '#112233',
+    bgImage: String.raw`C:\Music\cover.png`
+  }
+  const original = JSON.stringify({
+    version: 3,
+    appearance: { customThemes: [null, theme, { ...theme, id: 'invalid', primary: 42 }] },
+    player: { volume: 0.42 }
+  })
+  writeFileSync(settingsPath, original, 'utf8')
+  const loaded = await newSettings()
+  assert.deepEqual(loaded.appearance.customThemes, [{ ...theme, isDark: false, isDarkFont: false }])
+  assert.equal(loaded.player.volume, 0.42)
+  assert.equal(readFileSync(settingsPath, 'utf8'), original)
+})
+
 await check('I-12 getSettings 返回深拷贝：外部修改不污染进程内单例与 DEFAULT_SETTINGS', '同一实例两次调用互不影响', async () => {
   rmSync(settingsPath, { force: true })
   const store = await freshSettingsModule()
@@ -370,6 +406,18 @@ await check('I-12b 缺省嵌套数组来自深拷贝而不是 DEFAULT_SETTINGS �
   assert.notEqual(common.DEFAULT_SETTINGS.player.equalizerGains[0], 99, 'DEFAULT_SETTINGS 的数组被就地改写')
 })
 
+await check('歌单添加位置使用默认值并能保存重载', '旧设置尾插，顶部可以持久化，非法值恢复尾插', async () => {
+  writeFileSync(settingsPath, JSON.stringify({ list: { showOperationButtons: false } }), 'utf8')
+  const store = await freshSettingsModule()
+  assert.equal(store.getSettings().list.addToPlaylistPosition, 'bottom')
+  store.updateSettings({ list: { addToPlaylistPosition: 'top' } })
+  const saved = await newSettings()
+  assert.equal(saved.list.addToPlaylistPosition, 'top')
+  assert.equal(saved.list.showOperationButtons, false)
+  store.updateSettings({ list: { addToPlaylistPosition: 'invalid' } })
+  assert.equal((await newSettings()).list.addToPlaylistPosition, 'bottom')
+})
+
 // ── I-2 / I-3 orchestrator ──────────────────────────────────────────────
 const audioDir = join(scratch, 'audio')
 mkdirSync(audioDir, { recursive: true })
@@ -381,6 +429,8 @@ const resetBridge = () => {
   ctl.failCreate = false
   ctl.failWriteAt = -1
   ctl.failSink = false
+  ctl.loadLocal = undefined
+  ctl.cancelled = []
 }
 
 await check('I-2 流缓存创建后写入失败 → 已创建的缓存被 close', 'ok:false 且 close 恰好一次', async () => {
@@ -446,6 +496,39 @@ await check('I-2c 正常加载仍然返回 { ok, sinkId, snapshot } 契约', '�
   assert.equal(result.ok, true)
   assert.match(result.sinkId, /^sink_/)
   assert.ok(result.snapshot)
+})
+
+await check('Local Rust load superseded by a new track', 'stale cache is closed and the new sink remains active', async () => {
+  resetBridge()
+  const player = new orchestrator.NativePlayerOrchestrator()
+  const jobs = []
+  ctl.loadLocal = (id) => new Promise((resolve) => jobs.push({ id, resolve }))
+  const first = player.loadTrack({ filePath: 'first.wav' })
+  const second = player.loadTrack({ filePath: 'second.wav' })
+  assert.deepEqual(ctl.cancelled, [jobs[0].id])
+  jobs[1].resolve()
+  const next = await second
+  assert.equal(next.ok, true)
+  jobs[0].resolve()
+  assert.equal((await first).ok, false)
+  assert.deepEqual(ctl.closed, [jobs[0].id])
+  assert.equal(player.getSnapshot()?.sinkId, next.sinkId)
+  player.closeCurrent()
+  assert.deepEqual(ctl.closed, [jobs[0].id, jobs[1].id])
+})
+
+await check('Stopping during local Rust load', 'a completed stale read cannot attach a sink', async () => {
+  resetBridge()
+  const player = new orchestrator.NativePlayerOrchestrator()
+  let job
+  ctl.loadLocal = (id) => new Promise((resolve) => { job = { id, resolve } })
+  const loading = player.loadTrack({ filePath: 'stopped.wav' })
+  assert.equal(player.stop(), true)
+  assert.deepEqual(ctl.cancelled, [job.id])
+  job.resolve()
+  assert.equal((await loading).ok, false)
+  assert.deepEqual(ctl.closed, [job.id])
+  assert.equal(player.isActive(), false)
 })
 
 // ── I-4 / I-5 library.ts ───────────────────────────────────────────────
@@ -593,7 +676,7 @@ await check('I-10 setBounds 前有有限性/正数校验', '校验语句在 setB
 await check('I-11 四条写操作包在同一个事务里', 'transaction 包住 song/event/prune', () => {
   const source = readRepo('src/main/store/playlog.ts')
   const txAt = source.indexOf('db.transaction(')
-  const songAt = source.indexOf('insertSong(db, input)')
+  const songAt = source.indexOf('insertSong(db, input, storageId)')
   const eventAt = source.indexOf('insertPlayEvent(db, input')
   const pruneAt = source.indexOf('prunePlayEvents(db)')
   assert.ok(txAt > 0 && songAt > txAt && eventAt > songAt && pruneAt > eventAt)
@@ -618,6 +701,52 @@ await check('I-11b 真跑：事务中途失败整体回滚，事件数不变', '
   })
   assert.throws(() => tx(), /模拟中途失败/)
   assert.equal(playlog.countPlayEvents(), after, '失败的事务必须整体回滚')
+})
+
+await check('酷狗零 ID 播放事件各自关联对应歌曲', '两首不同哈希各留一条事件', async () => {
+  const db = (await import(pathToFileURL(join(repo, 'src/main/store/db.ts')).href)).getDb()
+  for (const hash of ['first', 'second']) {
+    playlog.recordPlayEvent({
+      item: { id: 0, type: 'kg', hash, title: hash, artist: 'test' },
+      playedAt: Date.now(),
+      durationMs: 10000,
+      playedMs: 9500,
+      ended: true
+    })
+  }
+  const rows = db.prepare(
+    "SELECT s.song_json FROM songs s JOIN play_events p USING(song_id, source) WHERE s.source = 'kg' ORDER BY p.id"
+  ).all()
+  assert.deepEqual(rows.map((row) => JSON.parse(row.song_json).hash), ['first', 'second'])
+})
+
+await check('最近播放按事件游标分页并越过损坏歌曲快照', '损坏行被跳过但游标仍推进', async () => {
+  const db = (await import(pathToFileURL(join(repo, 'src/main/store/db.ts')).href)).getDb()
+  const first = { id: 21, type: 'wy', title: 'Recent first', artist: 'test', album: '', cover: '', duration: 10000, qualities: {} }
+  const second = { ...first, id: 22, title: 'Recent second' }
+  playlog.recordPlayEvent({ item: first, playedAt: 1000, durationMs: 10000, playedMs: 2000, ended: false })
+  playlog.recordPlayEvent({ item: second, playedAt: 2000, durationMs: 10000, playedMs: 8000, ended: false })
+  playlog.recordPlayEvent({ item: first, playedAt: 3000, durationMs: 10000, playedMs: 10000, ended: true })
+
+  const newest = await playlog.queryRecentPlayHistory(undefined, 1)
+  assert.deepEqual(newest.items.map((entry) => entry.item.title), ['Recent first'])
+  assert.equal(newest.items[0].playedAt, 3000)
+  assert.equal(newest.items[0].completion, 1)
+  assert.equal(newest.hasMore, true)
+  assert.equal(newest.nextCursor, newest.items[0].id)
+
+  db.prepare("UPDATE songs SET song_json = 'broken snapshot' WHERE song_id = 22 AND source = 'wy'").run()
+  const damaged = await playlog.queryRecentPlayHistory(newest.nextCursor, 1)
+  assert.deepEqual(damaged.items, [])
+  assert.equal(damaged.hasMore, true)
+  assert.ok(damaged.nextCursor)
+  const older = await playlog.queryRecentPlayHistory(damaged.nextCursor, 1)
+  assert.equal(older.items[0].item.title, 'Recent first')
+
+  const songCount = db.prepare('SELECT COUNT(*) AS count FROM songs').get().count
+  playlog.clearPlayHistory()
+  assert.equal(playlog.countPlayEvents(), 0)
+  assert.equal(db.prepare('SELECT COUNT(*) AS count FROM songs').get().count, songCount)
 })
 
 // ── I-13 设置归一化 / 恢复出口 / 临时文件 ───────────────────────────────

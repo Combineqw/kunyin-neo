@@ -5,7 +5,15 @@
  * - LX 导入：解析 playList_v2 / playListPart_v2（支持 gzip .lxmc），复用 sync/codec.songFromJson。
  * 落地统一走 library.ts 的 *Direct 无副作用变体，最后 refreshAfterRestore。
  */
-import { IpcChannels, type AppSettings, type MusicItem } from '@common'
+import {
+  DEFAULT_SETTINGS,
+  getMusicItemCollectionKey,
+  IpcChannels,
+  themeConfigFromJson,
+  type AppSettings,
+  type DeepPartial,
+  type MusicItem
+} from '@common'
 import { dialog } from 'electron'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { gunzipSync } from 'node:zlib'
@@ -13,7 +21,9 @@ import { getMainWindow } from '../../windows/main'
 import { handle } from '../../ipc/helpers'
 import { applySettingsChanged } from '../../ipc/handlers/settings'
 import { getSettings, updateSettings } from '../../store/settings'
+import { getDb } from '../../store/db'
 import * as store from '../../store/library'
+import { runLibraryWrite } from '../../store/library-write-queue'
 import { songFromJson } from '../sync/codec'
 
 const BACKUP_VERSION = 1
@@ -36,7 +46,7 @@ interface BackupRoot {
   version: number
   type: 'full' | 'playlists_only'
   created_at: number
-  settings?: AppSettings
+  settings?: DeepPartial<AppSettings>
   favorites?: SongEntry[]
   playlists?: PlaylistEntry[]
   trial?: PlaylistSongEntry[]
@@ -62,6 +72,7 @@ export interface RestoreResult {
   songsAdded: number
   songsSkipped: number
   settingsRestored: boolean
+  settingsError?: 'write-failed'
 }
 
 export interface LxImportResult {
@@ -138,11 +149,63 @@ export function exportPlaylists(
 
 // ─── 备份解析 / 恢复 ───
 
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function validTimestamp(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value)
+}
+
+function songEntry(value: unknown): value is SongEntry {
+  return record(value) && typeof value.song_json === 'string' && validTimestamp(value.added_at)
+}
+
+function playlistSongEntry(value: unknown): value is PlaylistSongEntry {
+  return record(value) && validTimestamp(value.position) && songEntry(value)
+}
+
+function playlistEntry(value: unknown): value is PlaylistEntry {
+  return (
+    record(value) &&
+    typeof value.name === 'string' &&
+    validTimestamp(value.created_at) &&
+    Array.isArray(value.songs) &&
+    value.songs.every(playlistSongEntry)
+  )
+}
+
+/** A v1 settings backup can omit fields introduced by newer desktop versions. */
+function validSettingsShape(value: unknown, defaults: Record<string, unknown>): boolean {
+  if (!record(value)) return false
+  return Object.entries(defaults).every(([key, expected]) => {
+    if (!record(expected) || !Object.hasOwn(value, key)) return true
+    return validSettingsShape(value[key], expected)
+  })
+}
+
 function parseBackupFile(filePath: string): BackupRoot {
-  const text = readFileSync(filePath, 'utf-8')
-  const root = JSON.parse(text) as BackupRoot
-  if ((root.version ?? 0) < 1) throw new Error('unsupported_version')
-  return root
+  const root: unknown = JSON.parse(readFileSync(filePath, 'utf-8'))
+  if (!record(root) || root.version !== BACKUP_VERSION) throw new Error('unsupported_version')
+  if (
+    (root.type !== undefined && root.type !== 'full' && root.type !== 'playlists_only') ||
+    (root.created_at !== undefined && !validTimestamp(root.created_at)) ||
+    (root.settings !== undefined && !validSettingsShape(root.settings, { ...DEFAULT_SETTINGS })) ||
+    (root.favorites !== undefined &&
+      (!Array.isArray(root.favorites) || !root.favorites.every(songEntry))) ||
+    (root.playlists !== undefined &&
+      (!Array.isArray(root.playlists) || !root.playlists.every(playlistEntry))) ||
+    (root.trial !== undefined &&
+      (!Array.isArray(root.trial) || !root.trial.every(playlistSongEntry)))
+  ) {
+    throw new Error('备份内容结构无效')
+  }
+  const appearance = record(root.settings) ? root.settings.appearance : undefined
+  if (record(appearance) && Object.hasOwn(appearance, 'customThemes')) {
+    if (!Array.isArray(appearance.customThemes)) throw new Error('备份中的自定义主题列表无效')
+    appearance.customThemes = appearance.customThemes.map((theme: unknown) => themeConfigFromJson(theme))
+  }
+  return root as unknown as BackupRoot
 }
 
 export function parseBackup(filePath: string): BackupSummary {
@@ -169,26 +232,23 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
     settingsRestored: false
   }
 
-  if (options.restoreSettings && root.settings) {
-    const restored = updateSettings(root.settings)
-    // 恢复是全量覆盖，等价于整份 settings 的 patch：广播与代理重设必须和普通设置变更走同一个出口
-    applySettingsChanged(restored, root.settings)
-    result.settingsRestored = true
-  }
-
   if (options.restorePlaylists) {
-    try {
-      const favPid = store.getFavoritesPlaylistId()
+    const favPid = store.getFavoritesPlaylistId()
+    const trialId = store.getTrialPlaylistId()
+    getDb().transaction(() => {
+      const favorites = new Set(store.queryPlaylistSongs(favPid).map(getMusicItemCollectionKey))
       for (const entry of root.favorites ?? []) {
         const item = safeParse(entry.song_json)
         if (!item) {
           result.songsSkipped++
           continue
         }
-        if (store.isFavorite(item)) {
+        const key = getMusicItemCollectionKey(item)
+        if (favorites.has(key)) {
           result.favoritesSkipped++
         } else if (favPid > 0) {
           if (store.appendSongDirect(favPid, entry.song_json, entry.added_at)) {
+            favorites.add(key)
             result.favoritesAdded++
           } else {
             result.songsSkipped++
@@ -209,7 +269,6 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
         }
       }
 
-      const trialId = store.getTrialPlaylistId()
       if (trialId > 0) {
         for (const song of root.trial ?? []) {
           if (store.addToPlaylistDirect(trialId, song.song_json, song.added_at, song.position)) {
@@ -219,9 +278,21 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
           }
         }
       }
-    } finally {
-      store.refreshAfterRestore()
+    })()
+    store.refreshAfterRestore()
+  }
+
+  if (options.restoreSettings && root.settings) {
+    let restored: AppSettings
+    try {
+      restored = updateSettings(root.settings)
+    } catch {
+      // SQLite changes already committed. Report the settings failure without replaying the import.
+      result.settingsError = 'write-failed'
+      return result
     }
+    applySettingsChanged(restored, root.settings)
+    result.settingsRestored = true
   }
 
   return result
@@ -321,10 +392,6 @@ export function parseLx(filePath: string): LxImportSummary | null {
   return { playlistsCount: lists.length, songsCount, detail }
 }
 
-function keyOf(i: MusicItem): string {
-  return `${i.id}_${i.type}`
-}
-
 export function importLx(filePath: string): LxImportResult | null {
   const lists = parseLxPlaylists(filePath)
   if (!lists) return null
@@ -336,18 +403,20 @@ export function importLx(filePath: string): LxImportResult | null {
     songsSkipped: 0
   }
   const now = Date.now()
+  const trialId = store.getTrialPlaylistId()
+  const favoritesId = store.getFavoritesPlaylistId()
 
-  try {
+  getDb().transaction(() => {
     for (const pl of lists) {
       if (pl.systemKind === 'trial') {
-        const pid = store.getTrialPlaylistId()
+        const pid = trialId
         if (pid <= 0) {
           result.songsSkipped += pl.songs.length
           continue
         }
-        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        const existing = new Set(store.queryPlaylistSongs(pid).map(getMusicItemCollectionKey))
         pl.songs.forEach((song, idx) => {
-          const k = keyOf(song)
+          const k = getMusicItemCollectionKey(song)
           if (existing.has(k)) {
             result.songsSkipped++
             return
@@ -362,14 +431,14 @@ export function importLx(filePath: string): LxImportResult | null {
           result.songsAdded++
         })
       } else if (pl.systemKind === 'favorites') {
-        const pid = store.getFavoritesPlaylistId()
+        const pid = favoritesId
         if (pid <= 0) {
           result.songsSkipped += pl.songs.length
           continue
         }
-        const existing = new Set(store.queryPlaylistSongs(pid).map(keyOf))
+        const existing = new Set(store.queryPlaylistSongs(pid).map(getMusicItemCollectionKey))
         pl.songs.forEach((song, idx) => {
-          const k = keyOf(song)
+          const k = getMusicItemCollectionKey(song)
           if (existing.has(k)) {
             result.songsSkipped++
             return
@@ -398,16 +467,17 @@ export function importLx(filePath: string): LxImportResult | null {
         })
       }
     }
-  } finally {
-    store.refreshAfterRestore()
-  }
+  })()
+  store.refreshAfterRestore()
 
   return result
 }
 
 function safeParse(json: string): MusicItem | null {
   try {
-    return JSON.parse(json) as MusicItem
+    const item: unknown = JSON.parse(json)
+    if (!record(item) || !Number.isFinite(item.id) || typeof item.type !== 'string') return null
+    return item as unknown as MusicItem
   } catch {
     return null
   }
@@ -426,10 +496,12 @@ export function registerBackupHandlers(): void {
   )
   handle(IpcChannels.BACKUP_PARSE, (filePath: string) => parseBackup(filePath))
   handle(IpcChannels.BACKUP_RESTORE, (filePath: string, options: RestoreOptions) =>
-    restoreBackup(filePath, options)
+    runLibraryWrite(() => restoreBackup(filePath, options))
   )
   handle(IpcChannels.BACKUP_LX_PARSE, (filePath: string) => parseLx(filePath))
-  handle(IpcChannels.BACKUP_LX_IMPORT, (filePath: string) => importLx(filePath))
+  handle(IpcChannels.BACKUP_LX_IMPORT, (filePath: string) =>
+    runLibraryWrite(() => importLx(filePath))
+  )
 
   handle(IpcChannels.BACKUP_PICK_SAVE, async (defaultName: string) => {
     const win = getMainWindow()

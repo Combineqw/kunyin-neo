@@ -21,7 +21,9 @@ import {
   type PlaylistSearchResult,
   type UserInfo
 } from '@common'
-import { BaseProvider } from '../base'
+import { BaseProvider, type ProviderSearchOptions } from '../base'
+import { parseSearchTracks } from '../parseSearchTracks'
+import { parseCatalogEntries } from '../parseCatalogEntries'
 import { requestJson } from '../../net/request'
 import { eapiPost, extractMusicU, weapiPost } from '../../crypto/netease'
 import { parseYrc } from '../../crypto/lyric'
@@ -29,7 +31,10 @@ import { enrichFromQualityDetail, num, parseTrackInfo } from './item'
 import {
   nativeParsePlaylistEntry,
   nativeParseAlbumEntry,
-  nativeParseArtistEntry
+  nativeParseArtistEntry,
+  type NativeAlbumEntry,
+  type NativeArtistEntry,
+  type NativePlaylistEntry
 } from '../../native/bridge'
 
 /** 字节 → MB/GB 显示（MV 音质档用）。 */
@@ -52,7 +57,12 @@ export class WyProvider extends BaseProvider {
   }
 
   // —— 搜索 ——
-  async search(keyword: string, page = 0, size = 20): Promise<MusicListResult> {
+  async search(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<MusicListResult> {
     const apiPage = page + 1
     const json = await eapiPost('/api/search/song/list/page', {
       keyword,
@@ -63,12 +73,14 @@ export class WyProvider extends BaseProvider {
       total: apiPage === 1,
       limit: size
     }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyList(page, size)
+    if (!json || json.code !== 200) return this.failedSongSearch(page, size, options)
     const resources: any[] = json.data?.resources ?? []
     const totalCount = num(json.data?.totalCount, 0)
-    const items = resources
-      .map((r) => parseTrackInfo(r?.baseInfo?.simpleSongData))
-      .filter((x): x is NeteaseMusicItem => !!x)
+    const items = await parseSearchTracks(
+      'wy',
+      resources.map((r) => r?.baseInfo?.simpleSongData),
+      parseTrackInfo
+    )
     const result = await this.enrichAll(items)
     return { source: 'wy', hasNext: apiPage * size < totalCount, page, size, result }
   }
@@ -91,7 +103,12 @@ export class WyProvider extends BaseProvider {
       .filter((x: any): x is string => typeof x === 'string')
   }
 
-  async searchAlbum(keyword: string, page = 0, size = 20): Promise<AlbumSearchResult> {
+  async searchAlbum(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<AlbumSearchResult> {
     const json = await eapiPost('/api/v1/search/album/get', {
       s: keyword,
       limit: String(size),
@@ -102,15 +119,23 @@ export class WyProvider extends BaseProvider {
       checkToken: 'firstRequest',
       sub: 'false'
     }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyPage(page, size)
+    if (!json || json.code !== 200) return this.failedCatalogSearch('专辑', page, size, options)
     const total = num(json.result?.albumCount, 0)
-    const result = (json.result?.albums ?? [])
-      .map((a: any) => this.parseAlbumEntry(a))
-      .filter((x: any): x is AlbumInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'wy',
+      'album',
+      json.result?.albums ?? [],
+      (row, native) => this.parseAlbumEntry(row, native)
+    )
     return { source: 'wy', hasNext: (page + 1) * size < total, page, size, result }
   }
 
-  async searchArtist(keyword: string, page = 0, size = 20): Promise<ArtistSearchResult> {
+  async searchArtist(
+    keyword: string,
+    page = 0,
+    size = 20,
+    options?: ProviderSearchOptions
+  ): Promise<ArtistSearchResult> {
     const json = await eapiPost('/api/v1/search/artist/get', {
       s: keyword,
       limit: String(size),
@@ -122,11 +147,14 @@ export class WyProvider extends BaseProvider {
       sub: 'false',
       e_r: false
     }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyPage(page, size)
+    if (!json || json.code !== 200) return this.failedCatalogSearch('歌手', page, size, options)
     const total = num(json.result?.artistCount, 0)
-    const result = (json.result?.artists ?? [])
-      .map((a: any) => this.parseArtistEntry(a))
-      .filter((x: any): x is ArtistInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'wy',
+      'artist',
+      json.result?.artists ?? [],
+      (row, native) => this.parseArtistEntry(row, native)
+    )
     return { source: 'wy', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -142,12 +170,15 @@ export class WyProvider extends BaseProvider {
       checkToken: 'firstRequest',
       sub: 'false',
       e_r: false
-    }).catch(() => null)
-    if (!json || json.code !== 200) return this.emptyPage(page, size)
+    })
+    if (json?.code !== 200) throw new Error('网易云歌单目录暂不可用')
     const total = num(json.result?.playlistCount, 0)
-    const result = (json.result?.playlists ?? [])
-      .map((pl: any) => this.parsePlaylistEntry(pl))
-      .filter((x: any): x is PlayListInfoResult => !!x)
+    const result = await parseCatalogEntries(
+      'wy',
+      'playlist',
+      json.result?.playlists ?? [],
+      (row, native) => this.parsePlaylistEntry(row, native)
+    )
     return { source: 'wy', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -212,9 +243,7 @@ export class WyProvider extends BaseProvider {
   async getAlbumSongs(albumId: string): Promise<MusicListResult> {
     const p = await this.fetchAlbumPayload(albumId)
     if (!p) return this.emptyList()
-    const items = (p.songs ?? [])
-      .map((s: any) => parseTrackInfo(s))
-      .filter((x: any): x is NeteaseMusicItem => !!x)
+    const items = await parseSearchTracks('wy', p.songs ?? [], parseTrackInfo)
     const result = await this.enrichAll(items)
     return { source: 'wy', hasNext: false, page: 0, size: result.length, result }
   }
@@ -258,9 +287,7 @@ export class WyProvider extends BaseProvider {
       e_r: false
     }).catch(() => null)
     if (!json || json.code !== 200) return this.emptyList(page, size)
-    const items = (json.songs ?? [])
-      .map((s: any) => parseTrackInfo(s))
-      .filter((x: any): x is NeteaseMusicItem => !!x)
+    const items = await parseSearchTracks('wy', json.songs ?? [], parseTrackInfo)
     const result = await this.enrichAll(items)
     return { source: 'wy', hasNext: false, page, size, result }
   }
@@ -283,9 +310,9 @@ export class WyProvider extends BaseProvider {
     }).catch(() => null)
     if (!json || json.code !== 200) return this.emptyPage(page, size)
     const total = num(json.artist?.albumSize, 0)
-    const result = (json.hotAlbums ?? [])
-      .map((a: any) => this.parseAlbumEntry(a))
-      .filter((x: any): x is AlbumInfoResult => !!x)
+    const result = await parseCatalogEntries('wy', 'album', json.hotAlbums ?? [], (row, native) =>
+      this.parseAlbumEntry(row, native)
+    )
     return { source: 'wy', hasNext: (page + 1) * size < total, page, size, result }
   }
 
@@ -449,9 +476,9 @@ export class WyProvider extends BaseProvider {
   }
 
   // —— 私有 ——
-  private parseAlbumEntry(o: any): AlbumInfoResult | null {
+  private parseAlbumEntry(o: any, nativeEntry?: NativeAlbumEntry | null): AlbumInfoResult | null {
     if (o?.id == null || !o.name) return null
-    const rustParsed = nativeParseAlbumEntry('wy', o)
+    const rustParsed = nativeEntry === undefined ? nativeParseAlbumEntry('wy', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'wy',
@@ -476,9 +503,12 @@ export class WyProvider extends BaseProvider {
     }
   }
 
-  private parseArtistEntry(o: any): ArtistInfoResult | null {
+  private parseArtistEntry(
+    o: any,
+    nativeEntry?: NativeArtistEntry | null
+  ): ArtistInfoResult | null {
     if (o?.id == null || !o.name) return null
-    const rustParsed = nativeParseArtistEntry('wy', o)
+    const rustParsed = nativeEntry === undefined ? nativeParseArtistEntry('wy', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'wy',
@@ -499,9 +529,12 @@ export class WyProvider extends BaseProvider {
     }
   }
 
-  private parsePlaylistEntry(o: any): PlayListInfoResult | null {
+  private parsePlaylistEntry(
+    o: any,
+    nativeEntry?: NativePlaylistEntry | null
+  ): PlayListInfoResult | null {
     if (o?.id == null || !o.name) return null
-    const rustParsed = nativeParsePlaylistEntry('wy', o)
+    const rustParsed = nativeEntry === undefined ? nativeParsePlaylistEntry('wy', o) : nativeEntry
     if (rustParsed) {
       return {
         source: 'wy',
@@ -554,10 +587,8 @@ export class WyProvider extends BaseProvider {
         .join(',')
       const json = await weapiPost('/api/v3/song/detail', { c: `[${c}]` }).catch(() => null)
       if (json?.code === 200) {
-        for (const s of json.songs ?? []) {
-          const it = parseTrackInfo(s)
-          if (it) out.push(it)
-        }
+        const items = await parseSearchTracks('wy', json.songs ?? [], parseTrackInfo)
+        out.push(...items)
       }
     }
     return out

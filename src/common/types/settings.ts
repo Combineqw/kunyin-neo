@@ -10,6 +10,16 @@ import type { IrsProfile } from './irs'
 import { DEFAULT_CUSTOM_ANIMATION_PACK, type AnimationPack } from './animation'
 
 export type PlayMode = 'order' | 'listLoop' | 'singleLoop' | 'random' | 'heartbeat'
+/** 无缝接曲/AutoMix 模式见 player.mixMode */
+export type MixMode = 'off' | 'gaplessOnly' | 'autoMix'
+export const MIX_MODES: readonly MixMode[] = ['off', 'gaplessOnly', 'autoMix']
+export const DEFAULT_MIX_MAX_TRANSITION_MS = 4000
+export const MIX_MAX_TRANSITION_MS_RANGE = { min: 200, max: 15000 } as const
+
+/** 运行时校验：仅接受三种合法值，其余一律回落 'autoMix' */
+export function isMixMode(value: unknown): value is MixMode {
+  return value === 'off' || value === 'gaplessOnly' || value === 'autoMix'
+}
 export type EqualizerPresetId = 'flat' | 'bass' | 'vocal' | 'treble' | 'custom'
 
 /** 界面亮度档位（护眼）。'standard' = 不改动主题原色。
@@ -109,6 +119,8 @@ export interface AppSettings {
     albumListMode: boolean
     /** 歌手页专辑按发行时间升序排列（false=新→旧，true=旧→新） */
     albumSortAsc: boolean
+    /** 添加歌曲到歌单、收藏和试听列表时的位置 */
+    addToPlaylistPosition: 'top' | 'bottom'
   }
 
   player: {
@@ -169,16 +181,27 @@ export interface AppSettings {
     replayGainPreampDb: number
     /** 正增益上限，单位 dB；峰值标签仍会进一步限制削波风险。 */
     replayGainMaxDb: number
+    /** Windows 上为符合条件的在线歌曲试用 Rust 音频输出。 */
+    nativeRemoteAudioEnabled: boolean
     /** 独立迷你播放器悬浮窗开关 */
     miniPlayerEnabled: boolean
     /** 迷你播放器背景不透明度 10..100（百分比，默认 72） */
     miniPlayerOpacity: number
+    miniPlayerAurora: 'flow' | 'static' | 'off'
     /** 迷你播放器窗口左上角位置（null 表示默认右下角） */
     miniPlayerX: number | null
     miniPlayerY: number | null
     dailyRecommendationEnabled: boolean
     heartbeatEnabled: boolean
     recommendationMaxPerArtist: number
+    /** 无缝接曲/AutoMix 模式：off 关闭，gaplessOnly 仅零间隔拼接，autoMix 自动分析与过渡 */
+    mixMode: MixMode
+    /** AutoMix 单次过渡时长上限，单位 ms，范围 200..15000（默认 4000） */
+    mixMaxTransitionMs: number
+    /** AutoMix 是否允许微调速率（变速不变调）以对齐节拍 */
+    mixAllowTempoAdjust: boolean
+    /** AutoMix 是否按响度/ReplayGain 平衡过渡两端音量 */
+    mixLoudnessBalance: boolean
   }
 
   /** 音质过滤（播放取流与下载共用） */
@@ -219,6 +242,8 @@ export interface AppSettings {
     /** 桌面歌词窗口尺寸 */
     desktopWidth: number
     desktopHeight: number
+    /** 桌面歌词背景圆角半径 px */
+    desktopCornerRadius: number
     /** 限制窗口留在当前屏幕工作区内 */
     desktopLockScreen: boolean
     /** 使用更舒缓的延迟滚动 */
@@ -277,6 +302,8 @@ export interface AppSettings {
     desktopBoldExtended: boolean
     /** 桌面歌词背景不透明度 0..1（0=全透明） */
     desktopBgOpacity: number
+    desktopCombinedBgOpacity: number
+    desktopAurora: 'flow' | 'static' | 'off'
   }
 
   network: {
@@ -297,6 +324,8 @@ export interface AppSettings {
     saveAlbumCover: boolean
     /** 文件名追加采样率/位深标记，如 [16Bit-44.1kHz]（仅无损，对应 Android downloadSampleRateTag） */
     appendQualityTag: boolean
+    /** Convert Apple Music ALAC downloads to lossless FLAC. */
+    appleAlacToFlac: boolean
     maxConcurrent: number
     /** 文件命名风格（对应 Android DownloadNamingStyle） */
     namingStyle: 'artist-title' | 'title-artist' | 'title-only'
@@ -377,7 +406,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   list: {
     showOperationButtons: true,
     albumListMode: false,
-    albumSortAsc: false
+    albumSortAsc: false,
+    addToPlaylistPosition: 'bottom'
   },
   player: {
     volume: 1,
@@ -415,13 +445,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
     replayGainMode: 'track',
     replayGainPreampDb: 0,
     replayGainMaxDb: 6,
+    nativeRemoteAudioEnabled: false,
     miniPlayerEnabled: false,
     miniPlayerOpacity: 72,
+    miniPlayerAurora: 'flow',
     miniPlayerX: null,
     miniPlayerY: null,
     dailyRecommendationEnabled: true,
     heartbeatEnabled: true,
-    recommendationMaxPerArtist: 2
+    recommendationMaxPerArtist: 2,
+    mixMode: 'autoMix',
+    mixMaxTransitionMs: DEFAULT_MIX_MAX_TRANSITION_MS,
+    mixAllowTempoAdjust: true,
+    mixLoudnessBalance: true
   },
   quality: {
     blockAi: true,
@@ -445,16 +481,17 @@ export const DEFAULT_SETTINGS: AppSettings = {
     desktopY: null,
     desktopWidth: 640,
     desktopHeight: 180,
+    desktopCornerRadius: 22,
     desktopLockScreen: true,
     desktopDelayScroll: true,
     desktopScrollAlign: 'center',
     desktopHoverHide: false,
     desktopDirection: 'horizontal',
-    desktopAlign: 'left',
+    desktopAlign: 'center',
     desktopFont: '',
     desktopFontSize: 28,
     desktopFontWeight: 600,
-    desktopLineGap: 36,
+    desktopLineGap: 22,
     desktopColorActive: '#E8C083',
     desktopColorNormal: '#F5F5F2',
     desktopStrokeColor: '#151515',
@@ -473,7 +510,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     desktopBoldSyllable: true,
     desktopBoldLine: true,
     desktopBoldExtended: false,
-    desktopBgOpacity: 0.28
+    desktopBgOpacity: 0.28,
+    desktopCombinedBgOpacity: 0.72,
+    desktopAurora: 'flow'
   },
   network: {
     proxy: {
@@ -488,6 +527,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     preferredQuality: 'flac',
     saveAlbumCover: true,
     appendQualityTag: true,
+    appleAlacToFlac: true,
     maxConcurrent: 3,
     namingStyle: 'artist-title',
     trackNumberPrefix: true,
@@ -546,8 +586,33 @@ export type CacheKind = 'resource' | 'url' | 'lyric'
 export interface AuthState {
   /** 当前卡密（authst）；为空表示未激活 */
   authst: string
-  /** 最近一次校验是否通过 */
+  /** 当前保存的卡密是否已通过校验 */
   isValid: boolean
   /** 校验反馈信息 */
   message: string
 }
+
+export interface AuthActivationResult {
+  ok: boolean
+  state: AuthState
+  message: string
+}
+
+export type CdkQueryResult =
+  | { ok: false; message: string }
+  | {
+      ok: true
+      info: {
+        type: string
+        state: string
+        activatedAt: string
+        expiresAt: string
+        quota: {
+          limit: number
+          used: number
+          periodDays: number
+          resetAt: string
+          exceeded: boolean
+        }
+      }
+    }

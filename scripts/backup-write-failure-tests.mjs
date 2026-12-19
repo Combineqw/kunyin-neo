@@ -11,13 +11,25 @@ const expectedModules = [
   'src/main/store/library.ts',
   'src/main/modules/backup/index.ts',
   'src/main/modules/sync/codec.ts',
-  'src/preload/index.ts'
+  'src/preload/index.ts',
+  'src/common/types/music.ts',
+  'src/main/store/song-storage.ts',
+  'src/main/store/library-write-queue.ts',
+  'src/common/domain/themeFile.ts'
 ].map((name) => resolve(root, name))
 const loadedModules = new Set()
 const handlers = new Map()
 const routes = []
 const backupFiles = new Map()
 const exposed = {}
+const legacyTheme = {
+  id: 'old-custom-theme',
+  name: '旧版主题',
+  isDark: false,
+  primary: '#305060',
+  font: 'rgb(20, 35, 40)',
+  bgImage: String.raw`C:\Music\cover.png`
+}
 const state = {
   handlers,
   routes,
@@ -29,7 +41,10 @@ const state = {
   rejectedWrites: 0,
   rejectWrites: false,
   rejectSongId: null,
-  libraryNotifications: 0
+  libraryNotifications: 0,
+  settingsNotifications: 0,
+  rejectSettingsWrite: false,
+  settings: {}
 }
 globalThis.__backupWriteFailureTests = state
 globalThis.window = {}
@@ -67,18 +82,21 @@ rawDb.exec(`
   BEGIN SELECT RAISE(FAIL, 'injected database write failure'); END;
 `)
 
+let nextTransactionId = 0
 const db = {
   prepare: (...args) => rawDb.prepare(...args),
   exec: (...args) => rawDb.exec(...args),
   transaction(fn) {
     return (...args) => {
-      rawDb.exec('BEGIN')
+      const savepoint = `backup_test_${nextTransactionId++}`
+      rawDb.exec(`SAVEPOINT ${savepoint}`)
       try {
         const value = fn(...args)
-        rawDb.exec('COMMIT')
+        rawDb.exec(`RELEASE ${savepoint}`)
         return value
       } catch (error) {
-        rawDb.exec('ROLLBACK')
+        rawDb.exec(`ROLLBACK TO ${savepoint}`)
+        rawDb.exec(`RELEASE ${savepoint}`)
         throw error
       }
     }
@@ -112,7 +130,15 @@ const ipcRenderer = {
 }
 
 const stubs = new Map([
-  ['stub:common', `export const IpcChannels = ${JSON.stringify(channels)}`],
+  ['stub:common', `
+    export { getMusicItemCollectionKey } from '${pathToFileURL(expectedModules[4]).href}'
+    export { recoverStoredCustomThemes, themeConfigFromJson } from '${pathToFileURL(expectedModules[7]).href}'
+    export const IpcChannels = ${JSON.stringify(channels)}
+    export const DEFAULT_SETTINGS = {
+      list: { addToPlaylistPosition: 'top' },
+      network: { proxy: { enable: false } }
+    }
+  `],
   ['stub:electron-main', 'export const dialog = {}'],
   ['stub:electron-preload', `
     export const ipcRenderer = globalThis.__backupWriteFailureTests.ipcRenderer;
@@ -121,15 +147,31 @@ const stubs = new Map([
   ['stub:toolkit-preload', 'export const electronAPI = {}'],
   ['stub:windows', 'export function getMainWindow() { return null }'],
   ['stub:helpers', 'export function handle(channel, callback) { globalThis.__backupWriteFailureTests.handlers.set(channel, callback) }'],
-  ['stub:settings-handler', 'export function applySettingsChanged() {}'],
-  ['stub:settings', 'export function getSettings() { return {} }; export function updateSettings(x) { return x }'],
+  ['stub:settings-handler', `
+    export function applySettingsChanged() {
+      globalThis.__backupWriteFailureTests.settingsNotifications++
+    }
+  `],
+  ['stub:settings', `
+    const state = globalThis.__backupWriteFailureTests
+    export function getSettings() { return state.settings }
+    export function updateSettings(patch) {
+      if (state.rejectSettingsWrite) throw new Error('injected settings write failure')
+      state.settings = { ...state.settings, ...patch }
+      return state.settings
+    }
+  `],
   ['stub:daily', 'export function invalidateDailyRecommendations() {}'],
+  ['stub:library-index', 'export function scheduleLibraryIndex() {}; export async function readIndexedLibraryPage() { return null }'],
+  ['stub:library-live', 'export const readLiveLibraryPage = async () => null, readLiveLibraryPlaylists = async () => null, readLiveLibrarySongs = async () => null, readLiveLibrarySongKeys = async () => null, addLivePlaylistSongs = async () => null, replaceLivePlaylistSongs = async () => false'],
   ['stub:core', 'export function localSongId() { return 0 }'],
   ['stub:fs', `
     export function readFileSync(path, encoding) {
       const state = globalThis.__backupWriteFailureTests;
       state.reads++;
-      if (String(path).endsWith('settings.json')) return '{}';
+      if (String(path).endsWith('settings.json')) {
+        return JSON.stringify({ appearance: { customThemes: [null, ${JSON.stringify(legacyTheme)}] } });
+      }
       if (!state.backupFiles.has(path)) throw new Error('Only memory backup inputs are readable');
       const value = state.backupFiles.get(path);
       return encoding ? value.toString(encoding) : value;
@@ -161,9 +203,13 @@ const redirects = new Map([
   ['../../ipc/helpers', 'stub:helpers'],
   ['../../ipc/handlers/settings', 'stub:settings-handler'],
   ['../../store/settings', 'stub:settings'],
+  ['./settings', 'stub:settings'],
   ['./daily-recommendation', 'stub:daily'],
+  ['./library-index', 'stub:library-index'],
+  ['./library-live', 'stub:library-live'],
   ['../modules/local-music/core', 'stub:core'],
-  ['./db', 'stub:db']
+  ['./db', 'stub:db'],
+  ['../../store/db', 'stub:db']
 ])
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -262,7 +308,9 @@ try {
   function reset() {
     state.rejectWrites = false
     state.rejectSongId = null
-    state.libraryNotifications = 0
+    state.settingsNotifications = 0
+    state.rejectSettingsWrite = false
+    state.settings = { list: { addToPlaylistPosition: 'top' } }
     rawDb.exec('DELETE FROM playlist_songs; DELETE FROM songs; DELETE FROM song_redirects; DELETE FROM playlists;')
     rawDb.exec(`
       INSERT INTO playlists VALUES
@@ -270,6 +318,7 @@ try {
         (2, '我的收藏', 1, NULL, NULL, 0, 1, 'favorites', 0);
     `)
     library.refreshAfterRestore()
+    state.libraryNotifications = 0
   }
   function backupInput(value) {
     backupFiles.set('memory.backup.json', Buffer.from(JSON.stringify(value)))
@@ -305,6 +354,12 @@ try {
     const imported = await api.backup.lxImport('memory.lxmc')
     assert.equal(imported.trialAdded, 1)
     assert.equal(routes.at(-1), channels.BACKUP_LX_IMPORT)
+  })
+  await check('首屏读取设置时跳过坏主题并保留旧版 Windows 本地背景图', () => {
+    assert.equal(exposed.__INITIAL_APPEARANCE__.customThemes.length, 1)
+    const [theme] = exposed.__INITIAL_APPEARANCE__.customThemes
+    assert.equal(theme.id, legacyTheme.id)
+    assert.equal(theme.bgImage, legacyTheme.bgImage)
   })
   await check('备份模块已通过 IPC helper 注册实际恢复与导入处理器', () => {
     assert.equal(typeof handlers.get(channels.BACKUP_RESTORE), 'function')
@@ -348,6 +403,31 @@ try {
     assert.deepEqual(ids(1), [11])
     assert.deepEqual(ids(2), [12])
   })
+  await check('LX 酷狗同零 ID 不同哈希可共存，后续导入不会改写别的歌曲', () => {
+    reset()
+    const fromHash = (name, hash) => ({
+      source: 'kg',
+      name,
+      singer: 'test artist',
+      interval: '00:01',
+      meta: { songId: 0, hash }
+    })
+    const first = fromHash('第一首', 'hash-a')
+    const second = fromHash('第二首', 'hash-b')
+    lxInput([{ id: 'default', name: '试听', list: [first, second, first] }])
+    const firstImport = handlers.get(channels.BACKUP_LX_IMPORT)('memory.lxmc')
+    assert.equal(firstImport.trialAdded, 2)
+    assert.equal(firstImport.songsSkipped, 1)
+    assert.deepEqual(library.queryPlaylistSongs(1).map(({ id, hash }) => ({ id, hash })), [
+      { id: 0, hash: 'hash-a' },
+      { id: 0, hash: 'hash-b' }
+    ])
+
+    lxInput([{ id: 'love', name: '收藏', list: [second] }])
+    handlers.get(channels.BACKUP_LX_IMPORT)('memory.lxmc')
+    assert.deepEqual(library.queryPlaylistSongs(1).map(({ hash }) => hash), ['hash-a', 'hash-b'])
+    assert.deepEqual(library.queryPlaylistSongs(2).map(({ hash }) => hash), ['hash-b'])
+  })
   await check('非法 JSON 或无效歌条目跳过，数据库异常不被当成坏 JSON 吞掉', () => {
     reset()
     assert.equal(library.addToPlaylistDirect(1, '{broken', 1, 0), false)
@@ -368,8 +448,7 @@ try {
       restorePlaylists: true
     }), /injected database write failure/)
     assert.deepEqual(songRows(), [])
-    const customId = rawDb.prepare('SELECT playlist_id FROM playlists WHERE is_system = 0').get().playlist_id
-    assert.deepEqual(ids(customId), [])
+    assert.equal(rawDb.prepare('SELECT playlist_id FROM playlists WHERE is_system = 0').get(), undefined)
   })
   await check('LX 导入遇到 SQLite 拒写时 IPC 拒绝且不会返回新增结果', () => {
     reset()
@@ -379,41 +458,127 @@ try {
     assert.deepEqual(ids(1), [])
     assert.deepEqual(songRows(), [])
   })
-  await check('第二条写入拒绝时保留第一条，并在 finally 刷新恢复缓存和列表通知', () => {
+  await check('备份中途拒写时整批回滚，重试只新建一次歌单', () => {
     reset()
     backupInput({
       version: 1,
       type: 'full',
+      settings: { list: { addToPlaylistPosition: 'bottom' } },
       favorites: [
-        { song_json: JSON.stringify(song(41)), added_at: 1 },
-        { song_json: JSON.stringify(song(42)), added_at: 2 }
-      ]
+        { song_json: JSON.stringify(song(41)), added_at: 1 }
+      ],
+      playlists: [playlist('可重试', [song(42)])]
     })
     state.libraryNotifications = 0
     state.rejectWrites = true
     state.rejectSongId = 42
-    assert.throws(() => handlers.get(channels.BACKUP_RESTORE)('memory.backup.json', {
-      restoreSettings: false,
+    const restore = () => handlers.get(channels.BACKUP_RESTORE)('memory.backup.json', {
+      restoreSettings: true,
       restorePlaylists: true
-    }), /injected database write failure/)
+    })
+    assert.throws(restore, /injected database write failure/)
+    assert.deepEqual(ids(2), [])
+    assert.equal(library.isFavorite(song(41)), false)
+    assert.deepEqual(songRows(), [])
+    assert.equal(rawDb.prepare('SELECT playlist_id FROM playlists WHERE is_system = 0').get(), undefined)
+    assert.equal(state.libraryNotifications, 0)
+    assert.equal(state.settingsNotifications, 0)
+    assert.equal(state.settings.list.addToPlaylistPosition, 'top')
+
+    state.rejectWrites = false
+    const result = restore()
+    assert.equal(result.playlistsCreated, 1)
+    assert.equal(result.settingsRestored, true)
     assert.deepEqual(ids(2), [41])
     assert.equal(library.isFavorite(song(41)), true)
-    assert.ok(state.libraryNotifications > 0)
+    assert.deepEqual(songRows(), [41, 42])
+    assert.equal(rawDb.prepare('SELECT COUNT(*) AS n FROM playlists WHERE is_system = 0').get().n, 1)
+    assert.equal(state.libraryNotifications, 1)
+    assert.equal(state.settingsNotifications, 1)
+    assert.equal(state.settings.list.addToPlaylistPosition, 'bottom')
   })
-  await check('LX 第二条拒写时保留第一条，并触发列表刷新', () => {
+  await check('LX 跨列表拒写时整批回滚，重试保留导入顺序', () => {
     reset()
-    lxInput([{ id: 'default', name: '试听', list: [lxSong(43), lxSong(44)] }])
+    lxInput([
+      { id: 'default', name: '试听', list: [lxSong(43), lxSong(45)] },
+      { id: 'custom', name: '自建', list: [lxSong(44)] }
+    ])
     state.libraryNotifications = 0
     state.rejectWrites = true
     state.rejectSongId = 44
     assert.throws(() => handlers.get(channels.BACKUP_LX_IMPORT)('memory.lxmc'), /injected database write failure/)
-    assert.deepEqual(ids(1), [43])
-    assert.ok(state.libraryNotifications > 0)
+    assert.deepEqual(ids(1), [])
+    assert.deepEqual(songRows(), [])
+    assert.equal(rawDb.prepare('SELECT playlist_id FROM playlists WHERE is_system = 0').get(), undefined)
+    assert.equal(state.libraryNotifications, 0)
+
+    state.rejectWrites = false
+    const result = handlers.get(channels.BACKUP_LX_IMPORT)('memory.lxmc')
+    assert.equal(result.songsAdded, 3)
+    assert.deepEqual(ids(1), [43, 45])
+    assert.equal(state.libraryNotifications, 1)
+  })
+  await check('备份结构无效时解析和恢复均在写入前拒绝', () => {
+    reset()
+    const restore = () => handlers.get(channels.BACKUP_RESTORE)('memory.backup.json', {
+      restoreSettings: true,
+      restorePlaylists: true
+    })
+    const usable = { version: 1, type: 'full', playlists: [playlist('有效', [song(81)])] }
+    for (const malformed of [
+      { ...usable, version: 2 },
+      { ...usable, version: '1' },
+      { ...usable, trial: {} },
+      { ...usable, playlists: [...usable.playlists, { name: '坏歌单', created_at: 10 }] },
+      { ...usable, settings: { network: { proxy: null } } },
+      { ...usable, settings: { appearance: { customThemes: [null] } } },
+      { ...usable, settings: { appearance: { customThemes: 'invalid' } } },
+      { ...usable, settings: { appearance: { customThemes: [{ ...legacyTheme, bgImage: 'https://example.invalid/img' }] } } }
+    ]) {
+      backupInput(malformed)
+      assert.throws(() => handlers.get(channels.BACKUP_PARSE)('memory.backup.json'))
+      assert.throws(restore)
+    }
+    assert.deepEqual(songRows(), [])
+    assert.equal(state.libraryNotifications, 0)
+    assert.equal(state.settingsNotifications, 0)
+  })
+  await check('合法旧主题备份可以恢复，允许缺少后来增加的可选字段', () => {
+    reset()
+    backupInput({ version: 1, type: 'full', settings: { appearance: { customThemes: [legacyTheme] } } })
+    const result = handlers.get(channels.BACKUP_RESTORE)('memory.backup.json', {
+      restoreSettings: true,
+      restorePlaylists: false
+    })
+    assert.equal(result.settingsRestored, true)
+    assert.equal(state.settings.appearance.customThemes[0].bgImage, legacyTheme.bgImage)
+  })
+  await check('歌单已保存但设置拒写时单独报告设置失败，保留旧设置', () => {
+    reset()
+    backupInput({
+      version: 1,
+      type: 'full',
+      settings: { list: { addToPlaylistPosition: 'bottom' } },
+      playlists: [playlist('已提交', [song(82)])]
+    })
+    state.rejectSettingsWrite = true
+    const result = handlers.get(channels.BACKUP_RESTORE)('memory.backup.json', {
+      restoreSettings: true,
+      restorePlaylists: true
+    })
+    assert.equal(result.settingsRestored, false)
+    assert.equal(result.settingsError, 'write-failed')
+    assert.equal(result.playlistsCreated, 1)
+    assert.deepEqual(songRows(), [82])
+    assert.equal(state.settings.list.addToPlaylistPosition, 'top')
+    assert.equal(state.settingsNotifications, 0)
+    assert.equal(state.libraryNotifications, 1)
   })
   await check('恢复/LX UI 清空旧状态、捕获拒绝并写入可见错误消息', () => {
     const vue = readFileSync(resolve(root, 'src/renderer/src/views/settings/SettingBackup.vue'), 'utf8')
-    assert.match(vue, /async function restoreBackup[\s\S]*?backupMsg\.value = ''[\s\S]*?try \{[\s\S]*?api\.backup\.restore[\s\S]*?catch \{[\s\S]*?备份恢复中断，可能已有部分内容恢复/)
-    assert.match(vue, /async function importLxFile[\s\S]*?backupMsg\.value = ''[\s\S]*?try \{[\s\S]*?api\.backup\.lxImport[\s\S]*?catch \{[\s\S]*?LX 导入中断，可能已有部分歌曲导入/)
+    assert.match(vue, /async function restoreBackup[\s\S]*?backupMsg\.value = ''[\s\S]*?try \{[\s\S]*?api\.backup\.restore[\s\S]*?catch \{[\s\S]*?备份恢复失败，歌单未更改/)
+    assert.match(vue, /r\.settingsError[\s\S]*?设置写入失败，原设置已保留/)
+    assert.match(vue, /async function importLxFile[\s\S]*?backupMsg\.value = ''[\s\S]*?try \{[\s\S]*?api\.backup\.lxImport[\s\S]*?catch \{[\s\S]*?LX 导入失败，歌单未更改/)
     assert.match(vue, /<p v-if="backupMsg" class="msg">\{\{ backupMsg \}\}<\/p>/)
   })
   await check('只加载允许的生产模块，数据库和备份读写全部留在内存', () => {

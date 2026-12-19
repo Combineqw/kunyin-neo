@@ -1,8 +1,48 @@
 # Changelog
 
-本文件记录已提交的工程变化与交接维护，不代替真机验收结论。
+本文件记录工程变化与交接维护；未提交的改动明确标为工作区，不代替真机验收结论。
 
 > 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库可复现的根提交为 `c856e56`（`git rev-list --count --all` 的数值随后续提交增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
+
+## 2026-12-19 · 工作区 · M108 AutoMix：双轨真 Gapless 与离线智能过渡（未提交）
+
+- 新 crate `aurora-mix`（纯 Rust，`rustfft 6.4.1` 本地缓存已有）：25 s 尾/头窗口离线分析（RMS 包络、onset、BPM+置信度、beat grid、人声活跃度启发式、K 加权 LUFS 估计）与四档路由——Gapless（同专辑连续曲目或能量连续）、SilenceTrim（-50 dBFS 静音裁切 + 5–15 ms 微淡出）、Crossfade（等功率 sin/cos、能量包络选点）、BeatAlign（拍点/乐句/低人声窗口对齐，±6% 内温和变速并恢复 1.0x，Bass-Swap 400 Hz）；ReplayGain 标签优先、缺失用 LUFS 估计做响度平衡。
+- `aurora-audio/src/mixer/`：流式多相 Kaiser-sinc 重采样器（任意采样率/声道）、`iTunSMPB`/`elst`/Opus pre-skip 裁切解析、-0.3 dBFS 前瞻软限幅器、`MixEngine` 双轨（单常驻输出队列，Deck A/B 各自解码到有界 ring，剩余 ≤16 s 触发后台规划，取消/seek/重武装安全）。`NativeAudioSink` 接入：`set_mix_options`（Off/GaplessOnly/AutoMix 懒激活）、`arm_next_track`、`cancel_mix_transition`、`transition_logs_json`，快照新增 `transition/limitedPeakDb/transitionsCompleted/transitionsCancelled/mixActive`；Off 保持 M107 旧规则。
+- N-API 新导出 `audioSinkSetMixOptions`/`audioSinkQueueNextWithMeta`/`audioSinkCancelTransition`/`audioSinkTransitionLog`，重建 `.node`；Electron 侧桥接/IPC/preload/设置（`player.mixMode` 等四项，默认 autoMix/4000/true/true）/orchestrator/渲染层接线，`tsc` 双侧退出 0。
+- 测试：`crates/aurora-audio` 95 passed（含 192 kHz 输出坐标回归 t1b）（T1 真 Gapless 零断层、T2 跨采样率不断流、T3 满幅交叉淡化 ≤-0.3 dBFS、T4 BeatAlign 拍点误差 ≤15 ms 且恢复 1.0x、T5 Crossfade 中 cancel/预取前重武装/中段 seek 无残留）；`aurora-mix` 11；`scripts/m108-automix-tests.mjs` 7/7（真实 `.node`）接入 `test:safety`；NC-176 隔离副本去掉懒激活后 T1 退出 101、还原 0。
+- CUA 实机点测（隔离 profile + 新构建 Electron）：`audioSinkSetMixOptions(autoMix)` → `mixActive=true`，6 s 夹具播完 `transitionsCompleted=1`、DOM 标题由「M107-A 星轨」切到「M107-B 虹桥」；并发现 192 kHz 硬件端点下 `positionMs/durationMs` 误用源采样率（6 s 报 26122 ms）→ 已改为按输出采样率换算并新增回归 t1b（192 kHz 虚拟端点），硬件探针确认 duration≈6000 ms、进度正常。
+- 边界：AutoMix 分析需本地文件路径；Opus 无解码器（仅 pre-skip 解析）；真机听感与设备切换未验；渲染层 `Ended→next()` 仍按旧逻辑重建 sink；未重建 Electron 安装包。
+
+## 2026-12-19 · 工作区 · M107 Electron 无缝接曲（未提交）
+
+- 新增 `NativeAudioSink` 无缝接曲：`queueNext` 预解码下一首无损 FLAC，当前曲解码到 EOF 时在同一个输出队列里接续（`try_gapless_handoff`），再由 `audibleTrackId` 报告可听曲目切换；仅当后继为已探测 FLAC 且输出格式与当前一致时接受，否则保持原单曲 `Ended`。`seek`/`stop` 清除已武装后继。
+- 新增 N-API `audioSinkQueueNext`/`audioSinkClearQueueNext`/`audioSinkDrainVirtual` 与桥接层导出；新 IPC `nativePlayer:queueNext` 供渲染层在原生播放本地 FLAC 时武装列表下一首（随机/单曲循环/心动模式、远程原生会话不武装）。轮询检测到 `audibleTrackId` 前进时只更新当前曲与会话，不重新加载。
+- 守卫：`cargo test --lib gapless` 4/4（新增 2 条真实 FLAC 虚拟端点用例），`scripts/m107-electron-gapless-tests.mjs` 7/7（真实 `.node`，接入 `test:safety`），NC-175 去掉 EOF 接续后测试退出 101、还原后 0，`npm run verify` 退出 0。
+- 边界：Electron 默认在线输出仍是 Chromium `HTMLAudioElement`；真机听感、设备切换、60 分钟长测未验；未重建 Electron 安装包。迁移计划（M107–M110）见本地 `docs/RUST_MIGRATION_GAPLESS_PLAN.md`。
+
+## 2026-12-06 · 1.2.0-alpha.9
+
+- 酷狗零 ID 曲目按哈希区分。升级时迁移仍可辨认的旧记录，保留试听、收藏、排序和播放记录。备份恢复和 LX 导入按批写入 SQLite，写入失败时回滚整批曲库改动。
+- 旧版覆盖掉的酷狗曲目可从原始备份重新导入。Alpha 8 可读取迁移后的曲目，按旧 ID 定位、移动或删除这些曲目时会失效。
+- 恢复备份时校验自定义主题。已有设置混入损坏主题时，启动会跳过这些条目并加载其余主题。
+- 修复原生单曲循环、过期在线直链续播、切卡后的内建源地址缓存和搜索分页失败后跳页。专辑和歌手搜索加入简繁及港、台写法回退。
+- 同步上游 `fedb737` 的流取消修复。切歌、定位和取消下载时，先停止底层 I/O，再等待已排队的读操作让出事件循环后取消 Web 流。Range 校验仍使用最终响应地址。
+- FLAC 标签在创建临时文件前校验封面块大小。FLAC 和 Ogg 标签写入失败时保留原文件，并让错误返回给调用方。
+- 桌面歌词滑杆拖动只预览，松手保存。背景不透明度为 0% 时隐藏渐变条。浮窗隐藏时停止进度推送，重新显示时补发最新状态。
+- 网易云、QQ、酷狗、酷我的搜索结果批量交给 Rust 工作线程转换。Rust 按解码进度控制在线取流的预读上限，并为远端歌单刷新执行整单替换事务。歌单加入分组跨源匹配预览和定位正在播放。
+- Windows x64 安装包完整性和打包版冒烟通过。主窗最小化、浮窗隐藏，播放受控 HTTP FLAC 60 秒时，进程树 CPU 时间由 12.22 秒下降到 8.93 秒，私有内存由 498.2 MiB 升到 522.6 MiB。主窗可见的一次对照测得 CPU 时间回升。长播内存、稳定降幅和无缝换轨仍待验收。
+
+## 2026-12-04 — 1.2.0-alpha.7
+
+- 侧栏选中指示器缩短到 145ms。导航与设置分类按下立即显示反馈，正常松手立即开始收回。只有在首帧前结束的短按会保留一帧。
+- 设置复选框改用 100ms 淡入淡出。季节极光主题的内容区与设置卡片改用半透明底色，减少动态背景上的重复模糊。
+
+## 2026-12-04 — 1.2.0-alpha.6
+
+- 搜索新增四平台聚合歌单，支持网易云、QQ 音乐、酷狗和酷我独立翻页与重试。Apple Music 搜索里打开外部歌单时预选 Apple Music，失败时尝试该曲原音源，仍失败则继续队列。
+- 调整侧栏选中动画和设置页按压反馈。悬浮迷你播放器在合并窗内支持即时预览与重启后恢复背景不透明度。
+- Windows x64 提供 Rust 在线音频试用开关，默认使用兼容输出。曲库侧车索引在切换查询前核对快照行数和歌曲身份，异常时回到 SQLite 查询。
+- Alpha 验收包含隐藏 Windows 窗口绘制、四平台聚合 UI、酷狗及酷我的真实多页目录，以及 10 万首合成曲库和静音 WASAPI 冒烟。Apple Music 真实整曲播放、M105 打包版同机对照、前台帧时间及硬件长测仍待完成。
 
 ## 2026-09-27
 
@@ -250,6 +290,46 @@
 - 路线建议：Electron 继续交付，复用 core/audio/library/player，按用户功能闭环逐步迁移；壳层可整理或局部重建，当前不建议整个 Rust 端从零重写。补记双 N-API 桥、Tauri 命令/事件契约缺口、IME 实测边界与旧 target 路径构建失败的待证假说。
 - 基线复验：`npm run verify` 退出 0；aurora-app `cargo test --locked` 为 133 lib + 3 main 全过。Tauri `cargo check --offline` 退出 101（权限生成文件读取旧 `/xie/` 路径）；未修复或宣称构建通过。未重跑安装器、设备出声或主观听音。
 - 源码交付：文档提交后从同一 commit 生成 `kunyin-neo-src-2026-11-14-handoff.zip`；完整版本、条目数、字节数、SHA-256 与 Git blob / 导出换行核验结果写入包外 `.receipt.txt`；Windows 脚本仅允许 `.gitattributes` 声明的 LF→CRLF 转换，单独列出清单。本轮无源码、测试、依赖或构建配置改动，不新增 M93 / NC。
+
+## 2026-11-14 Electron 优先、播放竞态与自定义音源（M93–M97，工作区）
+
+- 按用户最新方向优先Electron，保留已有Rust修复与共享核心，不扩建Rust/Tauri UI。报告新增§4.42–§4.46，累计46主题；本轮未提交，不沿用历史commit标作新结果。
+- M93保留Rust真实时长/晚到快照/暂停末尾状态和四源滚动点击可达性修复；NC156–158隔离变红并按字节复原。M94修共享audio旧EOF结束新seek的竞态；真实WAV worker回归，NC159退出101后恢复通过。
+- M95保留原生HTTP/LX管理预备入口（未完成原生真UI验收），QuickJS引擎提取为`aurora-source`供Electron复用；NC160/161为真实平台映射与HTTPS策略行为变红，live未写入。
+- M96修Electron KG同步id=0串缓存，使用hash身份和源revision namespace，旧键不回读；真实codec/LruJsonStore/磁盘9/9。NC162/163各6通过3失败、恢复9/0，fixture源SHA与live一致。
+- M97新增Electron设置→音源：HTTP六源、LX四源子集，本地JSON/JS、HTTPS文件直链、手动HTTPS接口；默认停用、启停/设为当前、删除恢复内建；原子保存`userData/data/music-sources.json`。真实types/_qualitys和逐档hash传入共享引擎；AsyncTask后台执行smoke heartbeat48次。
+- 修复在途切源、context新key+旧source和缓存命中提前返回竞争；真实rename+预热旧自定义/内建缓存回归修前20/1、修后M97 21/21。NC164 18/3、165 20/1、166 19/2、167 20/1，恢复均21/0。真Electron独立profile验证管理/导入/取消/错误/删除/Escape焦点、浅深色小窗口长名称，并修设置长内容卷走左侧分类；三个UI文件Impeccable detect为空，Rust app lib149/149。
+- 最后修复后完整verify和Windows预览包构建通过，重启持久化、隔离打包版LX导入/启用和包内main/preload/native一致性已验；未签名本地安装包精确哈希见报告§4.46，未发布或运行安装向导。LX `ureq`不继承应用代理，完整LX/Node API、真实音频、下载/代理/安装与听音仍按具体证据判断；不宣称任意LX脚本通用。
+
+## 2026-11-14 无扩展名音源链接与HTTP/LX入口（M98，工作区）
+
+- 修复脚本下载地址误填POST解析接口，以及无扩展名HTTPS直链被后缀门禁拒绝。截图404结合生产POST路径确认入口混用；实际端点只隔离GET下载/初始化，未另发POST探测。记录不含实际源名、主机、凭据或正文。
+- 远程按UTF-8实际内容识别LX/严格JSON，不盲信后缀/query/Content-Type；真实离线初始化保留，本地文件仍限.js/.json。UI说明两入口、展示LX/HTTP类型并引导误填恢复；404/权限/3xx分别提示，异常不回显敏感URL。
+- M98真实service/constants+实际.node受控23/23，M97仍21/21；NC168回退后缀门禁13/10、NC169统一消息回退20/3，恢复23/0且fixture源码SHA与live一致、.node未变；work/m98-nc/summary.json。
+- M98完整verify/build退出0；生产IPC+真实native的受控Electron窗口已验误填拒存、焦点提示/转填query、无后缀LX/JSON默认停用、LX启用、HTML/404失败磁盘不变及大小窗口滚动。真实地址隔离GET1次/inspect1次成功，用户profile未改，无resolve/播放。累计47主题、NC至169。M98 build:win退出0，交付名`kunyin-neo-electron-2026-11-14-m98-preview-setup.exe`，95,243,277 B、NotSigned，哈希与54个产物/native核对见§4.47。打包版独立profile完成导入及production preload API关闭重启持久化；部分UI locator会话超时，不声称全UI稳定。M97历史哈希不改；未安装、发布、提交、改用户profile或实际源播放。
+
+## 2026-11-27 Electron 核心迁移、上游同步修复与界面简化（M99–M102，工作区）
+
+- JOOX 歌曲字段、音质及整页搜索结果交由 `aurora-core` 解析。整页通过一次异步原生调用返回，保留上游结果顺序、重复项及分页语义。损坏的音质信息按单曲处理。
+- 自建 HTTP 音源的请求参数与响应校验迁入 `aurora-source`。Electron 负责网络、代理和音源状态。Rust 与 TypeScript 兼容路径均限制响应大小和缓存时效数组的嵌套深度。
+- 移植上游 `fedb737` 的 LX 整表同步顺序修复。已有歌曲按远端顺序排列，保留的本地独有项目按原相对顺序追加。重复同步跳过无变化的位置写入。
+- 主导航增加文字标签，收敛背景与切页动效。歌曲行减少卡片装饰，操作在悬停或键盘聚焦时显示。设置改用分隔线，音源新增方式合并为「HTTPS 链接」「本地文件」「HTTP 服务」。
+- 定向回归通过 JOOX 17/17、HTTP 音源 26/26、同步顺序 10/10。Rust `aurora-core` 84/84、`aurora-source` 20/20。
+
+## 2026-11-28 多连接传输与极光界面恢复（M103–M104，工作区）
+
+- 接入上游 `fedb737` 的播放预取和分段下载。可验证为同一版本的普通在线音频支持后台预取，合格下载任务支持并行分段。两条路径共享每主机四个后台连接的额度，播放读流直接取流。服务器不支持分段时，下载转回单连接。分段完成并验证后才发布文件，取消时清理分段临时文件。
+- 将 `Content-Range` 校验迁入 `aurora-core` 供两条传输路径复用。校验包含总长度、含尾端点的区间和精确整数边界。旧原生模块缺少该方法时使用 TypeScript 兼容实现。
+- 主导航恢复纯图标，保留悬停名称和键盘焦点。恢复极光背景、玻璃层次与列表和设置卡片，加入极光主题的渐变播放进度。小窗口、全屏与减少动态效果模式各采用对应材质设置。
+- Rust 核心单测 86/86，原生范围校验与兼容路径 4/4，分段下载回归 18/18。完整回归及 Windows 构建通过，隔离窗口检查覆盖浅色、深色、全屏及减少动态效果模式。AV3A 和 Apple Music 下载与 TTML 歌词待接入。
+
+## 2026-11-30 Electron 上游同步（M105，工作区）
+
+- 列表新增遵循顶部或末尾偏好，重复曲目保留原位，批量新增保留原顺序。
+- 设置下拉跟随极光主题，支持键盘、长列表和字体缩放。
+- 接入坤音账号 QQ 扫码登录、卡密自查、绑定、换卡、选用及进群验证码。
+- 明文 AAC 和 ALAC 下载保留 M4A，Rust 可写入标签。TTML 支持本地边车播放和下载逐字歌词转换。
+- 检测到 AV3A 时可自动尝试其他音质。AV3A 解码、Apple Music 音源和 ALAC 转 FLAC 仍待接入。
 
 ## 后续
 

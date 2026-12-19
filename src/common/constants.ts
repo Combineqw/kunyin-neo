@@ -4,8 +4,17 @@
 import type { MusicSource, QualityId } from './types/music'
 import type { AppSettings } from './types/settings'
 
-/** 五大在线音源顺序（云盘上游已删库，不再实现；local 为本地文件不在其列） */
-export const PLATFORMS: readonly MusicSource[] = ['wy', 'qq', 'qqc', 'kg', 'kw', 'joox'] as const
+/** 内置在线音源顺序（local 为本地文件，不在其列） */
+export const PLATFORMS: readonly MusicSource[] = [
+  'wy',
+  'qq',
+  'qqc',
+  'kg',
+  'kw',
+  'joox',
+  'am',
+  'qs'
+] as const
 
 /** 音源显示名（取自 Android 各 Provider.displayName） */
 export const PLATFORM_NAMES: Record<MusicSource, string> = {
@@ -15,6 +24,8 @@ export const PLATFORM_NAMES: Record<MusicSource, string> = {
   kg: '酷狗音乐',
   kw: '酷我音乐',
   joox: 'JOOX',
+  am: 'Apple Music',
+  qs: '汽水音乐',
   local: '本地'
 }
 
@@ -26,12 +37,14 @@ export const PLATFORM_SHORT_TAGS: Record<MusicSource, string> = {
   kg: 'kg',
   kw: 'kw',
   joox: 'jx',
+  am: 'am',
+  qs: 'qs',
   local: 'local'
 }
 
 /**
  * 内部音源标识 → 自建后端 getUrl 的 platform 名映射。
- * 见 tool/MusicUrlHelper：qq→qq, kg→kugou, kw→kuwo, wy→wyy, joox→joox。
+ * 见 tool/MusicUrlHelper：qq→qq, kg→kugou, kw→kuwo, wy→wyy, joox→joox, am→apple, qs→qishui。
  * local 直接播放本地文件，不走后端。
  */
 export const BACKEND_PLATFORM: Record<MusicSource, string> = {
@@ -41,6 +54,8 @@ export const BACKEND_PLATFORM: Record<MusicSource, string> = {
   kg: 'kugou',
   kw: 'kuwo',
   joox: 'joox',
+  am: 'apple',
+  qs: 'qishui',
   local: ''
 }
 

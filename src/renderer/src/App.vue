@@ -3,8 +3,8 @@
   路由页面、播放状态和独立窗口视图各自保持在专用模块，不在这里承载业务实现。
 -->
 <script setup lang="ts">
-import { nextTick, onMounted, onUnmounted } from 'vue'
-import { useRouter } from 'vue-router'
+import { nextTick, onMounted, onUnmounted, shallowRef, watch } from 'vue'
+import { useRouter, type RouteLocationNormalizedLoaded } from 'vue-router'
 import { useSettingsStore } from './stores/settings'
 import { useLibraryStore } from './stores/library'
 import { useDownloadStore } from './stores/download'
@@ -13,6 +13,7 @@ import { useMediaSession } from './composables/useMediaSession'
 import { useDesktopLyricBridge } from './window-bridges/useDesktopLyricBridge'
 import { useMiniPlayerBridge } from './window-bridges/useMiniPlayerBridge'
 import { usePopupAnimation } from './composables/usePopupAnimation'
+import { useCoverMotion } from './composables/useCoverMotion'
 import { useApi } from './composables/useApi'
 import { currentBackgroundImageUrl } from './theme/apply'
 import MvPlayer from './components/MvPlayer.vue'
@@ -26,6 +27,41 @@ const download = useDownloadStore()
 const player = usePlayerStore()
 const unsubs: (() => void)[] = []
 const WINDOW_INACTIVE_CLASS = 'window-inactive'
+const browseRoute = shallowRef<RouteLocationNormalizedLoaded>()
+const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+const { moveCover, stop: stopCoverMotion } = useCoverMotion()
+
+watch(
+  router.currentRoute,
+  (route, previous) => {
+    const opening = route.name === 'player'
+    const wasInPlayer = previous?.name === 'player'
+    if (!opening && route.matched.length) browseRoute.value = route
+    if (opening === wasInPlayer) return
+
+    moveCover(opening, settings.settings.behavior.showAnimation && !reducedMotion.matches)
+  },
+  { immediate: true, flush: 'sync' }
+)
+watch(
+  router.currentRoute,
+  (route, previous) => {
+    if (previous.name !== 'player' || route.name === 'player') return
+    const target = document.querySelector<HTMLButtonElement>(
+      '[data-player-cover-trigger]:not(:disabled)'
+    )
+    if (target) target.focus({ preventScroll: true })
+    else document.querySelector<HTMLElement>('main.view')?.focus({ preventScroll: true })
+  },
+  { flush: 'post' }
+)
+watch(
+  () => settings.settings.behavior.showAnimation,
+  (enabled) => {
+    if (!enabled) stopCoverMotion()
+  }
+)
+watch(() => player.current?.cover, stopCoverMotion)
 
 // 系统媒体控制（Web MediaSession → SMTC），全程有效
 useMediaSession()
@@ -44,10 +80,12 @@ function applyFullscreenState(fullscreen: boolean): void {
 }
 
 function syncWindowActivity(): void {
-  document.documentElement.classList.toggle(
-    WINDOW_INACTIVE_CLASS,
-    document.hidden || !document.hasFocus()
-  )
+  const hidden = document.hidden
+  const inactive = hidden || !document.hasFocus()
+  const { classList } = document.documentElement
+  classList.toggle('window-hidden', hidden)
+  classList.toggle(WINDOW_INACTIVE_CLASS, inactive)
+  if (inactive) stopCoverMotion()
 }
 
 function onKeydown(event: KeyboardEvent): void {
@@ -115,6 +153,7 @@ onMounted(() => {
   window.addEventListener('focus', syncWindowActivity)
   document.addEventListener('visibilitychange', syncWindowActivity)
   syncWindowActivity()
+  reducedMotion.addEventListener('change', stopCoverMotion)
   unsubs.push(api.window.onFullscreenChange(applyFullscreenState))
   void api.window.fullscreen().then(applyFullscreenState)
   void library.refresh()
@@ -134,13 +173,33 @@ onUnmounted(() => {
   window.removeEventListener('blur', syncWindowActivity)
   window.removeEventListener('focus', syncWindowActivity)
   document.removeEventListener('visibilitychange', syncWindowActivity)
-  document.documentElement.classList.remove(WINDOW_INACTIVE_CLASS)
+  reducedMotion.removeEventListener('change', stopCoverMotion)
+  document.documentElement.classList.remove(WINDOW_INACTIVE_CLASS, 'window-hidden')
   unsubs.forEach((u) => u())
 })
 </script>
 
 <template>
-  <RouterView />
+  <div v-if="browseRoute" class="browse-root" :inert="$route.name === 'player'">
+    <RouterView :route="browseRoute" />
+  </div>
+  <RouterView v-if="$route.name === 'player'" />
   <MvPlayer />
   <ScanProgressIsland />
 </template>
+
+<style>
+.browse-root {
+  height: 100%;
+}
+.moving-player-cover {
+  position: fixed;
+  z-index: 2001;
+  object-fit: cover;
+  pointer-events: none;
+  transform-origin: top left;
+}
+[data-cover-in-motion] {
+  visibility: hidden;
+}
+</style>

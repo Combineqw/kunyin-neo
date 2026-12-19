@@ -167,6 +167,63 @@ function buildFromHashes(
   return { q, allHash }
 }
 
+interface KgPlaylistTrack {
+  album_audio_id?: number | string
+  album_id?: string
+  filename?: string
+  remark?: string
+  hash?: string
+  '320hash'?: string
+  sqhash?: string
+  filesize?: number
+  '320filesize'?: number
+  sqfilesize?: number
+  duration?: number
+  mvhash?: string
+  trans_param?: { union_cover?: string }
+}
+
+/** 公开歌单曲目用秒计时；文件名只有第一个分隔符之前是歌手。 */
+export function parsePlaylistTrack(track: KgPlaylistTrack): KugouMusicItem | null {
+  const id = num(track?.album_audio_id)
+  const primaryHash = track?.hash ?? ''
+  const filename = track?.filename ?? ''
+  const separator = filename.indexOf(' - ')
+  const artist = separator >= 0 ? limitSingers(cleanText(filename.slice(0, separator))) : ''
+  const title = cleanText(separator >= 0 ? filename.slice(separator + 3) : filename)
+  if (!title) return null
+  const { q, allHash } = buildFromHashes(
+    primaryHash,
+    track['320hash'],
+    track.sqhash,
+    undefined,
+    primaryHash ? num(track.filesize) : 0,
+    num(track['320filesize']),
+    num(track.sqfilesize),
+    0
+  )
+  const hashes = allHash.filter(Boolean)
+  const hash = hashes[0] ?? ''
+  if (!id && !hash) return null
+  return {
+    type: 'kg',
+    id,
+    title,
+    artist,
+    album: cleanText(track.remark ?? ''),
+    albumId: track.album_id,
+    cover: track.trans_param?.union_cover?.replace('{size}', '480') ?? '',
+    duration: num(track.duration) * 1000,
+    qualities: q,
+    hash,
+    allHash: hashes,
+    audioId: id ? String(id) : undefined,
+    mixsongmid: id || undefined,
+    singers: toSingers(artist),
+    mvid: track.mvhash || undefined
+  }
+}
+
 /** 专辑歌曲（嵌套 base/album_info/audio_info） */
 export function parseKgAlbumSong(o: any): KugouMusicItem | null {
   const ai = o.audio_info ?? {}

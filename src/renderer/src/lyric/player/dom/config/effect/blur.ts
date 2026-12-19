@@ -1,8 +1,7 @@
 /**
  * Blur effect applied per line.
  *
- * The active line uses `min` (sharpest); the farthest lines reach `max`
- * (most blurred).
+ * The active line is sharp. Unfocused lines soften from `min` towards `max`.
  */
 export interface Blur {
   /**
@@ -11,7 +10,7 @@ export interface Blur {
    */
   enabled?: boolean
   /**
-   * Blur radius of the active line, in `px` — the sharpest state.
+   * Lower bound of the blur radius on unfocused lines, in `px`.
    * @default 0.4
    */
   min?: number

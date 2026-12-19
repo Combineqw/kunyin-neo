@@ -50,7 +50,13 @@ impl Default for BiquadCoeffs {
 
 impl BiquadCoeffs {
     /// Calculate normalized biquad coefficients according to Audio EQ Cookbook.
-    pub fn calculate(filter_type: FilterType, freq: f64, sample_rate: u32, q: f64, gain_db: f64) -> Self {
+    pub fn calculate(
+        filter_type: FilterType,
+        freq: f64,
+        sample_rate: u32,
+        q: f64,
+        gain_db: f64,
+    ) -> Self {
         let sr = (sample_rate as f64).max(8000.0);
         // Clamp frequency below Nyquist frequency
         let f0 = freq.clamp(10.0, sr * 0.499);
@@ -120,7 +126,14 @@ pub struct BiquadFilter {
 }
 
 impl BiquadFilter {
-    pub fn new(filter_type: FilterType, freq: f64, sample_rate: u32, q: f64, gain_db: f64, channels: u16) -> Self {
+    pub fn new(
+        filter_type: FilterType,
+        freq: f64,
+        sample_rate: u32,
+        q: f64,
+        gain_db: f64,
+        channels: u16,
+    ) -> Self {
         let is_active = gain_db.abs() > 0.01;
         let coeffs = if is_active {
             BiquadCoeffs::calculate(filter_type, freq, sample_rate, q, gain_db)
@@ -203,7 +216,14 @@ impl EqualizerDsp {
             };
             // Q = sqrt(2) for 1-octave bandwidth
             let q = std::f64::consts::SQRT_2;
-            bands.push(BiquadFilter::new(filter_type, freq, sample_rate, q, 0.0, channels));
+            bands.push(BiquadFilter::new(
+                filter_type,
+                freq,
+                sample_rate,
+                q,
+                0.0,
+                channels,
+            ));
         }
         Self {
             sample_rate,
@@ -349,7 +369,11 @@ impl NativeDspPipeline {
         eq.set_enabled(config.eq_enabled);
         eq.set_gains(&config.eq_gains_db);
 
-        let target_vol = if config.muted { 0.0 } else { config.volume.clamp(0.0, 1.0) };
+        let target_vol = if config.muted {
+            0.0
+        } else {
+            config.volume.clamp(0.0, 1.0)
+        };
         let rg_linear = config
             .replay_gain_db
             .map(|db| ReplayGainDsp::db_to_linear(db) as f32)
@@ -378,7 +402,11 @@ impl NativeDspPipeline {
         self.eq.set_enabled(config.eq_enabled);
         self.eq.set_gains(&config.eq_gains_db);
 
-        let new_target = if config.muted { 0.0 } else { config.volume.clamp(0.0, 1.0) };
+        let new_target = if config.muted {
+            0.0
+        } else {
+            config.volume.clamp(0.0, 1.0)
+        };
         self.target_volume = new_target;
 
         self.replay_gain_linear = config
@@ -440,9 +468,11 @@ impl NativeDspPipeline {
             // Advance volume ramp per frame
             if (self.current_volume - self.target_volume).abs() > 1e-5 {
                 if self.current_volume < self.target_volume {
-                    self.current_volume = (self.current_volume + self.volume_step).min(self.target_volume);
+                    self.current_volume =
+                        (self.current_volume + self.volume_step).min(self.target_volume);
                 } else {
-                    self.current_volume = (self.current_volume - self.volume_step).max(self.target_volume);
+                    self.current_volume =
+                        (self.current_volume - self.volume_step).max(self.target_volume);
                 }
             } else {
                 self.current_volume = self.target_volume;
@@ -602,7 +632,10 @@ mod tests {
 
     #[test]
     fn gain_ramp_smooths_volume_transition() {
-        let format = PcmFormat { sample_rate: 44100, channels: 1 };
+        let format = PcmFormat {
+            sample_rate: 44100,
+            channels: 1,
+        };
         let config = DspPipelineConfig {
             volume: 1.0,
             ..Default::default()
@@ -625,7 +658,10 @@ mod tests {
 
     #[test]
     fn soft_limiter_clamps_extreme_boosts() {
-        let format = PcmFormat { sample_rate: 44100, channels: 1 };
+        let format = PcmFormat {
+            sample_rate: 44100,
+            channels: 1,
+        };
         let config = DspPipelineConfig {
             replay_gain_db: Some(12.0), // +12 dB boost = ~4x
             limiter_enabled: true,

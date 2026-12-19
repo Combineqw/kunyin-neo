@@ -8,8 +8,10 @@ import { join } from 'node:path'
 import { electronAPI } from '@electron-toolkit/preload'
 import {
   IpcChannels,
+  recoverStoredCustomThemes,
   type AppSettings,
   type PluginStoreEvent,
+  type DesktopLyricOpacityTarget,
   type DesktopLyricState,
   type MediaCommand,
   type MiniPlayerCommand,
@@ -31,6 +33,12 @@ import {
  */
 function toPlain<T>(v: T): T {
   return v == null ? v : (JSON.parse(JSON.stringify(v)) as T)
+}
+
+function onOverlayVisibility(channel: string, callback: (visible: boolean) => void): () => void {
+  const listener = (_event: Electron.IpcRendererEvent, visible: boolean): void => callback(visible)
+  ipcRenderer.on(channel, listener)
+  return () => { ipcRenderer.off(channel, listener) }
 }
 
 // 暴露给渲染层的类型化能力面。渲染层不直接触网，一切走此处转发到主进程。
@@ -82,20 +90,28 @@ const api: WindowApi = {
   search: {
     songs: (source, keyword, page, size) =>
       ipcRenderer.invoke(IpcChannels.SEARCH_SONGS, source, keyword, page, size),
+    matchTrack: (source, item) =>
+      ipcRenderer.invoke(IpcChannels.SEARCH_MATCH_TRACK, source, toPlain(item)),
     hot: (source) => ipcRenderer.invoke(IpcChannels.SEARCH_HOT, source),
     tip: (source, keyword) => ipcRenderer.invoke(IpcChannels.SEARCH_TIP, source, keyword)
   },
   player: {
     resolveUrl: (item, qualityId) =>
       ipcRenderer.invoke(IpcChannels.PLAYER_RESOLVE_URL, toPlain(item), qualityId),
-    stream: (item, qualityId) =>
-      ipcRenderer.invoke(IpcChannels.PLAYER_STREAM, toPlain(item), qualityId),
+    stream: (item, qualityId, options) =>
+      ipcRenderer.invoke(IpcChannels.PLAYER_STREAM, toPlain(item), qualityId, options),
+    nativeRemoteFallback: (sessionId) =>
+      ipcRenderer.invoke(IpcChannels.PLAYER_NATIVE_REMOTE_FALLBACK, sessionId),
+    nativeRemoteLookahead: (sessionId, item, qualityId) =>
+      ipcRenderer.invoke(IpcChannels.PLAYER_NATIVE_REMOTE_LOOKAHEAD, sessionId, toPlain(item), qualityId),
     lyric: (item) => ipcRenderer.invoke(IpcChannels.PLAYER_LYRIC, toPlain(item)),
     invalidateUrl: (item, qualityId) =>
       ipcRenderer.invoke(IpcChannels.PLAYER_URL_INVALIDATE, toPlain(item), qualityId)
   },
   playlog: {
-    record: (event) => ipcRenderer.invoke(IpcChannels.PLAYLOG_RECORD, toPlain(event))
+    record: (event) => ipcRenderer.invoke(IpcChannels.PLAYLOG_RECORD, toPlain(event)),
+    recent: (beforeId, limit) => ipcRenderer.invoke(IpcChannels.PLAYLOG_RECENT, beforeId, limit),
+    clear: () => ipcRenderer.invoke(IpcChannels.PLAYLOG_CLEAR)
   },
   recommendation: {
     songs: (limit) => ipcRenderer.invoke(IpcChannels.RECOMMENDATION_SONGS, limit),
@@ -103,13 +119,27 @@ const api: WindowApi = {
   },
   auth: {
     get: () => ipcRenderer.invoke(IpcChannels.AUTH_GET),
+    query: () => ipcRenderer.invoke(IpcChannels.AUTH_QUERY),
     validate: (authst) => ipcRenderer.invoke(IpcChannels.AUTH_VALIDATE, authst),
     clear: () => ipcRenderer.invoke(IpcChannels.AUTH_CLEAR)
   },
+  kunyin: {
+    get: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_GET),
+    refresh: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_REFRESH),
+    logout: () => ipcRenderer.invoke(IpcChannels.KUNYIN_ACCOUNT_LOGOUT),
+    startScan: () => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_START),
+    pollScan: (id) => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_POLL, id),
+    cancelScan: (id) => ipcRenderer.invoke(IpcChannels.KUNYIN_SCAN_CANCEL, id),
+    useKey: (key) => ipcRenderer.invoke(IpcChannels.KUNYIN_KEY_USE, key),
+    manageKey: (action, key) => ipcRenderer.invoke(IpcChannels.KUNYIN_KEY_MANAGE, action, key)
+  },
   library: {
     playlists: () => ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLISTS),
+    favoriteKeys: () => ipcRenderer.invoke(IpcChannels.LIBRARY_FAVORITE_KEYS),
     playlistSongs: (playlistId, limit, offset) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLIST_SONGS, playlistId, limit, offset),
+    playlistPage: (playlistId, options) =>
+      ipcRenderer.invoke(IpcChannels.LIBRARY_PLAYLIST_PAGE, playlistId, toPlain(options)),
     createPlaylist: (name, opts) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_CREATE_PLAYLIST, name, opts),
     deletePlaylist: (playlistId) =>
@@ -118,8 +148,17 @@ const api: WindowApi = {
       ipcRenderer.invoke(IpcChannels.LIBRARY_RENAME_PLAYLIST, playlistId, newName),
     addToPlaylist: (playlistId, item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_PLAYLIST, playlistId, toPlain(item)),
+    addToPlaylistBatch: (playlistId, items) =>
+      ipcRenderer.invoke(IpcChannels.LIBRARY_ADD_TO_PLAYLIST_BATCH, playlistId, toPlain(items)),
     removeFromPlaylist: (playlistId, item) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_REMOVE_FROM_PLAYLIST, playlistId, toPlain(item)),
+    replacePlaylistTrack: (playlistId, item, replacement) =>
+      ipcRenderer.invoke(
+        IpcChannels.LIBRARY_REPLACE_PLAYLIST_TRACK,
+        playlistId,
+        toPlain(item),
+        toPlain(replacement)
+      ),
     moveSong: (playlistId, item, newPosition) =>
       ipcRenderer.invoke(IpcChannels.LIBRARY_MOVE_SONG, playlistId, toPlain(item), newPosition),
     movePlaylist: (playlistId, targetIndex) =>
@@ -221,6 +260,7 @@ const api: WindowApi = {
   nativePlayer: {
     load: (options) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_LOAD, options),
     play: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_PLAY),
+    replay: (sessionId) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_REPLAY, sessionId),
     pause: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_PAUSE),
     stop: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_STOP),
     seek: (positionMs) => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SEEK, positionMs),
@@ -230,7 +270,13 @@ const api: WindowApi = {
     getDevices: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_GET_DEVICES),
     switchDevice: (deviceName, exclusive) =>
       ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SWITCH_DEVICE, deviceName, exclusive),
-    snapshot: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SNAPSHOT)
+    snapshot: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SNAPSHOT),
+    queueNext: (item, trackIndex) =>
+      ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_QUEUE_NEXT, item ? toPlain(item) : null, trackIndex),
+    setMixOptions: (options) =>
+      ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_SET_MIX_OPTIONS, toPlain(options)),
+    cancelTransition: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_CANCEL_TRANSITION),
+    transitionLog: () => ipcRenderer.invoke(IpcChannels.NATIVE_PLAYER_TRANSITION_LOG)
   },
   desktopLyric: {
     toggle: (enabled) => ipcRenderer.invoke(IpcChannels.DESKTOP_LYRIC_TOGGLE, enabled),
@@ -242,13 +288,30 @@ const api: WindowApi = {
         ipcRenderer.off(IpcChannels.DESKTOP_LYRIC_STATE, listener)
       }
     },
+    isVisible: () => ipcRenderer.invoke(IpcChannels.DESKTOP_LYRIC_VISIBILITY),
+    onVisibility: (cb) => onOverlayVisibility(IpcChannels.DESKTOP_LYRIC_VISIBILITY, cb),
+    previewOpacity: (opacity, target) =>
+      ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, opacity, target),
+    onPreviewOpacity: (cb) => {
+      const listener = (
+        _e: Electron.IpcRendererEvent,
+        opacity: number | null,
+        target: DesktopLyricOpacityTarget
+      ): void => cb(opacity, target)
+      ipcRenderer.on(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, listener)
+      return () => ipcRenderer.off(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY, listener)
+    },
     setLock: (locked) => ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_SET_LOCK, locked),
+    resize: (phase, deltaX, deltaY) =>
+      ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_RESIZE, phase, deltaX, deltaY),
     command: (command: MiniPlayerCommand) =>
       ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_COMMAND, command)
   },
   miniPlayer: {
     toggle: (enabled) => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_TOGGLE, enabled),
     push: (state) => ipcRenderer.send(IpcChannels.MINI_PLAYER_PUSH, state),
+    isVisible: () => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_VISIBILITY),
+    onVisibility: (cb) => onOverlayVisibility(IpcChannels.MINI_PLAYER_VISIBILITY, cb),
     onState: (cb) => {
       const listener = (_e: Electron.IpcRendererEvent, state: MiniPlayerState): void => cb(state)
       ipcRenderer.on(IpcChannels.MINI_PLAYER_STATE, listener)
@@ -258,7 +321,13 @@ const api: WindowApi = {
     },
     command: (command: MiniPlayerCommand) =>
       ipcRenderer.send(IpcChannels.MINI_PLAYER_COMMAND, command),
-    setExpanded: (expanded) => ipcRenderer.send(IpcChannels.MINI_PLAYER_SET_EXPANDED, expanded)
+    previewOpacity: (opacity) => ipcRenderer.send(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, opacity),
+    onPreviewOpacity: (cb) => {
+      const listener = (_event: Electron.IpcRendererEvent, value: number | null): void => cb(value)
+      ipcRenderer.on(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, listener)
+      return () => ipcRenderer.off(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, listener)
+    },
+    resetPosition: () => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_RESET_POSITION)
   },
   download: {
     add: (input) =>
@@ -321,6 +390,27 @@ const api: WindowApi = {
       const listener = (_e: Electron.IpcRendererEvent, event: PluginStoreEvent): void => cb(event)
       ipcRenderer.on(IpcChannels.PLUGIN_STORE_CHANGED, listener)
       return () => ipcRenderer.off(IpcChannels.PLUGIN_STORE_CHANGED, listener)
+    }
+  },
+  customSources: {
+    list: () => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_LIST),
+    pickImport: () => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_PICK_IMPORT),
+    importUrl: (url) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_IMPORT_URL, url),
+    addHttp: (name, endpoint) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_ADD_HTTP, name, endpoint),
+    setActive: (id) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_SET_ACTIVE, id),
+    setEnabled: (id, enabled) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_SET_ENABLED, id, enabled),
+    remove: (id) => ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_REMOVE, id),
+    validate: (item, quality, selection) =>
+      ipcRenderer.invoke(IpcChannels.CUSTOM_SOURCES_VALIDATE, toPlain(item), quality, selection),
+    onChange: (cb) => {
+      const listener = (
+        _event: Electron.IpcRendererEvent,
+        state: import('@common').CustomSourceState
+      ): void => cb(state)
+      ipcRenderer.on(IpcChannels.CUSTOM_SOURCES_CHANGED, listener)
+      return () => ipcRenderer.off(IpcChannels.CUSTOM_SOURCES_CHANGED, listener)
     }
   },
   pluginRepo: {
@@ -399,7 +489,10 @@ function readInitialAppearance(): AppSettings['appearance'] | null {
     // 主进程返回的是应用数据目录 userData/data/（settings.json 在其中）
     const dataPath = ipcRenderer.sendSync(IpcChannels.APP_USERDATA_PATH) as string
     const raw = readFileSync(join(dataPath, 'settings.json'), 'utf-8')
-    return (JSON.parse(raw) as AppSettings).appearance ?? null
+    const appearance = (JSON.parse(raw) as Partial<AppSettings>).appearance
+    return appearance
+      ? { ...appearance, customThemes: recoverStoredCustomThemes(appearance.customThemes) }
+      : null
   } catch {
     return null
   }

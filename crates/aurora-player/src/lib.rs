@@ -55,6 +55,29 @@ impl PlaybackSession {
         self.snapshot()
     }
 
+    /// Follow an external audio engine without applying the replay semantics of
+    /// `play()`. Stream duration may only become known after playback starts.
+    pub fn synchronize(
+        &mut self,
+        position_ms: u64,
+        duration_ms: Option<u64>,
+        status: PlaybackStatus,
+    ) -> PlaybackSnapshot {
+        if self.snapshot.track_id.is_none() {
+            return self.snapshot();
+        }
+        if let Some(duration_ms) = duration_ms.filter(|duration| *duration > 0) {
+            self.snapshot.duration_ms = duration_ms;
+        }
+        self.snapshot.position_ms = if self.snapshot.duration_ms > 0 {
+            position_ms.min(self.snapshot.duration_ms)
+        } else {
+            position_ms
+        };
+        self.snapshot.status = status;
+        self.snapshot()
+    }
+
     pub fn play(&mut self) -> PlaybackSnapshot {
         if self.snapshot.track_id.is_some() {
             if self.snapshot.position_ms >= self.snapshot.duration_ms {
@@ -142,6 +165,27 @@ mod tests {
         assert_eq!(session.pause().status, PlaybackStatus::Paused);
         assert_eq!(session.tick(300).position_ms, 300);
         assert_eq!(session.stop().status, PlaybackStatus::Idle);
+        assert_eq!(session.snapshot().track_id, None);
+    }
+
+    #[test]
+    fn external_timeline_adopts_late_duration_without_replaying_at_the_end() {
+        let mut session = PlaybackSession::default();
+        session.load("stream", 0);
+        let unknown = session.synchronize(2_000, None, PlaybackStatus::Playing);
+        assert_eq!(unknown.position_ms, 2_000);
+        assert_eq!(unknown.duration_ms, 0);
+        let known = session.synchronize(180_000, Some(240_000), PlaybackStatus::Paused);
+        assert_eq!(known.duration_ms, 240_000);
+        assert_eq!(known.position_ms, 180_000);
+        assert_eq!(known.status, PlaybackStatus::Paused);
+        assert_eq!(known.track_id.as_deref(), Some("stream"));
+        let end = session.synchronize(240_000, Some(240_000), PlaybackStatus::Playing);
+        assert_eq!(end.position_ms, 240_000);
+        assert_eq!(end.status, PlaybackStatus::Playing);
+        assert_eq!(session.synchronize(240_001, Some(0), PlaybackStatus::Ended).position_ms, 240_000);
+        session.stop();
+        assert_eq!(session.synchronize(1_000, Some(2_000), PlaybackStatus::Playing), session.snapshot());
         assert_eq!(session.snapshot().track_id, None);
     }
 }

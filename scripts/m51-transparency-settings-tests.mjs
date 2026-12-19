@@ -40,39 +40,38 @@ assert.match(
   'DEFAULT_SETTINGS.lyrics 必须默认 desktopOpacity 为 100'
 )
 
-// 2. 检查 UI 组件中的 Apple Design 规范与透明度调节控件
-console.log('2. 验证 SettingPlay.vue 与 SettingDesktopLyric.vue 中的 Apple Design 控件与即时响应...')
-const playSettingContent = readFileSync(
-  resolve('src/renderer/src/views/settings/SettingPlay.vue'),
+// 2. 检查两个窗口的设置入口及透明度预览。
+console.log('2. 验证迷你播放器与桌面歌词的独立设置...')
+const miniSettingContent = readFileSync(
+  resolve('src/renderer/src/views/settings/SettingMiniPlayer.vue'),
   'utf-8'
 )
 assert.ok(
-  playSettingContent.includes('id="setting_mini_player_opacity"'),
-  'SettingPlay.vue 应包含 setting_mini_player_opacity 滑块'
+  miniSettingContent.includes('id="setting_mini_player_opacity"'),
+  'SettingMiniPlayer.vue 应包含背景不透明度滑块'
 )
 assert.ok(
-  playSettingContent.includes('@input="setMiniPlayerOpacity"'),
-  'SettingPlay.vue 应包含 @input 即时无级响应'
+  miniSettingContent.includes('@input="previewOpacity"'),
+  '迷你播放器设置应包含 @input 即时无级响应'
 )
-assert.ok(
-  playSettingContent.includes('mini-player-opacity-wrap') &&
-  playSettingContent.includes('apple-badge') &&
-  playSettingContent.includes('apple-range-input'),
-  'SettingPlay.vue 应遵循 Apple Design 滑块卡片与徽章样式'
-)
+assert.ok(miniSettingContent.includes('@change="commitOpacity"'))
+assert.ok(miniSettingContent.includes('window.api.miniPlayer.previewOpacity'))
+assert.ok(!miniSettingContent.includes('window.api.desktopLyric'))
 
 const dlSettingContent = readFileSync(
   resolve('src/renderer/src/views/settings/SettingDesktopLyric.vue'),
   'utf-8'
 )
 assert.ok(
-  dlSettingContent.includes('@input="setNumber(\'desktopOpacity\''),
+  dlSettingContent.includes('@input="previewOpacity(\'text\''),
   'SettingDesktopLyric.vue 歌词文字不透明度应支持 @input 即时响应'
 )
 assert.ok(
-  dlSettingContent.includes('@input="setNumber(\'desktopBgOpacity\''),
+  dlSettingContent.includes('@input="previewOpacity(\'background\''),
   'SettingDesktopLyric.vue 桌面歌词背景不透明度应支持 @input 即时响应'
 )
+assert.ok(dlSettingContent.includes('@change="commitOpacity(\'text\''))
+assert.ok(dlSettingContent.includes('@change="commitOpacity(\'background\''))
 assert.ok(
   dlSettingContent.includes('max="100"'),
   'SettingDesktopLyric.vue 背景不透明度应放宽至 100% 全范围'
@@ -106,9 +105,16 @@ const dlContent = readFileSync(
   'utf-8'
 )
 assert.ok(
-  dlContent.includes('Math.min(1, s?.desktopBgOpacity'),
+  dlContent.includes('Math.min(1, previewOpacity.value === null ? savedOpacity : previewOpacity.value / 100)'),
   'DesktopLyrics.vue 应允许最大 1.0 的背景不透明度'
 )
+
+assert.ok(dlContent.includes('s?.desktopCombinedBgOpacity'))
+assert.ok(dlContent.includes('s?.desktopBgOpacity'))
+assert.ok(!dlContent.includes('player.miniPlayerOpacity'))
+assert.ok(dlContent.includes('window.api.desktopLyric.onPreviewOpacity'))
+const dlWindowContent = readFileSync(resolve('src/main/modules/desktop-lyrics/window.ts'), 'utf-8')
+assert.ok(dlWindowContent.includes('lyricWindow.webContents.send(IpcChannels.DESKTOP_LYRIC_PREVIEW_OPACITY'))
 
 // 4. 验证 Rust 原生外观参数合成契约
 console.log('4. 验证 Rust 原生模块 mini_player_compute_appearance 与 desktop_lyric_compute_appearance 合成...')

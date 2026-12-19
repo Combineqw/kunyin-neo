@@ -9,6 +9,7 @@ interface IconDef {
 }
 
 const ICONS: Record<string, IconDef> = {
+  history: { inner: '<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5M12 7v5l3 2"/>' },
   search: { inner: '<circle cx="11" cy="11" r="7"/><path d="M16.5 16.5 21 21"/>' },
   library: {
     inner:

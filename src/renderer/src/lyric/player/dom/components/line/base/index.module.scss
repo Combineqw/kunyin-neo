@@ -31,6 +31,15 @@
   text-align: build-line-variable('position');
   transform-origin: build-line-variable('position') center;
 
+  // Bring the current line into focus as soon as it becomes active.
+  &[active] {
+    transition-property: transform, opacity;
+  }
+
+  @media (prefers-contrast: more), (forced-colors: active) {
+    filter: none !important;
+  }
+
   // Only lines inside the animation window get a compositor layer.
   &[animatable] {
     will-change: transform;

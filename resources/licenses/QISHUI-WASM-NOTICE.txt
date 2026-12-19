@@ -1,0 +1,9 @@
+汽水音乐签名 WebAssembly 模块来源说明
+
+文件：resources/qishui-sign.wasm
+来源：kunyin-desktop 1.1.1 Windows/Electron 发布包 app.asar 中的 QISHUI_WASM_BASE64
+上游项目：https://github.com/ikunshare/kunyin-desktop
+上游许可证：MIT，版权归 ikunshare 所有，见上游 package.json 与 LICENSE
+提取工具：scripts/extract-qishui-wasm.mjs
+
+本仓库仅提取该签名模块的 WebAssembly 二进制内容，不包含上游主进程 bundle。重新提取后可通过该脚本输出的 SHA-256 核对文件身份。

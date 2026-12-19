@@ -2,11 +2,13 @@
 
 pub mod download;
 pub mod error;
+pub mod joox;
 pub mod lyrics;
 pub mod matcher;
 pub mod metadata;
 pub mod network;
 pub mod provider;
+pub mod qs;
 pub mod scan;
 pub mod settings_io;
 pub mod sync;
@@ -65,10 +67,17 @@ mod tests {
     #[test]
     fn network_headers_and_proxy_validation_work() {
         let h = network::build_network_headers("qq", "https://y.qq.com/song", Some(0), Some(1024));
-        assert_eq!(h.headers.get("Referer").map(|s| s.as_str()), Some("https://y.qq.com/"));
-        assert_eq!(h.headers.get("Range").map(|s| s.as_str()), Some("bytes=0-1024"));
+        assert_eq!(
+            h.headers.get("Referer").map(|s| s.as_str()),
+            Some("https://y.qq.com/")
+        );
+        assert_eq!(
+            h.headers.get("Range").map(|s| s.as_str()),
+            Some("bytes=0-1024")
+        );
 
-        let proxy = network::validate_and_normalize_proxy(true, "127.0.0.1", 7890).expect("proxy ok");
+        let proxy =
+            network::validate_and_normalize_proxy(true, "127.0.0.1", 7890).expect("proxy ok");
         assert_eq!(proxy, Some("http://127.0.0.1:7890".to_string()));
     }
 

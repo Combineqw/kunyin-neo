@@ -13,6 +13,8 @@ import {
 } from 'node:fs'
 import {
   DEFAULT_SETTINGS,
+  isMixMode,
+  recoverStoredCustomThemes,
   WINDOW_HEIGHT_RANGE,
   WINDOW_SIZE_LIST,
   WINDOW_WIDTH_RANGE,
@@ -94,7 +96,26 @@ export function normalizeSettings(
   settings: AppSettings,
   rawPlayer?: Record<string, unknown>
 ): AppSettings {
+  if (!isObject(settings.lyrics)) settings.lyrics = cloneValue(DEFAULT_SETTINGS.lyrics)
+  if (settings.lyrics.desktopAurora !== 'off' && settings.lyrics.desktopAurora !== 'static') {
+    settings.lyrics.desktopAurora = DEFAULT_SETTINGS.lyrics.desktopAurora
+  }
+  settings.lyrics.desktopCombinedBgOpacity = clampSetting(
+    settings.lyrics.desktopCombinedBgOpacity,
+    DEFAULT_SETTINGS.lyrics.desktopCombinedBgOpacity,
+    0,
+    1
+  )
+  settings.lyrics.desktopCornerRadius = Math.round(
+    clampSetting(settings.lyrics.desktopCornerRadius, DEFAULT_SETTINGS.lyrics.desktopCornerRadius, 0, 48)
+  )
+  if (!isObject(settings.list)) settings.list = cloneValue(DEFAULT_SETTINGS.list)
+  settings.list.addToPlaylistPosition =
+    settings.list.addToPlaylistPosition === 'top' ? 'top' : 'bottom'
   const player = settings.player
+  if (player.miniPlayerAurora !== 'static' && player.miniPlayerAurora !== 'off')
+    player.miniPlayerAurora = 'flow'
+  player.nativeRemoteAudioEnabled = player.nativeRemoteAudioEnabled === true
   player.srsEnabled = !!player.srsEnabled
   player.srsIntensity = clampSetting(
     player.srsIntensity,
@@ -144,6 +165,13 @@ export function normalizeSettings(
     0,
     12
   )
+  // 无缝接曲/AutoMix：非法模式回落 autoMix；过渡时长夹到 200..15000ms；布尔项默认开启。
+  player.mixMode = isMixMode(player.mixMode) ? player.mixMode : DEFAULT_SETTINGS.player.mixMode
+  player.mixMaxTransitionMs = Math.round(
+    clampSetting(player.mixMaxTransitionMs, DEFAULT_SETTINGS.player.mixMaxTransitionMs, 200, 15000)
+  )
+  player.mixAllowTempoAdjust = player.mixAllowTempoAdjust !== false
+  player.mixLoudnessBalance = player.mixLoudnessBalance !== false
   const profiles = Array.isArray(player.irsProfiles) ? player.irsProfiles : []
   player.irsProfiles = profiles.filter((profile) => profile.id !== 'builtin-srs-normal-headphone')
   player.irsProfileId = typeof player.irsProfileId === 'string' ? player.irsProfileId : ''
@@ -171,17 +199,12 @@ function load(): AppSettings {
         : readFileSync(path, 'utf-8')
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     const merged = deepMerge(DEFAULT_SETTINGS, parsed) as AppSettings
-    // M35: migrate the former second mini-player window to the single desktop
-    // lyrics overlay when the user had enabled it before desktopMode existed.
+    merged.appearance.customThemes = recoverStoredCustomThemes(merged.appearance.customThemes)
     const rawLyrics = (parsed.lyrics ?? {}) as Record<string, unknown>
     const legacyPlayer = (parsed.player ?? {}) as Record<string, unknown>
-    if (
-      !Object.prototype.hasOwnProperty.call(rawLyrics, 'desktopMode') &&
-      legacyPlayer.miniPlayerEnabled === true
-    ) {
-      merged.lyrics.desktopEnabled = true
-      merged.lyrics.desktopMode = 'combined'
-      merged.player.miniPlayerEnabled = false
+    if (!Object.hasOwn(rawLyrics, 'desktopCombinedBgOpacity')) {
+      merged.lyrics.desktopCombinedBgOpacity =
+        clampSetting(legacyPlayer.miniPlayerOpacity, DEFAULT_SETTINGS.player.miniPlayerOpacity, 10, 100) / 100
     }
     // 已移除的桌面歌词描边字段不再带入运行时或后续持久化文件。
     delete (merged.lyrics as unknown as Record<string, unknown>).desktopShadowColor
@@ -262,8 +285,9 @@ export function getSettings(): AppSettings {
  * @returns 合并并落盘后的完整设置快照。
  */
 export function updateSettings(patch: DeepPartial<AppSettings>): AppSettings {
-  cache = normalizeSettings(deepMerge(getSettings(), patch) as AppSettings)
-  clampWindowSize(cache)
-  persist(cache)
-  return cache
+  const next = normalizeSettings(deepMerge(getSettings(), patch) as AppSettings)
+  clampWindowSize(next)
+  persist(next)
+  cache = next
+  return next
 }

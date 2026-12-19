@@ -14,6 +14,8 @@ export interface Root {
    * @default 50
    */
   anchor?: number
+  /** Anchor the main text box independently of translations and other supporting rows. */
+  anchorMainText?: boolean
   /**
    * Transition animation used when the active line changes.
    *

@@ -14,7 +14,24 @@ import type {
 import { PLATFORMS } from '@common'
 import { runSourceSearches } from '@common'
 
-/** 搜索类型（对应 Android SearchType；joox 等只支持单曲，UI 按平台隐藏其余 Tab） */
+export const PLAYLIST_DIRECTORIES = [
+  'wy',
+  'qq',
+  'kg',
+  'kw',
+  'qs'
+] as const satisfies readonly MusicSource[]
+export type PlaylistDirectory = (typeof PLAYLIST_DIRECTORIES)[number]
+
+interface PlaylistDirectoryPage {
+  items: PlayListInfoResult[]
+  nextPage: number
+  hasNext: boolean
+  busy: boolean
+  error: string
+}
+
+/** 歌单目录独立于选中的播放音源。 */
 export type SearchType = 'song' | 'playlist' | 'album' | 'artist'
 
 export const SEARCH_TYPES: readonly { id: SearchType; label: string }[] = [
@@ -26,9 +43,8 @@ export const SEARCH_TYPES: readonly { id: SearchType; label: string }[] = [
 
 /** 各平台支持的搜索类型；仅对已有真实 Provider 实现的实体开放 Tab。 */
 export function supportedSearchTypes(source: MusicSource): SearchType[] {
-  if (source === 'joox' || source === 'qqc') return ['song']
-  if (source === 'wy' || source === 'qq') return ['song', 'playlist', 'album', 'artist']
-  return ['song', 'album', 'artist']
+  if (source === 'joox' || source === 'qqc') return ['song', 'playlist']
+  return ['song', 'playlist', 'album', 'artist']
 }
 
 const HISTORY_KEY = 'kunyin:searchHistory'
@@ -55,13 +71,16 @@ export const useSearchStore = defineStore('search', () => {
   const keyword = ref('')
   const searchType = ref<SearchType>('song')
   const results = ref<MusicItem[]>([])
-  const playlistResults = ref<PlayListInfoResult[]>([])
+  const playlistDirectories = ref<Partial<Record<PlaylistDirectory, PlaylistDirectoryPage>>>({})
+  const playlistFilter = ref<PlaylistDirectory | 'all'>('all')
+  let playlistQuery = ''
   const albumResults = ref<AlbumInfoResult[]>([])
   const artistResults = ref<ArtistInfoResult[]>([])
   const loading = ref(false)
   const loadingMore = ref(false)
   /** 单音源检索失败原因（空串 = 无错误）；聚合模式按音源记在 aggregateErrors */
   const searchError = ref('')
+  let failedPage: number | null = null
   const page = ref(0)
   const hasNext = ref(false)
   /** 当前音源热搜词（无检索时展示，仿 LX） */
@@ -78,6 +97,8 @@ export const useSearchStore = defineStore('search', () => {
   const aggregateLoadingMore = ref<Partial<Record<MusicSource, boolean>>>({})
   let requestGeneration = 0
   let hotGeneration = 0
+  let matchedKeyword = ''
+  const aggregateKeywords = new Map<MusicSource, string>()
 
   function persistHistory(): void {
     try {
@@ -102,9 +123,13 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   function clearResults(): void {
+    failedPage = null
+    matchedKeyword = ''
+    aggregateKeywords.clear()
     searchError.value = ''
     results.value = []
-    playlistResults.value = []
+    playlistDirectories.value = {}
+    playlistQuery = ''
     albumResults.value = []
     artistResults.value = []
     page.value = 0
@@ -127,7 +152,8 @@ export const useSearchStore = defineStore('search', () => {
   }
 
   function errorMessage(error: unknown): string {
-    return error instanceof Error ? error.message : String(error)
+    const message = error instanceof Error ? error.message : String(error)
+    return message.replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')
   }
 
   async function searchAllSources(generation: number, query: string): Promise<void> {
@@ -140,6 +166,7 @@ export const useSearchStore = defineStore('search', () => {
       () => generation === requestGeneration,
       {
         resolved: (platform, response) => {
+          aggregateKeywords.set(platform, response.matchedKeyword ?? query)
           aggregateResults.value[platform] = response.result
           aggregatePages.value[platform] = response.page
           aggregateHasNext.value[platform] = response.hasNext
@@ -158,10 +185,55 @@ export const useSearchStore = defineStore('search', () => {
     )
   }
 
+  async function loadPlaylistDirectory(platform: PlaylistDirectory): Promise<void> {
+    const directory = playlistDirectories.value[platform]
+    if (!directory || directory.busy || !directory.hasNext) return
+    const generation = requestGeneration
+    directory.busy = true
+    directory.error = ''
+    try {
+      const response = await window.api.discover.searchPlaylist(
+        platform,
+        playlistQuery,
+        directory.nextPage,
+        PAGE_SIZE
+      )
+      if (generation !== requestGeneration) return
+      const knownIds = new Set(directory.items.map((item) => item.id))
+      for (const item of response.result) {
+        if (knownIds.has(item.id)) continue
+        knownIds.add(item.id)
+        directory.items.push({ ...item, source: platform })
+      }
+      directory.nextPage++
+      directory.hasNext = response.hasNext
+    } catch (error) {
+      if (generation === requestGeneration)
+        directory.error = errorMessage(error) || '歌单目录暂不可用'
+    } finally {
+      if (generation === requestGeneration) directory.busy = false
+    }
+  }
+
+  async function searchPlaylistDirectories(query: string): Promise<void> {
+    playlistQuery = query
+    for (const platform of PLAYLIST_DIRECTORIES) {
+      playlistDirectories.value[platform] = {
+        items: [],
+        nextPage: 0,
+        hasNext: true,
+        busy: false,
+        error: ''
+      }
+    }
+    await Promise.all(PLAYLIST_DIRECTORIES.map(loadPlaylistDirectory))
+  }
+
   async function search(reset = true): Promise<void> {
     if (!keyword.value.trim()) return
     const generation = reset ? ++requestGeneration : requestGeneration
     const query = keyword.value.trim()
+    const requestedPage = reset ? 0 : page.value + 1
     if (reset) addHistory(keyword.value)
     if (reset) {
       page.value = 0
@@ -170,6 +242,7 @@ export const useSearchStore = defineStore('search', () => {
     } else {
       loadingMore.value = true
       searchError.value = ''
+      failedPage = null
     }
     try {
       if (aggregateMode.value && searchType.value === 'song') {
@@ -177,51 +250,48 @@ export const useSearchStore = defineStore('search', () => {
         return
       }
       switch (searchType.value) {
-        case 'playlist': {
-          const res = await window.api.discover.searchPlaylist(
-            source.value,
-            keyword.value,
-            page.value,
-            PAGE_SIZE
-          )
-          if (generation !== requestGeneration) return
-          playlistResults.value = reset ? res.result : [...playlistResults.value, ...res.result]
-          hasNext.value = res.hasNext
+        case 'playlist':
+          await searchPlaylistDirectories(query)
           break
-        }
         case 'album': {
           const res = await window.api.discover.searchAlbum(
             source.value,
-            keyword.value,
-            page.value,
+            matchedKeyword || query,
+            requestedPage,
             PAGE_SIZE
           )
           if (generation !== requestGeneration) return
+          if (reset) matchedKeyword = res.matchedKeyword ?? query
           albumResults.value = reset ? res.result : [...albumResults.value, ...res.result]
+          page.value = requestedPage
           hasNext.value = res.hasNext
           break
         }
         case 'artist': {
           const res = await window.api.discover.searchArtist(
             source.value,
-            keyword.value,
-            page.value,
+            matchedKeyword || query,
+            requestedPage,
             PAGE_SIZE
           )
           if (generation !== requestGeneration) return
+          if (reset) matchedKeyword = res.matchedKeyword ?? query
           artistResults.value = reset ? res.result : [...artistResults.value, ...res.result]
+          page.value = requestedPage
           hasNext.value = res.hasNext
           break
         }
         default: {
           const res = await window.api.search.songs(
             source.value,
-            keyword.value,
-            page.value,
+            matchedKeyword || query,
+            requestedPage,
             PAGE_SIZE
           )
           if (generation !== requestGeneration) return
+          if (reset) matchedKeyword = res.matchedKeyword ?? query
           results.value = reset ? res.result : [...results.value, ...res.result]
+          page.value = requestedPage
           hasNext.value = res.hasNext
         }
       }
@@ -229,6 +299,7 @@ export const useSearchStore = defineStore('search', () => {
       // 单音源检索必须自己接住 rejection：原先只有 try/finally，失败会逃逸成
       // unhandledrejection，而界面把「没有结果」当成「没搜到」，音源不可用被显示成无结果。
       if (generation === requestGeneration) searchError.value = errorMessage(error)
+      if (generation === requestGeneration) failedPage = requestedPage
     } finally {
       if (generation === requestGeneration) {
         loading.value = false
@@ -243,13 +314,15 @@ export const useSearchStore = defineStore('search', () => {
       aggregateLoadingMore.value[platform] ||
       !aggregateHasNext.value[platform] ||
       aggregateStatus.value[platform] !== 'done'
-    ) return
+    )
+      return
     const generation = requestGeneration
     const nextPage = (aggregatePages.value[platform] ?? 0) + 1
     aggregateLoadingMore.value[platform] = true
     delete aggregateErrors.value[platform]
     try {
-      const response = await window.api.search.songs(platform, keyword.value.trim(), nextPage, PAGE_SIZE)
+      const query = aggregateKeywords.get(platform) ?? keyword.value.trim()
+      const response = await window.api.search.songs(platform, query, nextPage, PAGE_SIZE)
       if (generation !== requestGeneration) return
       aggregateResults.value[platform] = [
         ...(aggregateResults.value[platform] ?? []),
@@ -267,15 +340,21 @@ export const useSearchStore = defineStore('search', () => {
   /** 下一页（追加） */
   async function loadMore(): Promise<void> {
     if (loading.value || loadingMore.value || !hasNext.value) return
-    page.value += 1
     await search(false)
+  }
+
+  async function retrySearch(): Promise<void> {
+    if (loading.value || loadingMore.value) return
+    if (failedPage) await loadMore()
+    else await search()
   }
 
   /** 切换搜索类型：清空结果并按现关键词重搜（对应 Android switchSearchType） */
   async function switchType(type: SearchType): Promise<void> {
     if (searchType.value === type) return
     searchType.value = type
-    clearResults()
+    invalidatePendingSearch()
+    if (type === 'playlist') playlistFilter.value = 'all'
     if (keyword.value.trim()) await search()
   }
 
@@ -322,7 +401,9 @@ export const useSearchStore = defineStore('search', () => {
     keyword,
     searchType,
     results,
-    playlistResults,
+    playlistDirectories,
+    playlistFilter,
+    loadPlaylistDirectory,
     albumResults,
     artistResults,
     loading,
@@ -342,6 +423,7 @@ export const useSearchStore = defineStore('search', () => {
     aggregateLoadingMore,
     search,
     loadMore,
+    retrySearch,
     loadMoreSource,
     switchType,
     ensureTypeSupported,

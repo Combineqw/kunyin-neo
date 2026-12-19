@@ -25,6 +25,7 @@ export class NormalLineElement extends BaseLineElement {
 
   private container: HTMLDivElement
   private main: SyllableElement | PlainElement | null = null
+  private mainTextCenterOffset: number | undefined
   private backgrounds: (SyllableElement | PlainElement)[] = []
   private annotations: Map<DomLyricPlayerConfig.Line.Normal.LineSlot, AnnotationBaseElement> =
     new Map()
@@ -253,10 +254,19 @@ export class NormalLineElement extends BaseLineElement {
 
   override updateSize(): void {
     super.updateSize()
+    // Measure in layout coordinates so the scroll and scale transforms cannot move the anchor.
+    const main = this.main?.element
+    if (this.context.config.scroll.anchorMainText && main) {
+      this.mainTextCenterOffset = main.offsetTop + main.offsetHeight / 2
+    }
     this.main?.updateSize()
     for (const bg of this.backgrounds) {
       bg.updateSize()
     }
+  }
+
+  get mainTextCenter(): number | undefined {
+    return this.mainTextCenterOffset
   }
 
   override play(time: number, isActive: boolean) {

@@ -8,6 +8,8 @@
  * 各域方法随分阶段实施逐步补齐；Phase 0 先立骨架（app/settings 真实实现，search/player 占位）。
  */
 import type { KgLyricCandidate, Lyric, MusicItem, MusicSource } from './music'
+import type { CustomSourceSelection, CustomSourceState, CustomSourceValidation } from './customSource'
+import type { KunyinAccount, KunyinKeyResult, KunyinScan } from './kunyin'
 import type {
   AlbumInfoResult,
   AlbumSearchResult,
@@ -15,20 +17,28 @@ import type {
   ArtistInfoResult,
   ArtistMvResult,
   ArtistSearchResult,
+  AudioStreamOptions,
   AudioStreamResult,
   MediaInfoResult,
   MusicListResult,
   MvQuality,
   MvUrlResult,
   PlayListInfoResult,
-  PlaylistSearchResult
+  PlaylistSearchResult,
+  SongSearchResult
 } from './provider'
-import type { AppSettings, AuthState, CacheKind, CacheStats, ProxyStatus } from './settings'
+import type { AppSettings, AuthActivationResult, AuthState, CacheKind, CacheStats, CdkQueryResult, ProxyStatus } from './settings'
 import type { AnimationPackJson } from './animation'
 import type { ThemeFileConfig } from '../domain/themeFile'
-import type { LocalPlaylist } from './library'
+import type {
+  LocalPlaylist,
+  PlaylistPage,
+  PlaylistPageOptions,
+  PlaylistTrackReplacementResult
+} from './library'
 import type { LocalCleanupPlanEntry } from '../domain/localLibrary'
 import type { RecommendationSong } from './recommendation'
+import type { RecentPlayHistoryPage } from './playHistory'
 import type { AddDownloadInput, DownloadTask } from './download'
 import type { EqualizerProfile, EqualizerProfileImportResult } from './equalizer'
 import type { IrsProfileImportResult } from './irs'
@@ -101,36 +111,54 @@ export const IpcChannels = {
 
   // 搜索
   SEARCH_SONGS: 'search:songs',
+  SEARCH_MATCH_TRACK: 'search:matchTrack',
   SEARCH_HOT: 'search:hot',
   SEARCH_TIP: 'search:tip',
 
   // 播放 / 歌词
   PLAYER_RESOLVE_URL: 'player:resolveUrl',
   PLAYER_STREAM: 'player:stream',
+  PLAYER_NATIVE_REMOTE_FALLBACK: 'player:nativeRemoteFallback',
+  PLAYER_NATIVE_REMOTE_LOOKAHEAD: 'player:nativeRemoteLookahead',
   PLAYER_LYRIC: 'player:lyric',
   PLAYER_URL_INVALIDATE: 'player:urlInvalidate',
 
   // 播放行为与本地推荐候选
   PLAYLOG_RECORD: 'playlog:record',
+  PLAYLOG_RECENT: 'playlog:recent',
+  PLAYLOG_CLEAR: 'playlog:clear',
   RECOMMENDATION_SONGS: 'recommendation:songs',
   RECOMMENDATION_DAILY: 'recommendation:daily',
 
   // 卡密激活
   AUTH_GET: 'auth:get',
+  AUTH_QUERY: 'auth:query',
   AUTH_VALIDATE: 'auth:validate',
   AUTH_CLEAR: 'auth:clear',
+  KUNYIN_ACCOUNT_GET: 'kunyin:account:get',
+  KUNYIN_ACCOUNT_REFRESH: 'kunyin:account:refresh',
+  KUNYIN_ACCOUNT_LOGOUT: 'kunyin:account:logout',
+  KUNYIN_SCAN_START: 'kunyin:scan:start',
+  KUNYIN_SCAN_POLL: 'kunyin:scan:poll',
+  KUNYIN_SCAN_CANCEL: 'kunyin:scan:cancel',
+  KUNYIN_KEY_USE: 'kunyin:key:use',
+  KUNYIN_KEY_MANAGE: 'kunyin:key:manage',
 
   // 本地曲库（歌单 / 收藏 / 试听）
   LIBRARY_PLAYLISTS: 'library:playlists',
   LIBRARY_PLAYLIST_SONGS: 'library:playlistSongs',
+  LIBRARY_PLAYLIST_PAGE: 'library:playlistPage',
   LIBRARY_CREATE_PLAYLIST: 'library:createPlaylist',
   LIBRARY_DELETE_PLAYLIST: 'library:deletePlaylist',
   LIBRARY_RENAME_PLAYLIST: 'library:renamePlaylist',
   LIBRARY_ADD_TO_PLAYLIST: 'library:addToPlaylist',
+  LIBRARY_ADD_TO_PLAYLIST_BATCH: 'library:addToPlaylistBatch',
   LIBRARY_REMOVE_FROM_PLAYLIST: 'library:removeFromPlaylist',
+  LIBRARY_REPLACE_PLAYLIST_TRACK: 'library:replacePlaylistTrack',
   LIBRARY_MOVE_SONG: 'library:moveSong',
   LIBRARY_MOVE_PLAYLIST: 'library:movePlaylist',
   LIBRARY_IS_FAVORITE: 'library:isFavorite',
+  LIBRARY_FAVORITE_KEYS: 'library:favoriteKeys',
   LIBRARY_TOGGLE_FAVORITE: 'library:toggleFavorite',
   LIBRARY_ADD_TO_TRIAL: 'library:addToTrial',
   LIBRARY_TRIAL_SONGS: 'library:trialSongs',
@@ -183,6 +211,7 @@ export const IpcChannels = {
   // 原生播放器会话调度 (M45)
   NATIVE_PLAYER_LOAD: 'nativePlayer:load',
   NATIVE_PLAYER_PLAY: 'nativePlayer:play',
+  NATIVE_PLAYER_REPLAY: 'nativePlayer:replay',
   NATIVE_PLAYER_PAUSE: 'nativePlayer:pause',
   NATIVE_PLAYER_STOP: 'nativePlayer:stop',
   NATIVE_PLAYER_SEEK: 'nativePlayer:seek',
@@ -191,20 +220,29 @@ export const IpcChannels = {
   NATIVE_PLAYER_GET_DEVICES: 'nativePlayer:getDevices',
   NATIVE_PLAYER_SWITCH_DEVICE: 'nativePlayer:switchDevice',
   NATIVE_PLAYER_SNAPSHOT: 'nativePlayer:snapshot',
+  NATIVE_PLAYER_QUEUE_NEXT: 'nativePlayer:queueNext',
+  NATIVE_PLAYER_SET_MIX_OPTIONS: 'nativePlayer:setMixOptions',
+  NATIVE_PLAYER_CANCEL_TRANSITION: 'nativePlayer:cancelTransition',
+  NATIVE_PLAYER_TRANSITION_LOG: 'nativePlayer:transitionLog',
 
   // 桌面歌词悬浮窗
   DESKTOP_LYRIC_TOGGLE: 'desktopLyric:toggle', // 渲染 → 主：开/关窗口
   DESKTOP_LYRIC_PUSH: 'desktopLyric:push', // 主窗口 → 主：推送歌词/进度/播放态
   DESKTOP_LYRIC_STATE: 'desktopLyric:state', // 主 → 歌词窗口：转发状态
+  DESKTOP_LYRIC_VISIBILITY: 'desktopLyric:visibility',
+  DESKTOP_LYRIC_PREVIEW_OPACITY: 'desktopLyric:previewOpacity',
   DESKTOP_LYRIC_SET_LOCK: 'desktopLyric:setLock', // 歌词窗口 → 主：锁定（点击穿透）
+  DESKTOP_LYRIC_RESIZE: 'desktopLyric:resize',
   DESKTOP_LYRIC_COMMAND: 'desktopLyric:command', // 歌词窗口 → 主 → 主窗口：控制播放
 
   // 迷你播放器悬浮窗
   MINI_PLAYER_TOGGLE: 'miniPlayer:toggle', // 主窗口 → 主：开/关窗口
   MINI_PLAYER_PUSH: 'miniPlayer:push', // 主窗口 → 主：推送播放状态
   MINI_PLAYER_STATE: 'miniPlayer:state', // 主 → 迷你窗口：转发状态
+  MINI_PLAYER_VISIBILITY: 'miniPlayer:visibility',
   MINI_PLAYER_COMMAND: 'miniPlayer:command', // 迷你窗口 → 主 → 主窗口：控制播放
-  MINI_PLAYER_SET_EXPANDED: 'miniPlayer:setExpanded', // 迷你窗口 → 主：悬停展开/收缩
+  MINI_PLAYER_PREVIEW_OPACITY: 'miniPlayer:previewOpacity',
+  MINI_PLAYER_RESET_POSITION: 'miniPlayer:resetPosition',
 
   // 下载
   DOWNLOAD_ADD: 'download:add',
@@ -279,7 +317,16 @@ export const IpcChannels = {
   PLUGIN_REPO_LIST: 'pluginRepo:list',
   PLUGIN_REPO_ADD: 'pluginRepo:add',
   PLUGIN_REPO_REMOVE: 'pluginRepo:remove',
-  PLUGIN_REPO_SET_ENABLED: 'pluginRepo:setEnabled'
+  PLUGIN_REPO_SET_ENABLED: 'pluginRepo:setEnabled',
+  CUSTOM_SOURCES_LIST: 'customSources:list',
+  CUSTOM_SOURCES_PICK_IMPORT: 'customSources:pickImport',
+  CUSTOM_SOURCES_IMPORT_URL: 'customSources:importUrl',
+  CUSTOM_SOURCES_ADD_HTTP: 'customSources:addHttp',
+  CUSTOM_SOURCES_SET_ACTIVE: 'customSources:setActive',
+  CUSTOM_SOURCES_SET_ENABLED: 'customSources:setEnabled',
+  CUSTOM_SOURCES_REMOVE: 'customSources:remove',
+  CUSTOM_SOURCES_VALIDATE: 'customSources:validate',
+  CUSTOM_SOURCES_CHANGED: 'customSources:changed'
 } as const
 
 export type IpcChannel = (typeof IpcChannels)[keyof typeof IpcChannels]
@@ -328,12 +375,21 @@ export type PlaylistSortField = 'title' | 'artist' | 'album' | 'duration' | 'sou
 /** 歌单内排序方向；random 为随机打乱 */
 export type PlaylistSortOrder = 'asc' | 'desc' | 'random'
 
+export interface OverlayCoverColors {
+  primary: string
+  glow: string
+}
+
+export type DesktopLyricOpacityTarget = 'background' | 'text'
+
 /** 桌面歌词状态（主窗口 → 歌词窗口，经主进程转发） */
 export interface DesktopLyricState {
   /** 是否有歌词（无则显示占位/隐藏） */
   hasLyric: boolean
   /** 主歌词（增强 LRC 或行级 LRC），歌词窗自行用 kit 解析 */
   lyric: string
+  /** 带有逐字结束时间和注解的原始 TTML */
+  ttml?: string
   translate: string
   roman: string
   /** 当前播放时间（毫秒） */
@@ -348,6 +404,8 @@ export interface DesktopLyricState {
   musicSinger?: string[]
   /** 当前曲目封面地址，用于 combined 覆盖层。 */
   cover?: string
+  coverColors?: OverlayCoverColors
+  windowVisible?: boolean
   /** 当前曲目总时长（毫秒）。 */
   duration?: number
   /** 当前曲目是否已收藏。 */
@@ -365,6 +423,7 @@ export interface MiniPlayerState {
   title: string
   artist: string
   cover: string
+  coverColors?: OverlayCoverColors
   /** 当前播放时间（毫秒） */
   currentTime: number
   /** 曲目总时长（毫秒） */
@@ -404,6 +463,7 @@ export interface BackupRestoreResult {
   songsAdded: number
   songsSkipped: number
   settingsRestored: boolean
+  settingsError?: 'write-failed'
 }
 export interface LxImportSummary {
   playlistsCount: number
@@ -486,6 +546,31 @@ export interface NativeAudioSnapshot {
   deviceName: string | null
   queuedFrames: number
   droppedFrames: number
+  /** Which armed gapless successor is currently audible (queue index), if any. */
+  audibleTrackId?: number | null
+  /** True while a successor is armed for gapless hand-off at EOF. */
+  nextArmed?: boolean
+  /** Active gapless/AutoMix transition progress, or null when none is running. */
+  transition?: {
+    strategy: string
+    progress: number
+    state: string
+    fromTrack: number
+    toTrack: number
+  } | null
+  /** Peak sample level (dBFS) reported by the sink limiter. */
+  limitedPeakDb?: number
+  /** Number of gapless/AutoMix transitions completed on this sink. */
+  transitionsCompleted?: number
+  /** Number of gapless/AutoMix transitions cancelled on this sink. */
+  transitionsCancelled?: number
+  remote?: {
+    sessionId: string
+    status: 'idle' | 'buffering' | 'playing' | 'paused' | 'ended' | 'error'
+    output: 'hardware' | 'virtual'
+    firstPcm: boolean
+    error?: string
+  }
 }
 
 export interface NativePlayerDeviceInfo {
@@ -560,7 +645,9 @@ export interface WindowApi {
       keyword: string,
       page?: number,
       size?: number
-    ): Promise<MusicListResult>
+    ): Promise<SongSearchResult>
+    /** 在指定音源查找同一录音。未匹配返回 null，搜索失败时拒绝。 */
+    matchTrack(source: MusicSource, item: MusicItem): Promise<MusicItem | null>
     hot(source: MusicSource): Promise<string[]>
     tip(source: MusicSource, keyword: string): Promise<string[]>
   }
@@ -569,7 +656,9 @@ export interface WindowApi {
     /** 解析播放地址（走自建后端，可能返回 ekey 表示加密流） */
     resolveUrl(item: MusicItem, qualityId: string): Promise<MediaInfoResult>
     /** 解析并注册到本地音频代理，返回可直接喂 <audio> 的 127.0.0.1 URL */
-    stream(item: MusicItem, qualityId: string): Promise<AudioStreamResult>
+    stream(item: MusicItem, qualityId: string, options?: AudioStreamOptions): Promise<AudioStreamResult>
+    nativeRemoteFallback(sessionId: string): Promise<string | null>
+    nativeRemoteLookahead?(sessionId: string, item: MusicItem | null, qualityId: string): Promise<void>
     lyric(item: MusicItem): Promise<Lyric>
     /** 播放失败时上报，使该曲该音质的 URL 缓存失效（下次重新解析） */
     invalidateUrl(item: MusicItem, qualityId: string): Promise<void>
@@ -579,6 +668,8 @@ export interface WindowApi {
   playlog: {
     /** 异步落库，不应阻塞播放器切歌。 */
     record(event: PlayEventPayload): Promise<void>
+    recent(beforeId?: number, limit?: number): Promise<RecentPlayHistoryPage>
+    clear(): Promise<void>
   }
 
   recommendation: {
@@ -592,16 +683,30 @@ export interface WindowApi {
   auth: {
     /** 当前激活状态 */
     get(): Promise<AuthState>
+    query(): Promise<CdkQueryResult>
     /** 提交卡密校验并保存，返回最新状态 */
-    validate(authst: string): Promise<AuthState>
+    validate(authst: string): Promise<AuthActivationResult>
     /** 清除卡密 */
     clear(): Promise<AuthState>
+  }
+
+  kunyin: {
+    get(): Promise<KunyinAccount | null>
+    refresh(): Promise<KunyinAccount>
+    logout(): Promise<void>
+    startScan(): Promise<{ id: string; image: string }>
+    pollScan(id: string): Promise<KunyinScan>
+    cancelScan(id?: string): Promise<void>
+    useKey(key: string): Promise<AuthActivationResult>
+    manageKey(action: 'bind' | 'migrate' | 'groupCode', key: string): Promise<KunyinKeyResult>
   }
 
   /** 本地曲库：歌单 / 收藏 / 试听列表 */
   library: {
     playlists(): Promise<LocalPlaylist[]>
+    favoriteKeys?(): Promise<string[]>
     playlistSongs(playlistId: number, limit?: number, offset?: number): Promise<MusicItem[]>
+    playlistPage?(playlistId: number, options: PlaylistPageOptions): Promise<PlaylistPage>
     createPlaylist(
       name: string,
       opts?: { remoteSource?: string; remoteId?: string; autoRefresh?: boolean }
@@ -609,14 +714,20 @@ export interface WindowApi {
     deletePlaylist(playlistId: number): Promise<void>
     renamePlaylist(playlistId: number, newName: string): Promise<void>
     addToPlaylist(playlistId: number, item: MusicItem): Promise<void>
+    addToPlaylistBatch(playlistId: number, items: MusicItem[]): Promise<{ added: number; skipped: number }>
     removeFromPlaylist(playlistId: number, item: MusicItem): Promise<void>
+    replacePlaylistTrack(
+      playlistId: number,
+      item: MusicItem,
+      replacement: MusicItem
+    ): Promise<PlaylistTrackReplacementResult>
     moveSong(playlistId: number, item: MusicItem, newPosition: number): Promise<void>
     /** 重排自建歌单顺序（左栏拖拽）；targetIndex 为在自建歌单序列中的目标位置 */
     movePlaylist(playlistId: number, targetIndex: number): Promise<void>
     isFavorite(item: MusicItem): Promise<boolean>
     /** 切换收藏，返回切换后是否已收藏 */
     toggleFavorite(item: MusicItem): Promise<boolean>
-    /** 加入试听列表（点单曲时累积，追加到末尾并去重） */
+    /** 按列表插入位置设置加入试听列表，已有曲目保持原位 */
     addToTrial(item: MusicItem): Promise<void>
     trialSongs(): Promise<MusicItem[]>
     /** 歌单内歌曲整体排序（LX 排序歌曲），按字段与方向重写 position */
@@ -754,6 +865,7 @@ export interface WindowApi {
   nativePlayer: {
     load(options: NativePlayerLoadOptions): Promise<NativePlayerLoadResult>
     play(): Promise<boolean>
+    replay(sessionId?: string): Promise<boolean>
     pause(): Promise<boolean>
     stop(): Promise<boolean>
     seek(positionMs: number): Promise<boolean>
@@ -762,6 +874,19 @@ export interface WindowApi {
     getDevices(): Promise<NativePlayerDeviceInfo[]>
     switchDevice(deviceName?: string, exclusive?: boolean): Promise<boolean>
     snapshot(): Promise<unknown | null>
+    /** Arm (or clear, with null) the next local track for gapless/AutoMix hand-off at EOF. */
+    queueNext(item: MusicItem | null, trackIndex?: number): Promise<boolean>
+    /** Push gapless/AutoMix options (partial merge in main process). */
+    setMixOptions(options: {
+      mode?: 'off' | 'gaplessOnly' | 'autoMix'
+      maxTransitionMs?: number
+      allowTempoAdjust?: boolean
+      loudnessBalance?: boolean
+    }): Promise<boolean>
+    /** Cancel an armed successor / in-flight transition without stopping the current track. */
+    cancelTransition(): Promise<boolean>
+    /** Structured transition decision log as a JSON array string. */
+    transitionLog(): Promise<string>
   }
 
   /** 桌面歌词悬浮窗 */
@@ -772,8 +897,15 @@ export interface WindowApi {
     push(state: DesktopLyricState): void
     /** 悬浮窗订阅状态（歌词窗口用），返回取消订阅 */
     onState(cb: (state: DesktopLyricState) => void): Unsubscribe
+    isVisible?(): Promise<boolean>
+    onVisibility?(cb: (visible: boolean) => void): Unsubscribe
+    previewOpacity(opacity: number | null, target?: DesktopLyricOpacityTarget): void
+    onPreviewOpacity(
+      cb: (opacity: number | null, target: DesktopLyricOpacityTarget) => void
+    ): Unsubscribe
     /** 悬浮窗设置锁定（点击穿透）（歌词窗口用） */
     setLock(locked: boolean): void
+    resize?(phase: 'start' | 'move' | 'end', deltaX: number, deltaY: number): void
     command(command: MiniPlayerCommand): void
   }
 
@@ -785,10 +917,13 @@ export interface WindowApi {
     push(state: MiniPlayerState): void
     /** 悬浮窗订阅状态，返回取消订阅 */
     onState(cb: (state: MiniPlayerState) => void): Unsubscribe
+    isVisible?(): Promise<boolean>
+    onVisibility?(cb: (visible: boolean) => void): Unsubscribe
     /** 悬浮窗将播放控制回投主窗口 */
     command(command: MiniPlayerCommand): void
-    /** 悬浮窗上报悬停展开状态 */
-    setExpanded(expanded: boolean): void
+    previewOpacity?(opacity: number | null): void
+    onPreviewOpacity?(cb: (opacity: number | null) => void): Unsubscribe
+    resetPosition?(): Promise<void>
   }
 
   /** 下载队列 */
@@ -930,6 +1065,22 @@ export interface WindowApi {
     add(url: string, name: string): Promise<PluginRepoStatus>
     remove(id: string): Promise<void>
     setEnabled(id: string, enabled: boolean): Promise<PluginRepoStatus>
+  }
+
+  customSources: {
+    list(): Promise<CustomSourceState>
+    pickImport(): Promise<CustomSourceState | null>
+    importUrl(url: string): Promise<CustomSourceState>
+    addHttp(name: string, endpoint: string): Promise<CustomSourceState>
+    setActive(id: string | null): Promise<CustomSourceState>
+    setEnabled(id: string, enabled: boolean): Promise<CustomSourceState>
+    remove(id: string): Promise<CustomSourceState>
+    validate(
+      item: MusicItem,
+      quality: string,
+      selection: CustomSourceSelection
+    ): Promise<CustomSourceValidation>
+    onChange(cb: (state: CustomSourceState) => void): Unsubscribe
   }
 
   /** 自动更新 */

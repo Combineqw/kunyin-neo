@@ -4,7 +4,7 @@
  * 断言的都是「配置里写错一个字，安装包就白胖几十兆 / 启动白等一百毫秒」这类单测与类型检查都看不到的契约：
  *  - 构建产物目录：三处 build 必须 emptyOutDir: true，否则每轮构建都在 out/renderer/assets 里
  *    叠一份新 hash 的旧 chunk（历史实测 139 个孤儿文件 / 约 10.5 MB 全进 app.asar）；
- *  - 打包白名单：extraResources 只能复制主进程真正读取的那几张图标，.map 不进任何平台的文件表；
+ *  - 打包白名单：extraResources 保留许可证、汽水音源资源和主进程使用的图标；.map 不进任何平台的文件表；
  *  - 依赖分区：只在渲染层用、构建期就被 vite 内联进 bundle 的包必须留在 devDependencies；
  *  - 加载时机：electron-updater（冷启动 require 约 135 ms）与整包 opencc（1.18 MB）都不许进冷启动路径。
  */
@@ -103,7 +103,12 @@ check('extraResources ships only the icons the main process reads', () => {
   const block = yamlBlock(builder, 'extraResources');
   assert.ok(block.length > 0, 'extraResources 必须存在（主窗口与托盘图标靠它复制到 resources/assets/icons）');
   assert.ok(!block.includes('resources/autoeq'), 'autoeq 已由 src/common/domain/autoeq.ts 内联，运行期无人读取');
-  const froms = [...block.matchAll(/from: (\S+)/g)].map((match) => match[1]);
+  const qishuiResource = /^[ \t]*- from: resources\/qishui-sign\.wasm\r?\n[ \t]+to: qishui-sign\.wasm[ \t]*$/m;
+  assert.match(block, qishuiResource, '汽水音源运行时需要打包的 qishui-sign.wasm');
+  const iconRules = block
+    .replace(qishuiResource, '')
+    .replace(/^\s*- from: resources\/licenses\r?\n[ \t]+to: licenses\s*$/m, '');
+  const froms = [...iconRules.matchAll(/from: (\S+)/g)].map((match) => match[1]);
   assert.ok(froms.length > 0, 'extraResources 必须至少复制一个图标');
   for (const from of froms) {
     assert.match(from, /\.(png|ico)$/, 'extraResources 只允许逐个文件复制，目录规则会带进 20 个无人引用的图标：' + from);
@@ -121,12 +126,11 @@ check('sourcemaps stay out of every platform file list', () => {
 });
 
 check('vendored packages ship only the files the main process requires', () => {
-  // opencc-js 整包 5.7 MB，运行期只用 require('opencc-js/t2cn') → dist/umd/t2cn.js。
+  // 歌词和搜索使用 OpenCC 的 t2cn / cn2t UMD 子路径。
   // node-addon-api 是 better-sqlite3 的编译期头文件包，运行期直接加载 prebuilds/*.node。
   const required = [
     '!node_modules/opencc-js/dist/esm/**',
     '!node_modules/opencc-js/dist/esm-lib/**',
-    '!node_modules/opencc-js/dist/umd/cn2t.js',
     '!node_modules/opencc-js/dist/umd/full.js',
     '!node_modules/node-addon-api/**'
   ];
@@ -134,8 +138,9 @@ check('vendored packages ship only the files the main process requires', () => {
     const count = builder.split(rule).length - 1;
     assert.equal(count, 4, '顶层与 win/mac/linux 三个平台都要排除 ' + rule + '，当前只有 ' + count + ' 处');
   }
-  const t2cn = builder.split('!node_modules/opencc-js/dist/umd/t2cn.js').length - 1;
-  assert.equal(t2cn, 0, 'dist/umd/t2cn.js 是唯一被 require 的文件，不能被排除');
+  for (const dictionary of ['t2cn', 'cn2t']) {
+    assert.ok(!builder.includes(`!node_modules/opencc-js/dist/umd/${dictionary}.js`), `本地化运行时需要 ${dictionary}.js`);
+  }
 });
 
 // —— 3. 依赖分区 —— //

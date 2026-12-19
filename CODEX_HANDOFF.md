@@ -7,10 +7,10 @@
 ## 0. 三十秒速览
 
 - **这是什么**：Electron + Vue 3 + TypeScript 的桌面音乐播放器「坤音 neo」，Rust 核心经 N-API 接入。`crates/aurora-app`（Win32/GDI）和 `src-tauri`（复用 Web UI）是两条实验壳路线；前者已有可构建的 exe / NSIS 包，但都没有达到 Electron 产品功能与验收覆盖。
-- **现在在哪**：2026-11-14 交接，最新工程批次 M92；接手前基线 `ed74b84`（M92 新包装-启-卸补测记档），工程代码最后变更 `a367d36`。本次只更新文档与源码包，不改代码、不新增 M93 或 NC。最终 HEAD 与提交总数现场读取，审计基线仍为 `c856e56`。
-- **验证到哪**：2026-11-14 `npm run verify` 退出 0（preflight、lint、类型检查、18 段顶层测试链，内嵌 45 段安全链）；`aurora-app` 的 `cargo test --locked` 为 133 + 3 项通过。Tauri 当前工作目录 `cargo check --offline` 失败，见 8.3；不能用 JS 守卫全绿代替壳层构建或实机验收。
-- **工作法**：产品代码修复必须带回归守卫与负向对照（第 5 节）；纯文档交接核对事实、链接与归档一致性，不为文字修改制造代码改动或 NC。用户本轮要求「现在别动代码」，下一阶段实施建议不视为本轮开发授权。
-- **没有 remote**：`git remote -v` 为空，所有提交只在本机。交付靠源码包（第 9.4 节）。
+- **当前进度**　2026-11-30 的 Electron 工作区已同步列表插入偏好、主题下拉与坤音扫码卡密流程。Rust 可写 M4A 标签，下载支持 TTML 转 ELRC，AV3A 检测接入播放音质重试。历史工程基线为 M92，接手 HEAD 为 `c42ffa62343b3426e47957e9c54e33eb1995a962`。实际 HEAD 和工作区用 Git 查询。
+- **定向验证**　列表专项 15/15、下载 21/21、音频上游 24/24、Rust 核心 87/87。M99–M105 证据入口、预览包与待同步功能见 [开发交接](./DEVELOPMENT_HANDOFF.md)。
+- **工作法**：按当前已授权的继续开发请求执行，Electron是开发与交付主线，保留Rust缺陷修复和共享核心，不扩大Rust/Tauri UI；产品改动带真实路径回归、NC和四处记档。下文过去“仅文档/不改代码”指此前交接任务，不覆盖本轮用户新请求。功能/性能方案见`RUST_UI_DEVELOPMENT_PLAN.md`。
+- **当前交接**　1.2.0 Alpha 7 的构建、待验收动效与后续计划见 [Alpha 7 交接方案](./docs/ALPHA_7_HANDOFF.md)。本页的 M105 条目保留为历史记录。
 
 ## 1. 这个仓库是什么
 
@@ -24,7 +24,7 @@
 | 预加载 | `src/preload/index.ts` | 唯一的 `window.api.*` 白名单 |
 | 渲染层 | `src/renderer/`（327 个文件） | Vue 3 界面与播放器 |
 | 共享域 | `src/common/`（23 个文件） | 纯逻辑，无 Electron 依赖，**最容易写单测的地方** |
-| Rust 核心 | `crates/`（6 个 crate） | 见 3.3 |
+| Rust 核心 | `crates/`（含新增共享 `aurora-source`） | 见 3.3 |
 | 纯 Rust 壳 | `crates/aurora-app` | Win32/GDI 原生 GUI 实验；已有安装包，完整替代未完成 |
 | Tauri 壳 | `src-tauri/` | 另一条实验路线；配置指向 `out/renderer`，不等于生产能力全部接通 |
 
@@ -68,7 +68,8 @@ Electron 界面的宿主业务能力主要通过 `window.api.*` 进入预加载�
 | `modules/` | 9 个业务模块：`download` `sync` `backup` `local-music` `media` `mini-player` `desktop-lyrics` `updater` |
 | `store/` | 6 个：`db` `library` `settings` `playlog` `recommendation` `daily-recommendation` |
 | `crypto/` | 加密格式解密（`mflac.ts` 等） |
-| `net/` | 请求头、代理、Range 规划 |
+| `audio/` | 本地音频协议与 `prefetch.ts` 播放预取 |
+| `net/` | 请求头、代理、Range 规划与响应校验、后台连接限额 |
 | `windows/` | 窗口与生命周期 |
 
 ### 3.3 改原生 → `crates/`
@@ -79,7 +80,8 @@ Electron 界面的宿主业务能力主要通过 `window.api.*` 进入预加载�
 | `aurora-audio` | 宿主无关的音频后端边界与有界 PCM 传输 |
 | `aurora-library` | SQLite 曲库仓储 |
 | `aurora-player` | 播放会话与时间轴状态机 |
-| `aurora-native` | N-API 胶水，产物 `aurora-native.win32-x64-msvc.node` |
+| `aurora-native` | N-API 胶水，产物 `aurora-native.win32-x64-msvc.node`；LX使用AsyncTask后台执行 |
+| `aurora-source` | 共享受限QuickJS LX引擎，供Electron原生桥和Rust实验壳复用 |
 | `aurora-app` | 零 WebView 的纯 Rust 壳，验证用 |
 
 ### 3.4 改测试 → `scripts/`
@@ -181,7 +183,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ### 5.3 负向对照（NC）与那条假绿的教训
 
-负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有 NC 的守卫脚本不算交付。编号连续递增，当前最大是 **NC-155**。
+负向对照 = **把修复撤掉，证明守卫脚本会变红，然后逐字节还原**。没有NC的产品修复守卫不算交付。编号连续递增，当前已记录到 **NC-169**，见报告§5。
 
 **NC-93 的教训（务必记住）**：第一次做 NC 时是**假绿**。测试数据邻点是 0，而 `0 + (7.25 - 0) * 1` 在 IEEE754 下恰好精确等于 `7.25`，所以把「精确频点直取」删掉也不变红。换成邻点 7 / 目标 1.23 之后才红。
 
@@ -214,16 +216,26 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 ## 6. 当前状态
 
+下表记录 2026-11-14 的 M98 交付时点。最新工作区增量见开发交接的 2026-11-28 条目。[开发交接](./DEVELOPMENT_HANDOFF.md)
+
 | 项 | 值 |
 | --- | --- |
-| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short` 现场读取；最新已提交批次为 M92：`a367d36`（`perf(build)` Electron 包瘦身与 electron-updater 延后加载）+ `02d35f7`（M92 记档）+ `ed74b84`（新包装-启-卸补测，报告 §4.41）。前序：`fb6f202`（M91 守卫脚本假绿加固）+ `c31e2f1`（M91 记档）+ `bbd9fc6`（订正 M91 提交哈希）；更早 M90 收口 `1090ad8` → `11ad83d` → `c4c2eb5` → `e65bb37` |
+| HEAD / 工作树 | `git rev-parse --short HEAD` / `git status --short`现场读取；最新已提交工程批次M92，M93–M98为本轮工作区改动，未提交。历史M92代码`a367d36`、记档`02d35f7`、补测`ed74b84`仍按原记录解读 |
 | 审计基线 | `c856e56` `chore: baseline M59 source snapshot (pre-audit)` |
 | 提交总数 | `git rev-list --count HEAD` 现场读取 |
-| 已落库批次 | A…T 加 M70 … M92，共 **41** 个主题批次（M90 分 provider 与接线两段见报告 §4.39；M91 守卫脚本假绿加固见 §4.40；M92 Electron 包瘦身、冷启动优化与 GitHub Release 交付见 §4.41） |
+| 已记录批次 | A…T加M70…M98，共 **47** 主题；M93–M98在报告§4.42–§4.47，记录不等于已提交 |
 | 版本 | 1.1.0 |
-| 最近三个批次 | M90 QQ 音乐与网易云搜索与播放接线 / M91 守卫脚本假绿与切片失配加固 / M92 Electron 包瘦身、冷启动优化与 GitHub Release 交付 |
+| 最近批次 | M93 Rust时间线/搜索修复保留；M94共享audio EOF/seek；M95原生音源预备/共享引擎；M96 Electron缓存隔离；M97 Electron HTTP/LX管理与解析；M98无扩展名直链、入口辨识及状态提示 |
 
-最近完成的阶段（细节见报告 §4.24–§4.41）：
+本轮状态（细节见报告§4.42–§4.47）：
+
+- **M98新增**：脚本下载链接与POST JSON解析接口分开；远程按实际正文导入，无需.js/.json后缀，HTML/未知内容/错误初始化不落盘，本地文件类型规则不变。23项受控回归及NC168/169、完整verify/build与受控真窗口已通过，M98预览包及包内核对、打包版导入/重启持久化也已验证；不以API检查推导全部UI稳定，详见§4.47。
+
+- **Electron主线**：设置→音源支持HTTP六源/LX四源子集，默认停用，文件/HTTPS直链/手动接口、启停/选择/删除与原子持久化；URL缓存按KG hash和源revision隔离，在途切源、context快照和缓存命中提前返回竞争已补行为回归。使用说明见`CUSTOM_SOURCES.md`。
+- **Rust保留范围**：M93时间线/搜索与M94共享audio修复收口；M95原生管理入口未验真UI，共享QuickJS已提取到`aurora-source`供Electron AsyncTask后台执行。LX ureq不继承应用代理，完整LX/Node API未实现。
+- **当前交付**：M98最后修复后的verify/构建、包内核对与有限打包版检查见报告§4.47；M97历史包见§4.46。管理UI与preload API检查不等于全部界面稳定、真实服务出声或干净安装验收。
+
+此前完成阶段（历史证据，细节见报告§4.24–§4.41）：
 
 - **M75–M84**：心动模式退出作废旧请求；Rust app 接入本地曲库持久化、文件选择、目录扫描、队列、文件关联、本地搜索、歌词、Unicode 粘贴与十段 EQ。
 - **M85–M90**：Rust app 接入 KG / KW / QQ / WY 搜索与单曲渐进播放，补凭据存取与取消代次守卫。已有 Rust NSIS 包，仍有首屏分页、加密流与实机验收缺口。
@@ -306,7 +318,7 @@ node --experimental-strip-types --experimental-loader ./scripts/typescript-test-
 
 Tauri 是备选壳而非已完成替代：`src-tauri/tauri.conf.json` 的 `frontendDist` 指向 `../out/renderer`，因此旧 `src-tauri/ui/main.js` 的调用数不能衡量当前 Vue 的接通度。应对账 `src/renderer/src/tauri-bridge.ts`、后端 commands 与事件，并让不支持的调用有明确结果。当前 `cargo check --offline` 在权限生成文件读取处失败，报错引用旧目录 `2026-09-06/xie/.../target/.../app_hide.toml`，当前仓库实际在 `2026-09-06/1/`；缓存绝对路径污染是待验证假设，未隔离 target 复现前不归因于 tauri-build 转义或仓库源码缺陷。
 
-下一阶段按顺序推进：① 建立六源、搜索分页、播放/取消/seek、曲库、歌词、下载、同步、窗口与设备的功能/验收表；② 选一个用户可走通的闭环，逐步接入共享 Rust 服务，并对齐两个 N-API 桥与 TS 兼容路径；③ 在独立 target 中验证 Tauri 构建，并用同一小切片比较复用 Vue 与整理原生壳的成本；④ 只有在核心能力一致、关键真实操作通过且旧数据可回退迁移后，才切换默认宿主。一次只推进一条壳实验，不同时维护两个全功能新 UI。是否需要重建壳，用切片交付成本与验收结果决定。
+下一阶段按`RUST_UI_DEVELOPMENT_PLAN.md`推进：先完成Electron自定义音源和缺陷验收，再检查既有Vue输入/焦点、DPI与错误状态，按同机profile处理性能热点，最后做完整播放/下载/设备/安装回归。Rust/Tauri新UI扩展暂缓；未来确有迁移需求时再以同一功能切片比较成本，不阻塞Electron交付。
 
 ## 9. 常见任务配方
 
@@ -347,7 +359,9 @@ git archive --format=zip --output=../kunyin-neo-src-<日期>.zip HEAD
 | `DEVELOPMENT_HANDOFF.md` | 逐批事实记录、Rust 迁移地图、技术债、提交纪律 | 要知道「为什么这么改」 |
 | `MEMORY.md` | 里程碑账本（M 编号），决策与事实 | 要查某个 M 编号 |
 | `CHANGELOG.md` | 版本变更 | 对外说明 |
-| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：41 个 `### 4.x` 小节、NC-1…NC-155 | 要查某条缺陷的证据链 |
+| `CUSTOM_SOURCES.md` | Electron设置→音源的协议、模板、兼容限制与恢复 | 添加HTTP或LX脚本 |
+| `RUST_UI_DEVELOPMENT_PLAN.md` | Electron优先的功能、交互、性能预算与阶段门槛；保留旧文件名 | 安排后续开发 |
+| `kunyin-neo-remediation-report-2026-10-25.md` | **逐条缺陷明细**：47个 `### 4.x` 小节、NC-1…NC-169 | 要查某条缺陷的证据链 |
 
 **读文档的顺序**：本文件 → `DEVELOPMENT_HANDOFF.md` 的「当前基线」和最近三段事实记录 → 需要细节时再查报告对应小节。
 

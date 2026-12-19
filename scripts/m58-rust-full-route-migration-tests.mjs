@@ -9,7 +9,6 @@
  * 4. aurora-app FavoritesViewModel (heart hero card, stats, favorite toggle, play all).
  * 5. aurora-app TrialQueueViewModel (queue ops, FIFO limit, formatted duration, clear).
  * 6. aurora-app Win32 8-route 100% coverage in render and click hit-testing.
- * 7. src-tauri commands registration parity for playlist, album, artist parsing.
  */
 
 import assert from 'node:assert/strict'
@@ -137,12 +136,5 @@ assert.ok(windowRs.includes('AppRoute::Favorites =>'), 'window.rs 必须渲染 A
 assert.ok(windowRs.includes('AppRoute::Trial =>'), 'window.rs 必须渲染 AppRoute::Trial')
 assert.ok(windowRs.includes('switch_library_tab'), 'window.rs 必须支持曲库 Tab 切换')
 assert.ok(windowRs.includes('clear_trial_queue'), 'window.rs 必须支持清空试听队列')
-
-// 7. 验证 src-tauri 指令注册契约
-console.log('7. 验证 src-tauri 指令注册契约...')
-const tauriMainRs = fs.readFileSync(path.join(rootDir, 'src-tauri/src/main.rs'), 'utf-8')
-assert.ok(tauriMainRs.includes('provider_parse_playlist_entry'), 'Tauri 指令 provider_parse_playlist_entry 必须注册')
-assert.ok(tauriMainRs.includes('provider_parse_album_entry'), 'Tauri 指令 provider_parse_album_entry 必须注册')
-assert.ok(tauriMainRs.includes('provider_parse_artist_entry'), 'Tauri 指令 provider_parse_artist_entry 必须注册')
 
 console.log('All M58 Full-Route Pure Rust UI & Provider Entry Parsing Tests passed successfully!')

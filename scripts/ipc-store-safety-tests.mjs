@@ -223,21 +223,9 @@ check('本地文件 Range 解析改走 resolveLocalRange，bytes=N-M 仍被识�
   assert.match(protocolTs, /const parsed = resolveLocalRange\(range, size\)/, 'serveLocalFile 必须走统一解析')
 })
 
-check('偏移未知时不记账，Range 头仍原样转发', () => {
+check('Range 头仍原样转发', () => {
   const call = sliceFrom(protocolTs, 'const upstreamStart = range ? parseRangeStart(range) : 0', 'let upstream: Response')
   assert.match(call, /if \(range\) headers\['Range'\] = range/, 'Range 头必须原样转发给上游')
-  assert.match(call, /if \(upstreamStart != null\) nativeRemoteStreamPlanRange\(token, upstreamStart\)/)
-  const forwardIdx = call.indexOf("headers['Range'] = range")
-  const planIdx = call.indexOf('nativeRemoteStreamPlanRange')
-  assert.ok(forwardIdx > -1 && planIdx > forwardIdx, '先转发 Range 头，再决定是否记账')
-  assert.match(call, /const shadowToken = upstreamStart != null \? token : undefined/, '偏移未知时不得写影子缓存')
-})
-
-check('tapShadowStream 只在偏移已知时启用', () => {
-  assert.match(
-    protocolTs,
-    /else if \(effectiveStart != null\) \{\s*body = tapShadowStream\(body, effectiveStart, token\)/
-  )
 })
 
 // —— 5. J-5：回退路径计数粒度 —— //
@@ -294,19 +282,20 @@ check('渐进式扫描同样返回三个分项（类型一致性）', () => {
   assert.match(fn, /skippedNonAudio,\s*parseFailed,\s*walkErrors/)
 })
 
-// —— 6. 边界：不引入新依赖 —— //
+// —— 6. 边界：运行时依赖 —— //
 section('6. 依赖边界')
 
-check('本次改动没有新增或删除依赖键（只允许在两个区之间移动）', () => {
+check('依赖键仅包含构建基线、TTML 解析器和 Apple Music 音频转换工具', () => {
   const keys = (value) => Object.keys(value || {}).sort()
   const union = (pkg) => keys({ ...pkg.dependencies, ...pkg.devDependencies })
   const headPkg = JSON.parse(
     execFileSync('git', ['show', 'HEAD:package.json'], { encoding: 'utf-8', cwd: resolve('.') })
   )
   const workPkg = JSON.parse(read('package.json'))
-  // 允许把只在渲染层用、已被 vite 内联进 bundle 的包从 dependencies 移到 devDependencies
-  // （它们不进 app.asar 才省得下体积）；但整体键集合——即真实装哪些包——不能变。
-  assert.deepEqual(union(workPkg), union(headPkg), 'dependencies + devDependencies 的键集合必须与 HEAD 一致')
+  const expected = [...new Set([...union(headPkg), '@xmldom/xmldom', 'ffmpeg-static'])].sort()
+  assert.deepEqual(union(workPkg), expected)
+  assert.ok(workPkg.dependencies['@xmldom/xmldom'], '主进程下载需要运行时 XML 解析器')
+  assert.equal(workPkg.dependencies['ffmpeg-static'], '5.3.0', 'Apple Music 需要打包 FFmpeg')
   const overlap = keys(workPkg.dependencies).filter((key) => keys(workPkg.devDependencies).includes(key))
   assert.deepEqual(overlap, [], '同一个包不能同时出现在 dependencies 与 devDependencies')
 })

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 import { useApi } from '../../composables/useApi'
@@ -13,16 +13,46 @@ import ThemePicker from './components/ThemePicker.vue'
 const store = useSettingsStore()
 const { settings } = storeToRefs(store)
 const api = useApi()
+const playlistPositions = [
+  { id: 'top', label: '顶部' },
+  { id: 'bottom', label: '末尾' }
+]
 
 const fontList = ref<{ id: string; label: string }[]>([{ id: '', label: '默认' }])
-onMounted(async () => {
-  const platform = await api.app.getPlatform()
+const fontSection = ref<HTMLElement | null>(null)
+const fontOptions = computed(() => {
+  const font = settings.value.appearance.appFont
+  if (!font || fontList.value.some((item) => item.id === font)) return fontList.value
+  return [...fontList.value, { id: font, label: font.replace(/(^"|"$)/g, '') }]
+})
+let fontObserver: IntersectionObserver | undefined
+let fontLoadStarted = false
+
+async function loadFonts(): Promise<void> {
+  if (fontLoadStarted) return
+  fontLoadStarted = true
+  fontObserver?.disconnect()
+  const platform = await api.app.getPlatform().catch(() => 'win32')
   const fonts = await listSystemFonts(platform)
   fontList.value = [
     { id: '', label: '默认' },
     ...fonts.map((f) => ({ id: f, label: f.replace(/(^"|"$)/g, '') }))
   ]
+}
+
+onMounted(() => {
+  const section = fontSection.value
+  if (!section || fontLoadStarted) return
+  fontObserver = new IntersectionObserver(
+    ([entry]) => {
+      if (entry?.isIntersecting) void loadFonts()
+    },
+    { root: section.closest('#settings-panel'), rootMargin: '96px 0px' }
+  )
+  fontObserver.observe(section)
 })
+
+onBeforeUnmount(() => fontObserver?.disconnect())
 
 function setAppFont(font: string): void {
   void store.update({ appearance: { appFont: font } })
@@ -213,12 +243,12 @@ function commitWindowSize(): void {
     </div>
     <p class="hint">压暗浅色主题的大面积亮面，不改变文字对比度。深色主题不受影响。</p>
   </dd>
-  <dd>
+  <dd ref="fontSection" @focusin="loadFonts">
     <h3 id="basic_font">软件字体</h3>
     <div>
       <BaseSelect
         :model-value="settings.appearance.appFont"
-        :list="fontList"
+        :list="fontOptions"
         @update:model-value="setAppFont"
       />
     </div>
@@ -233,6 +263,20 @@ function commitWindowSize(): void {
         @update:model-value="store.update({ list: { showOperationButtons: $event as boolean } })"
       />
     </div>
+    <div class="playlist-position">
+      <label id="setting_playlist_position_label" for="setting_playlist_position">
+        添加歌曲到列表时的位置
+      </label>
+      <BaseSelect
+        id="setting_playlist_position"
+        aria-labelledby="setting_playlist_position_label"
+        :model-value="settings.list.addToPlaylistPosition"
+        :list="playlistPositions"
+        @update:model-value="
+          store.update({ list: { addToPlaylistPosition: $event === 'top' ? 'top' : 'bottom' } })
+        "
+      />
+    </div>
   </dd>
 </template>
 
@@ -242,6 +286,13 @@ function commitWindowSize(): void {
   flex-direction: column;
   align-items: flex-start;
   gap: 2px;
+}
+.playlist-position {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 10px;
 }
 .glass-setting {
   overflow: hidden;

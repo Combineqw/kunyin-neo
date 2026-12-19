@@ -5,8 +5,8 @@
 //!   · 支持 HTTP Range 范围切片规划
 //!   · 提供网络代理有效性检验与 URI 规范化
 
-use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 use crate::error::{AuroraError, Result};
 
@@ -56,18 +56,12 @@ pub fn build_network_headers(
     let mut headers = BTreeMap::new();
 
     // 基础通配头
-    headers.insert(
-        "Accept".to_string(),
-        "*/*".to_string(),
-    );
+    headers.insert("Accept".to_string(), "*/*".to_string());
     headers.insert(
         "Accept-Language".to_string(),
         "zh-CN,zh;q=0.9,en;q=0.8".to_string(),
     );
-    headers.insert(
-        "Connection".to_string(),
-        "keep-alive".to_string(),
-    );
+    headers.insert("Connection".to_string(), "keep-alive".to_string());
 
     // 平台专有 User-Agent 与防盗链头
     match provider {
@@ -105,16 +99,21 @@ pub fn build_network_headers(
         OnlineProvider::Mg => {
             headers.insert(
                 "User-Agent".to_string(),
-                "Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)".to_string(),
+                "Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)"
+                    .to_string(),
             );
             headers.insert("Referer".to_string(), "https://music.migu.cn/".to_string());
         }
         OnlineProvider::Bili => {
             headers.insert(
                 "User-Agent".to_string(),
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36".to_string(),
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36"
+                    .to_string(),
             );
-            headers.insert("Referer".to_string(), "https://www.bilibili.com/".to_string());
+            headers.insert(
+                "Referer".to_string(),
+                "https://www.bilibili.com/".to_string(),
+            );
         }
         OnlineProvider::General => {
             headers.insert(
@@ -138,6 +137,42 @@ pub fn build_network_headers(
         target_url: target_url.to_string(),
         headers,
     }
+}
+
+/// An inclusive byte interval in a response with a known representation size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContentRange {
+    pub start: u64,
+    pub end: u64,
+    pub total: u64,
+}
+
+/// Parse a Content-Range usable for assembling parts of one representation.
+/// Keep offsets exact at the JavaScript boundary by requiring safe integers.
+pub fn parse_content_range(header: &str) -> Option<ContentRange> {
+    const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+    if header.len() > 128 {
+        return None;
+    }
+    let (unit, body) = header.trim_matches([' ', '\t']).split_once(' ')?;
+    if !unit.eq_ignore_ascii_case("bytes") {
+        return None;
+    }
+    let (interval, total) = body.split_once('/')?;
+    let (start, end) = interval.split_once('-')?;
+    let decimal = |text: &str| {
+        if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        text.parse::<u64>().ok()
+    };
+    let result = ContentRange {
+        start: decimal(start)?,
+        end: decimal(end)?,
+        total: decimal(total)?,
+    };
+    (result.start <= result.end && result.end < result.total && result.total <= MAX_SAFE_INTEGER)
+        .then_some(result)
 }
 
 /// 在线流式分段切片计划。
@@ -194,22 +229,23 @@ pub fn plan_stream_range(start_byte: u64, total_bytes: i64, chunk_size: u64) -> 
 }
 
 /// 规范化网络代理配置。
-pub fn validate_and_normalize_proxy(
-    enable: bool,
-    host: &str,
-    port: i32,
-) -> Result<Option<String>> {
+pub fn validate_and_normalize_proxy(enable: bool, host: &str, port: i32) -> Result<Option<String>> {
     if !enable {
         return Ok(None);
     }
 
     let h = host.trim();
     if h.is_empty() {
-        return Err(AuroraError::InvalidInput("代理服务器地址不能为空".to_string()));
+        return Err(AuroraError::InvalidInput(
+            "代理服务器地址不能为空".to_string(),
+        ));
     }
 
     if port <= 0 || port > 65535 {
-        return Err(AuroraError::InvalidInput(format!("代理端口 {} 不合法 (1..65535)", port)));
+        return Err(AuroraError::InvalidInput(format!(
+            "代理端口 {} 不合法 (1..65535)",
+            port
+        )));
     }
 
     // 剥除协议前缀以统一格式
@@ -221,12 +257,62 @@ pub fn validate_and_normalize_proxy(
         h
     };
 
-    Ok(Some(format!("http://{}:{}", clean_host.trim_end_matches('/'), port)))
+    Ok(Some(format!(
+        "http://{}:{}",
+        clean_host.trim_end_matches('/'),
+        port
+    )))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{plan_stream_range, NetworkStreamRange};
+    use super::{parse_content_range, plan_stream_range, ContentRange, NetworkStreamRange};
+
+    #[test]
+    fn content_range_keeps_inclusive_byte_offsets() {
+        assert_eq!(
+            parse_content_range("\t BYTES 001-0002/0003 \t"),
+            Some(ContentRange {
+                start: 1,
+                end: 2,
+                total: 3,
+            }),
+        );
+        assert_eq!(
+            parse_content_range("bytes 9007199254740990-9007199254740990/9007199254740991"),
+            Some(ContentRange {
+                start: 9_007_199_254_740_990,
+                end: 9_007_199_254_740_990,
+                total: 9_007_199_254_740_991,
+            }),
+        );
+    }
+
+    #[test]
+    fn content_range_rejects_unknown_invalid_or_imprecise_intervals() {
+        for value in [
+            "",
+            "bytes */0",
+            "bytes 0-9/*",
+            "bytes 2-1/3",
+            "bytes 0-3/3",
+            "bytes 0-0/0",
+            "bytes 0-0/9007199254740992",
+            "bytes 0-0/18446744073709551616",
+            "bytes +0-0/1",
+            "bytes 0-0/1e2",
+            "bytes 0-0/1\n",
+            "bytes 0-0/1, bytes 0-0/1",
+            "bytes  0-0/1",
+            "items 0-0/1",
+        ] {
+            assert_eq!(parse_content_range(value), None, "{value:?}");
+        }
+        assert_eq!(
+            parse_content_range(&format!("bytes {}-0/1", "0".repeat(130))),
+            None
+        );
+    }
 
     /// 起点正好落在 EOF（start == total）：旧实现把 end 钳到 total - 1，
     /// 于是 start = 1000、end = 999，拼出 `bytes=1000-999` 这种反向区间，

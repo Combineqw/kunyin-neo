@@ -221,10 +221,6 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
     const page0 = await reader.readPage()
     const isOpus = page0.body.length >= 8 && page0.body.toString('latin1', 0, 8) === 'OpusHead'
 
-    const out = createWriteStream(tempFile)
-    openStream = out
-    writePage(out, page0)
-
     // 消费评论包所在页，捕获其后的剩余段（同一页里的下一包开头）
     let trailingSegments: Buffer | null = null
     let trailingBody: Buffer | null = null
@@ -256,6 +252,13 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
         ? Buffer.concat([commentSegments, trailingSegments])
         : commentSegments
     const allBody = trailingBody ? Buffer.concat([newPacket, trailingBody]) : newPacket
+
+    const out = createWriteStream(tempFile)
+    openStream = out
+    const writeComplete = finished(out)
+    // 读取后续页时写流也可能失败。先接住拒绝，结束时再等待原始结果。
+    void writeComplete.catch(() => {})
+    writePage(out, page0)
 
     let segOffset = 0
     let bodyOffset = 0
@@ -308,7 +311,7 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
 
     // 等写出流落盘完成后再替换原文件
     out.end()
-    await finished(out)
+    await writeComplete
     openStream = null
 
     // Windows 不允许在仍有读句柄时替换源文件；关闭后再执行原子替换。
@@ -317,9 +320,11 @@ export async function writeOgg(filePath: string, meta: MusicMeta): Promise<void>
     await replaceWithBackup(filePath, tempFile)
   } catch (e) {
     // 异常路径上写流可能还开着：Windows 上句柄没释放就删不掉临时文件。
-    if (openStream && !openStream.closed) {
-      openStream.destroy()
-      await new Promise<void>((resolve) => openStream!.once('close', () => resolve()))
+    const out = openStream
+    if (out && !out.closed) {
+      const closed = new Promise<void>((resolve) => out.once('close', resolve))
+      out.destroy()
+      await closed
     }
     // 正式文件已经不存在时，临时文件是唯一完整副本，绝不能删。
     if (existsSync(filePath)) await unlink(tempFile).catch(() => {})

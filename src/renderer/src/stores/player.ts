@@ -1,14 +1,17 @@
 import { defineStore } from 'pinia'
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 import type {
+  CustomSourceSelection,
   IrsProfile,
   MusicItem,
+  MusicSource,
   NativePlayerDeviceInfo,
   PlayMode,
   QualityId,
   RecommendationSong
 } from '@common'
 import {
+  PLATFORM_NAMES,
   blockedQualityIds,
   createHeartbeatRecommendations,
   getMusicItemKey,
@@ -31,6 +34,7 @@ import {
  * currentTime/duration 单位为毫秒（与歌词引擎、UI 一致）。
  */
 const SPECTRUM_BAR_COUNT = 20
+const NATIVE_LOOKAHEAD_WINDOW_MS = 15_000
 
 /**
  * 合法的播放模式。restore() 要按它校验设置里的存档值，所以必须定义在使用点之前——
@@ -54,12 +58,14 @@ export interface QueueSource {
   kind: 'local' | 'platform' | 'trial' | 'single' | 'heartbeat'
   id?: string
   name?: string
+  preferredSource?: MusicSource
 }
 
 export const usePlayerStore = defineStore('player', () => {
   const current = ref<MusicItem | null>(null)
   const queue = ref<MusicItem[]>([])
   const index = ref(-1)
+  const currentQueueItem = computed(() => queue.value[index.value] ?? current.value)
   /** 当前播放队列的来源列表（null 表示队列无来源，如恢复旧存档） */
   const queueSource = ref<QueueSource | null>(null)
   const playing = ref(false)
@@ -70,6 +76,9 @@ export const usePlayerStore = defineStore('player', () => {
   const loading = ref(false)
   /** 播放地址解析失败原因（如卡密缺失） */
   const error = ref('')
+  const playlistSourceNotice = ref('')
+  const playlistSkippedTrack = ref('')
+  let playlistMediaLoadToken: number | undefined
   /** 逻辑音量 0..1；真实输出音量还会受 muted 影响。 */
   const volume = ref(useSettingsStore().settings.player.volume)
   const muted = ref(false)
@@ -88,6 +97,11 @@ export const usePlayerStore = defineStore('player', () => {
   let nativeAudioActive = false
   const isNativeActive = ref(false)
   let nativeAudioPollTimer: ReturnType<typeof setInterval> | null = null
+  let nativeRemoteSessionId: string | undefined
+  let nativeRemoteAudition = false
+  let nativeRemoteSeek: { positionMs: number } | undefined
+  let nativeRemoteFallback: { token: number; positionMs: number; autoplay: boolean } | undefined
+  let nativeGaplessAudibleId: number | null = null
   let sessionItem: MusicItem | null = null
   let sessionStartedAt = 0
   let sessionMaxPositionMs = 0
@@ -133,12 +147,40 @@ export const usePlayerStore = defineStore('player', () => {
     { immediate: true }
   )
 
-  function setNativeActive(active: boolean): void {
+  function setNativeActive(active: boolean, stopOutput = true): void {
     nativeAudioActive = active
     isNativeActive.value = active
+    nativeGaplessAudibleId = null
     if (!active) {
-      void window.api.nativePlayer.stop().catch(() => {})
+      nativeRemoteSessionId = undefined
+      nativeRemoteSeek = undefined
+      nativeRemoteAudition = false
+      // 退出原生播放时先撤销任何已武装/进行中的 gapless·AutoMix 过渡（无过渡时是无害空操作）。
+      // 老 preload 没有该方法时静默跳过。
+      void window.api.nativePlayer.cancelTransition?.()?.catch(() => {})
+      if (stopOutput) void window.api.nativePlayer.stop().catch(() => {})
     }
+  }
+
+  function isGaplessLocalItem(item: MusicItem | null | undefined): boolean {
+    return !!item && item.type === 'local' && !!item.filePath
+  }
+
+  /** Arm the next local track for gapless/AutoMix hand-off at the current track's EOF (no wrap). */
+  async function armNativeGaplessNext(): Promise<void> {
+    if (!nativeAudioActive || nativeRemoteSessionId) return
+    const nextIndex = index.value + 1
+    const nextItem = queue.value[nextIndex]
+    if (
+      playMode.value === 'random' ||
+      playMode.value === 'singleLoop' ||
+      playMode.value === 'heartbeat' ||
+      !isGaplessLocalItem(nextItem)
+    ) {
+      await window.api.nativePlayer.queueNext(null).catch(() => false)
+      return
+    }
+    await window.api.nativePlayer.queueNext(nextItem, nextIndex).catch(() => false)
   }
 
   function stopNativeAudioPolling(): void {
@@ -150,27 +192,172 @@ export const usePlayerStore = defineStore('player', () => {
 
   function startNativeAudioPolling(): void {
     stopNativeAudioPolling()
+    const token = loadToken
+    const remoteId = nativeRemoteSessionId
+    let polling = false
     nativeAudioPollTimer = setInterval(() => {
-      if (!nativeAudioActive) return
+      if (!nativeAudioActive || polling) return
+      polling = true
       void window.api.nativeAudio
         .snapshot()
-        .then((snapshot) => {
-          if (!nativeAudioActive || !snapshot) return
+        .then(async (snapshot) => {
+          if (!nativeAudioActive || token !== loadToken || !snapshot) return
+          if (remoteId) {
+            const remote = snapshot.remote
+            if (remote?.sessionId !== remoteId || nativeRemoteSessionId !== remoteId) return
+            if (remote.status === 'error') {
+              void recoverNativeRemote(
+                remoteId,
+                nativeRemoteSeek?.positionMs ?? snapshot.positionMs,
+                remote.error
+              )
+              return
+            }
+            loading.value =
+              playing.value && (remote.status === 'idle' || remote.status === 'buffering')
+            if (nativeRemoteSeek) return
+          }
           currentTime.value = snapshot.positionMs
-          if (snapshot.durationMs != null) duration.value = snapshot.durationMs
           sessionMaxPositionMs = Math.max(sessionMaxPositionMs, currentTime.value)
+          // 无缝接曲：主进程 sink 在曲尾把下一个预设曲目的 PCM 直接接进队列，
+          // 快照的 audibleTrackId 切到下一首时，这里只跟随 UI 当前曲，不重新加载。
+          // 先结算上一首的会话再写新曲时长，否则会把下一首的时长当成上一首的。
+          const audibleId = snapshot.audibleTrackId ?? null
+          if (audibleId != null && audibleId !== nativeGaplessAudibleId) {
+            const previous = nativeGaplessAudibleId
+            nativeGaplessAudibleId = audibleId
+            const nextTrack = queue.value[audibleId]
+            if (audibleId === index.value + 1 && nextTrack && !remoteId) {
+              recordCurrentSession(true)
+              index.value = audibleId
+              current.value = nextTrack
+              beginPlaySession(nextTrack)
+              duration.value = snapshot.durationMs ?? nextTrack.duration
+              currentTime.value = snapshot.positionMs
+              if (playMode.value !== 'random') void armNativeGaplessNext()
+            } else if (previous !== null) {
+              nativeGaplessAudibleId = previous
+            }
+          }
+          if (snapshot.durationMs != null) duration.value = snapshot.durationMs
           if (snapshot.status === 'ended') {
-            setNativeActive(false)
+            recordCurrentSession(true)
+            if (playMode.value === 'singleLoop' && current.value) {
+              await replayNativeTrack(token, remoteId)
+              return
+            }
+            // The next stream takes the warm start before releasing the old sink.
+            const nextIndex = index.value + 1
+            const willLoadNext =
+              remoteId &&
+              !queueSource.value?.preferredSource &&
+              (playMode.value !== 'heartbeat' || nextIndex < queue.value.length) &&
+              queue.value.length > 0
+            setNativeActive(false, !willLoadNext)
             stopNativeAudioPolling()
             playing.value = false
-            recordCurrentSession(true)
             next()
           } else if (snapshot.status === 'playing') {
             persistPosition()
           }
         })
         .catch(() => {})
+        .finally(() => { polling = false })
     }, 250)
+  }
+
+  async function replayNativeTrack(token: number, remoteId: string | undefined): Promise<void> {
+    const item = current.value
+    if (!item) return
+    const replayed = await window.api.nativePlayer.replay(remoteId).catch(() => false)
+    if (!nativeAudioActive || token !== loadToken || nativeRemoteSessionId !== remoteId) return
+    if (!replayed) {
+      if (remoteId) {
+        beginPlaySession(item)
+        void recoverNativeRemote(remoteId, 0)
+      } else {
+        void loadAndPlay(item)
+      }
+      return
+    }
+    currentTime.value = 0
+    beginPlaySession(item)
+    persistPosition(true)
+  }
+
+  async function recoverNativeRemote(
+    sessionId: string,
+    positionMs: number,
+    reason?: string
+  ): Promise<void> {
+    if (nativeRemoteSessionId !== sessionId) return
+    nativeRemoteSessionId = undefined
+    stopNativeAudioPolling()
+    loading.value = true
+    const token = loadToken
+    const transition = transitionToken
+    const pending = { token, positionMs, autoplay: playing.value }
+    nativeRemoteFallback = pending
+    nativeRemoteSeek = undefined
+    const stale = (): boolean => token !== loadToken || transition !== transitionToken
+    try {
+      const url = await window.api.player.nativeRemoteFallback(sessionId)
+      if (stale()) return
+      setNativeActive(false, false)
+      applyAudioSettings()
+      window.api.media.setState(false)
+      playing.value = false
+      if (!url) throw new Error(reason || 'Rust 在线播放会话已切换')
+
+      // This song has already consumed its native fallback. A browser media
+      // error must not reopen the remote native session or change the source.
+      retriedAfterError = true
+      const ready = new Promise<boolean>((resolve) => {
+        const finish = (ok: boolean): void => {
+          clearTimeout(timer)
+          audio.removeEventListener('loadedmetadata', loaded)
+          audio.removeEventListener('error', failed)
+          resolve(ok)
+        }
+        const loaded = (): void => finish(true)
+        const failed = (): void => finish(false)
+        const timer = setTimeout(failed, 5000)
+        audio.addEventListener('loadedmetadata', loaded)
+        audio.addEventListener('error', failed)
+      })
+      activeMediaUrl = url
+      audio.src = url
+      audio.volume = muted.value ? 0 : volume.value
+      if (!(await ready)) {
+        if (!stale()) error.value ||= reason || '兼容音频输出无法打开'
+        return
+      }
+      if (stale()) return
+      if (pending.positionMs > 0) {
+        audio.currentTime = pending.positionMs / 1000
+        currentTime.value = pending.positionMs
+        persistPosition(true)
+      }
+      if (nativeRemoteFallback === pending) nativeRemoteFallback = undefined
+      if (pending.autoplay) {
+        if (!(await playWithFadeIn(transition))) {
+          if (!stale()) error.value = '兼容音频输出未启动，请再次点击播放'
+        }
+      } else {
+        audioGraph?.restoreOutput()
+      }
+      if (!stale()) window.api.media.setState(pending.autoplay && !audio.paused)
+    } catch (cause) {
+      if (!stale()) {
+        setNativeActive(false, false)
+        playing.value = false
+        window.api.media.setState(false)
+        error.value = cause instanceof Error ? cause.message : '兼容音频输出无法启动'
+      }
+    } finally {
+      if (nativeRemoteFallback === pending) nativeRemoteFallback = undefined
+      if (!stale()) loading.value = false
+    }
   }
 
   /**
@@ -245,6 +432,15 @@ export const usePlayerStore = defineStore('player', () => {
           limiterEnabled: true
         })
         .catch(() => {})
+      // 无缝接曲/AutoMix 选项随音频设置一起下发（老 preload 无此方法时静默跳过）。
+      void window.api.nativePlayer
+        .setMixOptions?.({
+          mode: settings.mixMode,
+          maxTransitionMs: settings.mixMaxTransitionMs,
+          allowTempoAdjust: settings.mixAllowTempoAdjust,
+          loudnessBalance: settings.mixLoudnessBalance
+        })
+        ?.catch(() => {})
     }
     const graph = audioGraph
     if (!graph) return
@@ -288,6 +484,7 @@ export const usePlayerStore = defineStore('player', () => {
     () => {
       const settings = useSettingsStore().settings.player
       return [
+        settings.fadeEnabled,
         settings.equalizerEnabled,
         settings.equalizerPreset,
         settings.equalizerPreampDb,
@@ -312,10 +509,28 @@ export const usePlayerStore = defineStore('player', () => {
         current.value?.replayGain?.albumDb,
         current.value?.replayGain?.trackPeak,
         current.value?.replayGain?.albumPeak,
+        settings.mixMode,
+        settings.mixMaxTransitionMs,
+        settings.mixAllowTempoAdjust,
+        settings.mixLoudnessBalance,
         ...settings.equalizerGains
       ]
     },
-    () => applyAudioSettings(),
+    () => {
+      const settings = useSettingsStore().settings.player
+      if (
+        nativeRemoteSessionId &&
+        (settings.fadeEnabled ||
+          settings.equalizerEnabled ||
+          settings.srsEnabled ||
+          settings.irsEnabled ||
+          settings.replayGainEnabled)
+      ) {
+        void recoverNativeRemote(nativeRemoteSessionId, currentTime.value)
+        return
+      }
+      applyAudioSettings()
+    },
     { deep: true }
   )
 
@@ -339,7 +554,8 @@ export const usePlayerStore = defineStore('player', () => {
   }
 
   function beginPlaySession(item: MusicItem): void {
-    if (sessionItem && getMusicItemKey(sessionItem) !== getMusicItemKey(item)) recordCurrentSession(false)
+    if (sessionItem && getMusicItemKey(sessionItem) !== getMusicItemKey(item))
+      recordCurrentSession(false)
     if (!sessionItem) {
       sessionItem = item
       sessionStartedAt = Date.now()
@@ -349,7 +565,12 @@ export const usePlayerStore = defineStore('player', () => {
 
   function getSpectrumData(): number[] {
     const bars = new Array<number>(SPECTRUM_BAR_COUNT).fill(0)
-    if (!audioGraph || !spectrumBytes || audio.paused || audioGraph.getState().contextState !== 'running')
+    if (
+      !audioGraph ||
+      !spectrumBytes ||
+      audio.paused ||
+      audioGraph.getState().contextState !== 'running'
+    )
       return bars
     audioGraph.analyser.getByteFrequencyData(spectrumBytes)
     // 频率桶按幂次划分：低频保留更多分辨率，高频合并，视觉上更接近真实音乐频谱。
@@ -383,6 +604,7 @@ export const usePlayerStore = defineStore('player', () => {
   )
 
   audio.addEventListener('timeupdate', () => {
+    if (nativeAudioActive) return
     currentTime.value = Math.floor(audio.currentTime * 1000)
     sessionMaxPositionMs = Math.max(sessionMaxPositionMs, currentTime.value)
     if (audio.paused) return
@@ -392,6 +614,7 @@ export const usePlayerStore = defineStore('player', () => {
     if (Date.now() - lastPersistAt > 5000) persistState()
   })
   audio.addEventListener('durationchange', () => {
+    if (nativeAudioActive) return
     duration.value = Number.isFinite(audio.duration) ? Math.floor(audio.duration * 1000) : 0
   })
   audio.addEventListener('volumechange', () => {
@@ -405,7 +628,10 @@ export const usePlayerStore = defineStore('player', () => {
     persistVolume(actual)
   })
   function isActiveMediaEvent(): boolean {
-    return !activeMediaUrl || !audio.currentSrc || audio.currentSrc === activeMediaUrl
+    return (
+      !nativeAudioActive &&
+      (!activeMediaUrl || !audio.currentSrc || audio.currentSrc === activeMediaUrl)
+    )
   }
 
   audio.addEventListener('play', () => {
@@ -421,16 +647,47 @@ export const usePlayerStore = defineStore('player', () => {
   audio.addEventListener('ended', () => {
     if (!isActiveMediaEvent()) return
     recordCurrentSession(true)
-    next()
+    if (playMode.value === 'singleLoop' && current.value) {
+      beginPlaySession(current.value)
+      seek(0)
+      const token = ++transitionToken
+      void playWithFadeIn(token).catch(() => {})
+    } else {
+      next()
+    }
   })
   audio.addEventListener('error', () => {
     if (!isActiveMediaEvent()) return
+    if (nativeRemoteFallback?.token === loadToken) return
+    if (queueSource.value?.preferredSource && (playlistMediaLoadToken !== loadToken || !audio.error)) return
     // 解码/网络错误不等待渐变，立即静音，避免错误帧或残响继续输出。
     transitionToken += 1
     audioGraph?.silenceImmediately()
     const item = current.value
     const q = quality.value
     if (!item) return
+    const origin = queueSource.value
+    const original = queue.value[index.value]
+    if (origin?.preferredSource && original) {
+      playlistMediaLoadToken = undefined
+      if (getMusicItemKey(item) === getMusicItemKey(original)) {
+        skipUnavailablePlaylistTrack(describeMediaError(audio.error))
+      } else {
+        const position = currentTime.value
+        const autoplay = playing.value || !audio.paused
+        current.value = original
+        sessionItem = original
+        playlistSourceNotice.value = `${PLATFORM_NAMES[origin.preferredSource]} 无法播放，使用 ${PLATFORM_NAMES[original.type]}`
+        const recovery = loadForResume(original, position, autoplay)
+        const recoveryToken = loadToken
+        void recovery.then(() => {
+          if (recoveryToken === loadToken && error.value) skipUnavailablePlaylistTrack(error.value)
+        }).catch(() => {
+          if (recoveryToken === loadToken) skipUnavailablePlaylistTrack('播放服务暂不可用')
+        })
+      }
+      return
+    }
     // 直链过期/403：使 URL 缓存失效并重试一次当前曲目。
     // 用 loadForResume 从出错位置续播（保持原音质优先）——直链过期多发生在播放中途，
     // 走 loadAndPlay 会把 currentTime 清零从头重播，随后的持久化再把 0 写回存档，进度就丢了。
@@ -441,9 +698,11 @@ export const usePlayerStore = defineStore('player', () => {
         .invalidateUrl(JSON.parse(JSON.stringify(item)) as MusicItem, q)
         .catch((cause) => console.warn('[player] 播放地址缓存失效通知失败', cause))
       // 修复: 重试取流可能因网络或 IPC 拒绝失败，记录后仍保留现有错误事件处理流程。
-      void loadForResume(item, currentTime.value, playing.value || !audio.paused, q).catch((cause) => {
-        console.warn('[player] 播放错误恢复失败', cause)
-      })
+      void loadForResume(item, currentTime.value, playing.value || !audio.paused, q).catch(
+        (cause) => {
+          console.warn('[player] 播放错误恢复失败', cause)
+        }
+      )
       return
     }
     // 重试后仍失败：如实报出来，别只留一条 console 错误
@@ -492,8 +751,11 @@ export const usePlayerStore = defineStore('player', () => {
     queueSource: QueueSource | null
   }
   function currentQueueSignature(): string {
-    return `${queueSource.value?.kind ?? ''}:${queueSource.value?.id ?? ''}:${index.value}:` +
+    const source = queueSource.value
+    return (
+      `${source?.kind ?? ''}:${source?.id ?? ''}:${source?.preferredSource ?? ''}:${index.value}:` +
       queue.value.map((m) => getMusicItemKey(m)).join(',')
+    )
   }
 
   /**
@@ -585,6 +847,42 @@ export const usePlayerStore = defineStore('player', () => {
     return order.length ? order : ['128k']
   }
 
+  const lookaheadTrack = computed(() => {
+    if (
+      nativeRemoteAudition ||
+      queueSource.value?.preferredSource ||
+      index.value < 0 ||
+      queue.value.length < 2 ||
+      (playMode.value !== 'listLoop' && playMode.value !== 'heartbeat')
+    ) return null
+    const nextIndex = index.value + 1
+    if (playMode.value === 'heartbeat' && nextIndex >= queue.value.length) return null
+    const nextItem = queue.value[nextIndex % queue.value.length]
+    return nextItem && nextItem.type !== 'local' ? nextItem : null
+  })
+  watch(
+    [
+      isNativeActive,
+      playing,
+      loading,
+      lookaheadTrack,
+      () => duration.value > 0 && currentTime.value > 0 &&
+        duration.value - currentTime.value <= NATIVE_LOOKAHEAD_WINDOW_MS,
+      () => {
+        const item = lookaheadTrack.value
+        return item ? qualityOrder(item)[0] ?? '' : ''
+      }
+    ],
+    ([active, isPlaying, isLoading, item, nearEnd, qualityId]) => {
+      const id = nativeRemoteSessionId
+      if (!id || !active) return
+      const nextItem = isPlaying && !isLoading && nearEnd && item
+        ? (JSON.parse(JSON.stringify(item)) as MusicItem)
+        : null
+      void window.api.player.nativeRemoteLookahead?.(id, nextItem, qualityId).catch(() => {})
+    }
+  )
+
   /**
    * 「当前曲已变」判断：按歌曲身份（id+type）比，绝不能比对象引用——
    * current.value 里存的是 Vue reactive 代理，与调用方手里的原始对象（如 restore 的
@@ -633,19 +931,27 @@ export const usePlayerStore = defineStore('player', () => {
     audioGraph?.restoreOutput()
   }
 
-  async function loadAndPlay(item: MusicItem): Promise<void> {
+  async function loadAndPlay(
+    item: MusicItem,
+    audition?: { quality: string; selection: CustomSourceSelection },
+    preferredSource?: MusicSource
+  ): Promise<void> {
     // 每次加载自增：错误重试与用户切歌都会 fire-and-forget 地调本函数，
     // 只靠 isCurrent 挡不住两个实例并发（那只在 await 返回后判一次，
     // 两边都可能通过），结果各自注册一路 kunyin:// 流、各自抢着设 audio.src——
     // DevTools 里就会看到同一首歌冒出多个 token 和一串「已取消」。
     const token = ++loadToken
+    playlistSourceNotice.value = ''
     const transition = await fadeOutForTransition()
+    let playbackItem = item
     const stale = (): boolean =>
-      token !== loadToken || transition !== transitionToken || !isCurrent(item)
+      token !== loadToken || transition !== transitionToken || !isCurrent(playbackItem)
 
     if (stale()) return
     if (nativeAudioActive) {
-      setNativeActive(false)
+      // A direct online switch immediately transfers sink ownership in PLAYER_STREAM.
+      // Stop explicitly before any asynchronous matching or audition work.
+      setNativeActive(false, !nativeRemoteSessionId || Boolean(preferredSource || audition))
       stopNativeAudioPolling()
       window.api.media.setState(false)
     }
@@ -656,51 +962,112 @@ export const usePlayerStore = defineStore('player', () => {
     // 过 IPC 需普通对象（Pinia 响应式 Proxy 无法被 structuredClone）
     const plain = JSON.parse(JSON.stringify(item)) as MusicItem
     try {
-      let lastReason = ''
-      for (const q of qualityOrder(item)) {
-        const res = await window.api.player.stream(plain, q)
+      let matched: MusicItem | null = null
+      const preferredName = preferredSource ? PLATFORM_NAMES[preferredSource] : ''
+      if (preferredSource && preferredSource !== item.type && !audition) {
+        // A long playlist stays as original entries. Resolve just the track about to play.
+        audio.pause()
+        playlistSourceNotice.value = `正在从 ${preferredName} 匹配歌曲…`
+        let unavailable = false
+        matched = await window.api.search.matchTrack(preferredSource, plain).catch(() => {
+          unavailable = true
+          return null
+        })
         if (stale()) return
-        if (res.ok) {
-          quality.value = q
-          if (res.native) {
-            setNativeActive(true)
-            activeMediaUrl = ''
-            audio.pause()
-            audio.removeAttribute('src')
-            audio.load()
-            duration.value = item.duration
-            currentTime.value = 0
-            playing.value = true
-            applyAudioVolume()
-            applyAudioSettings()
-            window.api.media.setState(true)
-            startNativeAudioPolling()
+        if (!matched) {
+          playlistSourceNotice.value = unavailable
+            ? `${preferredName} 暂不可用，使用 ${PLATFORM_NAMES[item.type]}`
+            : `${preferredName} 未找到同一版本，使用 ${PLATFORM_NAMES[item.type]}`
+        }
+      }
+      let lastReason = ''
+      const candidates =
+        matched && getMusicItemKey(matched) !== getMusicItemKey(item)
+          ? [matched, plain]
+          : [matched ?? plain]
+      for (const candidate of candidates) {
+        if (matched && candidate !== matched) {
+          playlistSourceNotice.value = `${preferredName} 无法播放，使用 ${PLATFORM_NAMES[item.type]}`
+        }
+        for (const q of audition ? [audition.quality] : qualityOrder(candidate)) {
+          const res = await window.api.player
+            .stream(
+              candidate,
+              q,
+              audition ? { expectedCustomSource: audition.selection } : undefined
+            )
+            .catch(() => ({
+              ok: false as const,
+              reason: '播放服务暂不可用'
+            }))
+          if (stale()) return
+          if (res.ok) {
+            if (matched && candidate === matched) {
+              playbackItem = candidate
+              current.value = candidate
+              sessionItem = candidate
+              duration.value = candidate.duration
+              applyAudioSettings()
+              playlistSourceNotice.value = `正在使用 ${preferredName} 播放`
+              schedulePersist()
+            }
+            quality.value = res.quality || q
+            if (res.native) {
+              setNativeActive(true)
+              nativeRemoteSessionId = res.nativeRemoteSessionId
+              nativeRemoteAudition = Boolean(audition)
+              activeMediaUrl = ''
+              audio.pause()
+              audio.removeAttribute('src')
+              audio.load()
+              duration.value = playbackItem.duration
+              currentTime.value = 0
+              playing.value = true
+              applyAudioVolume()
+              applyAudioSettings()
+              window.api.media.setState(true)
+              startNativeAudioPolling()
+              if (!res.nativeRemoteSessionId) void armNativeGaplessNext()
+              if (res.nativeRemoteSessionId) {
+                const sessionId = res.nativeRemoteSessionId
+                void window.api.nativePlayer
+                  .play()
+                  .then((started) => {
+                    if (!started) void recoverNativeRemote(sessionId, 0)
+                  })
+                  .catch(() => recoverNativeRemote(sessionId, 0))
+              }
+              loading.value = Boolean(res.nativeRemoteSessionId)
+              return
+            }
+            setNativeActive(false)
+            stopNativeAudioPolling()
+            activeMediaUrl = res.url
+            playlistMediaLoadToken = preferredSource ? token : undefined
+            audio.src = res.url
+            audio.volume = muted.value ? 0 : volume.value
+            const started = await playWithFadeIn(transition)
+            if (stale()) return
+            if (!started) {
+              error.value = '音频上下文未激活，请再次点击播放'
+              playing.value = false
+            }
             loading.value = false
             return
           }
-          setNativeActive(false)
-          stopNativeAudioPolling()
-          activeMediaUrl = res.url
-          audio.src = res.url
-          audio.volume = muted.value ? 0 : volume.value
-          const started = await playWithFadeIn(transition)
-          if (stale()) return
-          if (!started) {
-            error.value = '音频上下文未激活，请再次点击播放'
-            playing.value = false
-          }
-          loading.value = false
-          return
+          lastReason = res.reason ?? ''
         }
-        lastReason = res.reason ?? ''
       }
       if (stale()) return
-      error.value = lastReason || '无法播放'
-      audio.pause()
-      playing.value = false
+      if (preferredSource) skipUnavailablePlaylistTrack(lastReason || '无法播放')
+      else {
+        error.value = lastReason || '无法播放'
+        audio.pause()
+        playing.value = false
+      }
     } finally {
       // 仅当自己仍是最新一次加载时才清 loading，避免把后继加载的状态覆盖掉
-      if (token === loadToken) loading.value = false
+      if (token === loadToken && !nativeRemoteSessionId) loading.value = false
     }
   }
 
@@ -721,6 +1088,7 @@ export const usePlayerStore = defineStore('player', () => {
       token !== loadToken || transition !== transitionToken || !isCurrent(item)
 
     if (stale()) return
+    if (!queueSource.value?.preferredSource) playlistSourceNotice.value = ''
     if (nativeAudioActive) {
       setNativeActive(false)
       stopNativeAudioPolling()
@@ -738,11 +1106,12 @@ export const usePlayerStore = defineStore('player', () => {
         ? [preferQuality, ...base.filter((q) => q !== preferQuality)]
         : base
     try {
+      let lastReason = ''
       for (const q of order) {
-        const res = await window.api.player.stream(plain, q)
+        const res = await window.api.player.stream(plain, q, { nativeRemote: false, autoplay })
         if (stale()) return
         if (res.ok) {
-          quality.value = q
+          quality.value = res.quality || q
           if (res.native) {
             setNativeActive(true)
             activeMediaUrl = ''
@@ -770,12 +1139,14 @@ export const usePlayerStore = defineStore('player', () => {
               window.api.media.setState(true)
               void window.api.nativePlayer.play().catch(() => {})
             }
+            void armNativeGaplessNext()
             loading.value = false
             return
           }
           setNativeActive(false)
           stopNativeAudioPolling()
           activeMediaUrl = res.url
+          playlistMediaLoadToken = queueSource.value?.preferredSource ? token : undefined
           audio.src = res.url
           audio.volume = muted.value ? 0 : volume.value
           // 等元数据就绪才能 seek；5s 超时兜底
@@ -804,9 +1175,10 @@ export const usePlayerStore = defineStore('player', () => {
           loading.value = false
           return
         }
+        lastReason = res.reason || lastReason
       }
       if (stale()) return
-      error.value = '无法恢复上次播放'
+      error.value = lastReason || '无法恢复上次播放'
       audio.pause()
       playing.value = false
     } finally {
@@ -880,6 +1252,14 @@ export const usePlayerStore = defineStore('player', () => {
     muted.value = !!saved.muted
     syncVolumeFromSettings()
     current.value = saved.item
+    const preferredSource = restoredQueue.queueSource?.preferredSource
+    if (
+      preferredSource &&
+      (saved.item.type === preferredSource ||
+        (preferredSource === 'qqc' && saved.item.type === 'qq'))
+    ) {
+      playlistSourceNotice.value = `正在使用 ${PLATFORM_NAMES[preferredSource]} 播放`
+    }
     applyAudioSettings()
     beginPlaySession(saved.item)
     sessionMaxPositionMs = positionMs
@@ -890,6 +1270,19 @@ export const usePlayerStore = defineStore('player', () => {
     currentTime.value = positionMs
     const autoplay = useSettingsStore().settings.player.autoPlay
     await loadForResume(saved.item, positionMs, autoplay, saved.quality ?? '')
+  }
+
+  function skipUnavailablePlaylistTrack(reason: string): void {
+    const origin = queueSource.value
+    const unavailable = queue.value[index.value]
+    const nextIndex = index.value + 1
+    playing.value = false
+    loading.value = false
+    audio.pause()
+    error.value = reason
+    if (!origin?.preferredSource || !unavailable || nextIndex >= queue.value.length) return
+    playlistSkippedTrack.value = `已跳过「${unavailable.title}」`
+    playItem(queue.value[nextIndex], queue.value, { source: origin, indexHint: nextIndex, afterSkip: true })
   }
 
   /**
@@ -904,15 +1297,23 @@ export const usePlayerStore = defineStore('player', () => {
   function playItem(
     item: MusicItem,
     list?: MusicItem[],
-    opts?: { trackTrial?: boolean; source?: QueueSource; indexHint?: number }
+    opts?: {
+      trackTrial?: boolean
+      source?: QueueSource
+      indexHint?: number
+      afterSkip?: boolean
+      audition?: { quality: string; selection: CustomSourceSelection }
+    }
   ): void {
+    if (!opts?.afterSkip) playlistSkippedTrack.value = ''
+    playlistMediaLoadToken = undefined
     invalidateHeartbeatRequests()
     // 必须在用户点击的同步调用栈中创建/恢复 AudioContext，避免异步取流后被自动播放策略挂起。
     enableAudioSpectrum()
     beginPlaySession(item)
     current.value = item
     applyAudioSettings()
-    retriedAfterError = false // 用户主动切歌：允许错误重试
+    retriedAfterError = Boolean(opts?.audition) // 指定音源试听失败后由用户选择是否重试。
     if (list) {
       queue.value = list
       // 落点提示优先：step() 已按播放模式算好位置。队列里允许存在同一首歌的多份
@@ -931,14 +1332,28 @@ export const usePlayerStore = defineStore('player', () => {
     }
     schedulePersist()
     if (opts?.trackTrial) {
-      // 追加到试听列表末尾（去重）—— 累积不覆盖、不打乱既有顺序
+      // 按设置的插入位置累计试听歌曲，已有歌曲保持原位。
       const plain = JSON.parse(JSON.stringify(item)) as MusicItem
       void window.api.library.addToTrial(plain).catch(() => {})
     }
     // 修复: 点歌异步取流失败时消费拒绝，避免事件处理器外产生未处理 Promise。
-    void loadAndPlay(item).catch((cause) => {
+    void loadAndPlay(item, opts?.audition, opts?.source?.preferredSource).catch((cause) => {
       console.warn('[player] 加载播放任务失败', cause)
     })
+  }
+
+  function playPlaylist(
+    items: MusicItem[],
+    startIndex: number,
+    source?: MusicSource,
+    origin?: QueueSource
+  ): void {
+    const item = items[startIndex]
+    if (!item) return
+    const queueOrigin = source
+      ? { ...(origin ?? { kind: 'single' as const }), preferredSource: source }
+      : origin
+    playItem(item, items, { source: queueOrigin, indexHint: startIndex })
   }
 
   /**
@@ -953,7 +1368,7 @@ export const usePlayerStore = defineStore('player', () => {
     // 过 IPC 需普通对象（Pinia 响应式 Proxy 无法被 structuredClone）
     const plain = JSON.parse(JSON.stringify(item)) as MusicItem
     // 先累积再拉列表：await 串行保证队列里一定包含本曲。
-    // 主进程 INSERT OR IGNORE 去重——已存在的歌保持原位，不会被挪到末尾。
+    // 主进程按歌曲身份去重，已存在的歌保持原位。
     // 两个 await 之间没有任何防线：用户在取列表期间点了第二首时，两路都会继续往下写
     // current/queue/index，后到的那路把先点的那首顶成「正在播放」。沿用 loadToken 作为
     // 代次令牌（点歌与错误重试也走它），每个 await 后都要重新校验，过期立即放弃。
@@ -982,16 +1397,45 @@ export const usePlayerStore = defineStore('player', () => {
     })
   }
 
+  /** Resume a song from the most recent playback event while keeping a single-song queue. */
+  function resumeFromHistory(item: MusicItem, positionMs: number): void {
+    const target = Math.max(0, Math.min(item.duration || positionMs, Math.round(positionMs)))
+    invalidateHeartbeatRequests()
+    enableAudioSpectrum()
+    beginPlaySession(item)
+    current.value = item
+    queue.value = [item]
+    index.value = 0
+    queueSource.value = { kind: 'single', name: '最近播放' }
+    currentTime.value = target
+    duration.value = item.duration
+    playing.value = false
+    schedulePersist()
+    void loadForResume(item, target, true).catch((cause) => {
+      console.warn('[player] 最近播放续听失败', cause)
+    })
+  }
+
   function toggle(): void {
     if (!current.value) return
+    if (nativeRemoteFallback?.token === loadToken) {
+      nativeRemoteFallback.autoplay = !nativeRemoteFallback.autoplay
+      return
+    }
     if (nativeAudioActive) {
       playing.value = !playing.value
       window.api.media.setState(playing.value)
-      if (playing.value) {
-        void window.api.nativePlayer.play().catch(() => {})
-      } else {
-        void window.api.nativePlayer.pause().catch(() => {})
-      }
+      const sessionId = nativeRemoteSessionId
+      const update = playing.value
+        ? window.api.nativePlayer.play()
+        : window.api.nativePlayer.pause()
+      void update
+        .then((ok) => {
+          if (!ok && sessionId) void recoverNativeRemote(sessionId, currentTime.value)
+        })
+        .catch(() => {
+          if (sessionId) void recoverNativeRemote(sessionId, currentTime.value)
+        })
       return
     }
     // 加载中再次按下不应该反向作废在途加载：loadAndPlay 的 stale 判据含
@@ -1033,14 +1477,68 @@ export const usePlayerStore = defineStore('player', () => {
     queue.value = q
   }
 
+  /** Update a local playlist's matching queue entries without changing its current index. */
+  function replaceQueuedPlaylistTrack(
+    playlistId: number,
+    item: MusicItem,
+    replacement: MusicItem,
+    playlistKind: 'local' | 'trial'
+  ): void {
+    const source = queueSource.value
+    const belongsToPlaylist =
+      (source?.kind === 'local' && source.id === String(playlistId)) ||
+      (source?.kind === 'trial' && playlistKind === 'trial')
+    if (!belongsToPlaylist) return
+
+    const key = getMusicItemKey(item)
+    if (!queue.value.some((track) => getMusicItemKey(track) === key)) return
+    const nextQueue = queue.value.map((track) =>
+      getMusicItemKey(track) === key ? replacement : track
+    )
+    const currentIndex = index.value
+    const replacingCurrent =
+      currentIndex >= 0 && getMusicItemKey(queue.value[currentIndex]) === key
+    queue.value = nextQueue
+    if (replacingCurrent) {
+      const wasPlaying = playing.value
+      const positionMs = currentTime.value
+      current.value = replacement
+      beginPlaySession(replacement)
+      schedulePersist()
+      void loadForResume(replacement, positionMs, wasPlaying).catch((cause) => {
+        console.warn('[player] 换源后恢复播放失败', cause)
+      })
+      return
+    }
+    schedulePersist()
+  }
+
   function seek(ms: number): void {
     if (!current.value) return
     const positionMs = Math.max(0, ms)
-    if (nativeAudioActive) {
+    if (nativeRemoteFallback?.token === loadToken) {
+      nativeRemoteFallback.positionMs = positionMs
+      currentTime.value = positionMs
+    } else if (nativeRemoteSessionId) {
+      const sessionId = nativeRemoteSessionId
+      const requested = { positionMs }
+      nativeRemoteSeek = requested
+      currentTime.value = positionMs
+      const finish = (ok: boolean): void => {
+        if (nativeRemoteSeek !== requested) return
+        nativeRemoteSeek = undefined
+        if (!ok) void recoverNativeRemote(sessionId, positionMs)
+      }
+      void window.api.nativePlayer.seek(positionMs).then(finish, () => finish(false))
+    } else if (nativeAudioActive) {
       currentTime.value = positionMs
       // 主进程把 NATIVE_AUDIO_SEEK 也代理到同一个 orchestrator（handlers/player.ts:64-77），
       // 两条都发等于一次 seek 跑两遍、还会各回一份快照。只留 nativePlayer 这条。
-      void window.api.nativePlayer.seek(positionMs).catch(() => {})
+      // 用户拖动进度时先撤销任何进行中的 gapless/AutoMix 过渡，再定位。
+      void window.api.nativePlayer.cancelTransition?.()?.catch(() => {})
+      void window.api.nativePlayer.seek(positionMs).then(() => {
+        if (nativeAudioActive && !nativeRemoteSessionId) void armNativeGaplessNext()
+      }).catch(() => {})
     } else {
       audio.currentTime = positionMs / 1000
       currentTime.value = positionMs
@@ -1189,14 +1687,6 @@ export const usePlayerStore = defineStore('player', () => {
         .catch((cause) => console.warn('[player] 心动队列重建失败', cause))
       return
     }
-    if (playMode.value === 'singleLoop' && current.value) {
-      recordCurrentSession(true)
-      beginPlaySession(current.value)
-      seek(0)
-      const token = ++transitionToken
-      void playWithFadeIn(token).catch(() => {})
-      return
-    }
     step(1)
   }
   function prev(): void {
@@ -1263,6 +1753,8 @@ export const usePlayerStore = defineStore('player', () => {
     // 随机历史只在随机模式内有意义，换模式必须清空，否则回到随机模式时
     // 「上一首」会跳到别的模式留下的旧位置。
     randomHistory.length = 0
+    // 播放模式决定下一首是否仍预设接曲：单曲循环/随机/心动不接列表下一首。
+    if (nativeAudioActive && !nativeRemoteSessionId) void armNativeGaplessNext()
     // 修复: 模式切换已在内存生效；消费异步持久化拒绝，避免后台失败冒泡为未处理 Promise。
     void useSettingsStore()
       .update({ player: { playMode: playMode.value } })
@@ -1307,6 +1799,7 @@ export const usePlayerStore = defineStore('player', () => {
 
   return {
     current,
+    currentQueueItem,
     queue,
     index,
     queueSource,
@@ -1317,6 +1810,8 @@ export const usePlayerStore = defineStore('player', () => {
     duration,
     loading,
     error,
+    playlistSourceNotice,
+    playlistSkippedTrack,
     volume,
     muted,
     quality,
@@ -1330,10 +1825,13 @@ export const usePlayerStore = defineStore('player', () => {
     previewAudioEffect,
     getAccurateCurrentTime,
     playItem,
+    playPlaylist,
     playInTrial,
+    resumeFromHistory,
     startHeartbeatMode,
     refreshHeartbeatAfterFavoriteChange,
     playNext,
+    replaceQueuedPlaylistTrack,
     toggle,
     seek,
     next,

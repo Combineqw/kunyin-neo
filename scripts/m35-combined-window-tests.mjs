@@ -19,8 +19,15 @@ assert.match(settings, /desktopMode: 'lyrics'/)
 assert.match(ipc, /DESKTOP_LYRIC_COMMAND/)
 assert.match(ipc, /cover\?: string/)
 assert.match(lyricWindow, /DESKTOP_LYRIC_COMMAND/)
-assert.match(miniWindow, /desktopMode === 'combined'/)
-assert.match(miniWindow, /player: \{ miniPlayerEnabled: false \}/)
+assert.doesNotMatch(miniWindow, /desktopMode|desktopEnabled/)
+assert.match(miniWindow, /player: \{ miniPlayerEnabled: enabled \}/)
+assert.match(miniWindow, /const MINI_PLAYER_SIZE = \{ width: 336, height: 72 \}/)
+assert.doesNotMatch(miniWindow, /COLLAPSED_SIZE|EXPANDED_SIZE|setExpanded/)
+assert.match(settings, /miniPlayerAurora: 'flow'/)
+assert.match(
+  readFileSync(new URL('../src/renderer/src/views/settings/index.vue', import.meta.url), 'utf8'),
+  /id: 'SettingMiniPlayer'/
+)
 assert.match(view, /v-if="combined" class="dl-track"/)
 assert.match(
   readFileSync(new URL('../src/renderer/src/views/settings/SettingDesktopLyric.vue', import.meta.url), 'utf8'),

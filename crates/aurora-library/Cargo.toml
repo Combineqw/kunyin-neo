@@ -6,9 +6,9 @@ publish = false
 description = "SQLite-backed local library repository shared by the Electron and Tauri adapters"
 
 [dependencies]
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.32", features = ["bundled", "functions"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 # The repository owns schema creation and migration; adapters only provide a path.
 

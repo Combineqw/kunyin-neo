@@ -6,8 +6,10 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
 import { useLyricPlayer } from '../composables/useLyricPlayer'
 import AppIcon from '../components/AppIcon.vue'
+import AuroraCurrents from '../components/AuroraCurrents.vue'
 import type { AppSettings, DesktopLyricState } from '@common'
 import { coverUrl } from '../utils/cover'
+import '../assets/desktop-lyric-surface.css'
 
 // 保留主窗口同款逐字歌词引擎，只把 LX Music 的桌面歌词外观与窗口选项接进来。
 const host = ref<HTMLElement>()
@@ -18,18 +20,26 @@ const title = ref('')
 const playing = ref(false)
 const spectrum = ref<number[]>([])
 const cover = ref('')
+const coverColors = shallowRef<DesktopLyricState['coverColors']>()
+const windowVisible = ref(true)
 const currentTime = ref(0)
 const duration = ref(0)
 const liked = ref(false)
 const item = ref<DesktopLyricState['item']>(null)
 
-let lastLyricKey = ''
+let lastLyricKey: string | undefined
 let lastTime = 0
 let lastStateAt = 0
 
 const lyricSettings = computed(() => appSettings.value?.lyrics)
 const combined = computed(() => lyricSettings.value?.desktopMode === 'combined')
+const previewOpacity = ref<number | null>(null)
+const previewTextOpacity = ref<number | null>(null)
 const locked = computed(() => lyricSettings.value?.desktopLocked ?? false)
+const canResize = typeof window.api.desktopLyric.resize === 'function'
+const resizing = ref(false)
+let resizePointer: { id: number; x: number; y: number; dx: number; dy: number } | null = null
+let resizeFrame = 0
 const pauseHidden = computed(
   () => !!lyricSettings.value?.desktopPauseHide && !playing.value && !!title.value
 )
@@ -38,7 +48,10 @@ const rootClasses = computed(() => {
   const s = lyricSettings.value
   return {
     locked: locked.value,
+    resizing: resizing.value,
     combined: combined.value,
+    'top-anchor': s?.desktopScrollAlign === 'top',
+    'motion-off': appSettings.value?.behavior.showAnimation === false,
     'pause-hidden': pauseHidden.value,
     'hover-hide': !!s?.desktopHoverHide,
     'direction-vertical': s?.desktopDirection === 'vertical',
@@ -51,15 +64,32 @@ const rootClasses = computed(() => {
   }
 })
 
+const backgroundOpacity = computed(() => {
+  const s = lyricSettings.value
+  const savedOpacity = combined.value ? (s?.desktopCombinedBgOpacity ?? 0.72) : (s?.desktopBgOpacity ?? 0.28)
+  return Math.max(0, Math.min(1, previewOpacity.value === null ? savedOpacity : previewOpacity.value / 100))
+})
+const auroraMode = computed(() =>
+  backgroundOpacity.value > 0 ? (lyricSettings.value?.desktopAurora ?? 'flow') : 'off'
+)
+const auroraMotion = computed(() =>
+  appSettings.value?.behavior.showAnimation !== false && appSettings.value?.behavior.themeFps !== 0
+)
+
 const rootStyle = computed<Record<string, string>>(() => {
   const s = lyricSettings.value
-  const bgOpacity = Math.max(0, Math.min(1, s?.desktopBgOpacity ?? 0.28))
+  const bgOpacity = backgroundOpacity.value
   const shadowOpacity = Math.max(0, Math.min(1, s?.desktopShadowOpacity ?? 0.72))
   const gradientWidth = Math.max(0, Math.min(100, s?.desktopGradientWidth ?? 72))
   const gradientOpacity = Math.max(0, Math.min(1, s?.desktopGradientOpacity ?? 0.52))
   return {
-    background: locked.value && bgOpacity === 0 ? 'transparent' : `rgba(9, 12, 11, ${bgOpacity})`,
-    '--dl-text-opacity': String(Math.max(0.06, Math.min(1, (s?.desktopOpacity ?? 100) / 100))),
+    '--dl-background-opacity': String(bgOpacity),
+    '--dl-focus-x': s?.desktopAlign === 'right' ? '78%' : s?.desktopAlign === 'left' ? '22%' : '50%',
+    '--floating-aurora-primary': coverColors.value?.primary ?? '#477c8d',
+    '--floating-aurora-glow': coverColors.value?.glow ?? '#83ceb4',
+    '--dl-corner-radius': `${s?.desktopCornerRadius ?? 22}px`,
+    '--dl-solid-background-opacity': bgOpacity === 0 ? '0' : '1',
+    '--dl-text-opacity': String(Math.max(0.06, Math.min(1, (previewTextOpacity.value ?? s?.desktopOpacity ?? 100) / 100))),
     '--dl-font-weight': String(Math.max(100, Math.min(900, s?.desktopFontWeight ?? 600))),
     '--dl-stroke-color': s?.desktopStrokeColor || '#151515',
     '--dl-stroke-width': `${Math.max(0, Math.min(4, s?.desktopStrokeWidth ?? 0))}px`,
@@ -73,8 +103,35 @@ const rootStyle = computed<Record<string, string>>(() => {
 })
 
 function applyAppearance(settings: AppSettings): void {
+  const previous = appSettings.value
+  const old = previous?.lyrics
   appSettings.value = settings
   const s = settings.lyrics
+  if (
+    old?.desktopDirection !== s.desktopDirection ||
+    old.desktopEllipsis !== s.desktopEllipsis ||
+    old.desktopFontWeight !== s.desktopFontWeight ||
+    old.desktopBoldSyllable !== s.desktopBoldSyllable ||
+    old.desktopBoldLine !== s.desktopBoldLine ||
+    old.desktopBoldExtended !== s.desktopBoldExtended ||
+    old.desktopMode !== s.desktopMode
+  ) void nextTick(lyric.relayout)
+  if (
+    old &&
+    old.desktopColorNormal === s.desktopColorNormal &&
+    old.desktopColorActive === s.desktopColorActive &&
+    (old.desktopFont || old.font) === (s.desktopFont || s.font) &&
+    old.desktopFontSize === s.desktopFontSize &&
+    old.desktopLineGap === s.desktopLineGap &&
+    old.desktopAlign === s.desktopAlign &&
+    old.desktopScrollAlign === s.desktopScrollAlign &&
+    old.desktopDelayScroll === s.desktopDelayScroll &&
+    old.desktopZoomActive === s.desktopZoomActive &&
+    old.showTranslation === s.showTranslation &&
+    old.showRomanization === s.showRomanization &&
+    previous?.behavior.showAnimation === settings.behavior.showAnimation &&
+    old.desktopMode === s.desktopMode
+  ) return
   lyric.setColors(s.desktopColorNormal || '#F5F5F2', s.desktopColorActive || '#E8C083')
   lyric.setFontFamily(s.desktopFont || s.font)
   lyric.setPresentation({
@@ -83,37 +140,41 @@ function applyAppearance(settings: AppSettings): void {
     align: s.desktopAlign,
     scrollAlign: s.desktopScrollAlign,
     delayScroll: s.desktopDelayScroll,
-    zoomActive: s.desktopZoomActive
+    zoomActive: s.desktopZoomActive,
+    motion: settings.behavior.showAnimation
   })
   lyric.setAnnotationVisible({
     translation: s.showTranslation,
     romanization: s.showRomanization
   })
-  requestAnimationFrame(() => lyric.relayout())
 }
 
 async function apply(state: DesktopLyricState): Promise<void> {
+  if (!windowVisible.value || state.windowVisible === false) return
   const receivedAt = performance.now()
   title.value = state.title
   playing.value = state.playing
+  coverColors.value = state.coverColors
   currentTime.value = state.currentTime
   spectrum.value = state.spectrum ?? []
   cover.value = state.cover ?? ''
   duration.value = state.duration ?? 0
   liked.value = state.liked ?? false
   item.value = state.item ?? null
-  const key = `${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
+  const key = `${state.ttml ?? ''}\0${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
   if (key !== lastLyricKey) {
     lastLyricKey = key
-    if (state.hasLyric && state.lyric) {
+    if (state.hasLyric && (state.lyric || state.ttml?.trim())) {
       hasLyric.value = true
       await nextTick()
-      lyric.loadLyric(state.lyric, state.translate, state.roman, {
-        name: state.musicName,
-        singer: state.musicSinger
-      })
-      await nextTick()
-      requestAnimationFrame(() => lyric.relayout())
+      if (lastLyricKey !== key) return
+      hasLyric.value = lyric.loadLyric(
+        state.lyric,
+        state.translate,
+        state.roman,
+        { name: state.musicName, singer: state.musicSinger },
+        state.ttml
+      )
     } else {
       lyric.clear()
       hasLyric.value = false
@@ -137,20 +198,77 @@ async function apply(state: DesktopLyricState): Promise<void> {
   lastStateAt = receivedAt
 }
 
+function applyVisibility(visible: boolean): void {
+  windowVisible.value = visible
+  if (visible) return
+  lyric.clear()
+  hasLyric.value = false
+  lastLyricKey = undefined
+  lastStateAt = 0
+}
+
 let stateUnsub: (() => void) | null = null
 let settingsUnsub: (() => void) | null = null
+let previewUnsub: (() => void) | null = null
+let visibilityUnsub: (() => void) | undefined
 
 onMounted(async () => {
   host.value?.appendChild(lyric.element.value)
   stateUnsub = window.api.desktopLyric.onState(apply)
-  applyAppearance(await window.api.settings.get())
+  visibilityUnsub = window.api.desktopLyric.onVisibility?.(applyVisibility)
+  previewUnsub = window.api.desktopLyric.onPreviewOpacity((value, target) => {
+    if (target === 'text') previewTextOpacity.value = value
+    else previewOpacity.value = value
+  })
   settingsUnsub = window.api.settings.onChange(applyAppearance)
+  const initial = await window.api.settings.get()
+  if (!appSettings.value) applyAppearance(initial)
 })
 
 onUnmounted(() => {
+  finishResize()
   stateUnsub?.()
   settingsUnsub?.()
+  previewUnsub?.()
+  visibilityUnsub?.()
 })
+
+function startResize(event: PointerEvent): void {
+  if (event.button !== 0 || !event.isPrimary || locked.value || resizePointer) return
+  event.preventDefault()
+  const grip = event.currentTarget as HTMLElement
+  grip.setPointerCapture(event.pointerId)
+  resizePointer = { id: event.pointerId, x: event.screenX, y: event.screenY, dx: 0, dy: 0 }
+  resizing.value = true
+  window.api.desktopLyric.resize?.('start', 0, 0)
+}
+
+function moveResize(event: PointerEvent): void {
+  const pointer = resizePointer
+  if (pointer?.id !== event.pointerId) return
+  pointer.dx = event.screenX - pointer.x
+  pointer.dy = event.screenY - pointer.y
+  if (resizeFrame) return
+  resizeFrame = requestAnimationFrame(() => {
+    resizeFrame = 0
+    window.api.desktopLyric.resize?.('move', pointer.dx, pointer.dy)
+  })
+}
+
+function finishResize(event?: PointerEvent): void {
+  const pointer = resizePointer
+  if (!pointer || (event && pointer.id !== event.pointerId)) return
+  cancelAnimationFrame(resizeFrame)
+  resizeFrame = 0
+  resizePointer = null
+  resizing.value = false
+  const completed = event?.type === 'pointerup'
+  window.api.desktopLyric.resize?.(
+    'end',
+    completed ? event.screenX - pointer.x : pointer.dx,
+    completed ? event.screenY - pointer.y : pointer.dy
+  )
+}
 
 function updateLyrics(patch: Partial<AppSettings['lyrics']>): void {
   void window.api.settings.set({ lyrics: patch })
@@ -198,7 +316,20 @@ function formatTime(value: number): string {
 </script>
 
 <template>
-  <div class="dl-root" :class="rootClasses" :style="rootStyle">
+  <div
+    class="dl-root desktop-lyric-surface"
+    :class="rootClasses"
+    :style="rootStyle"
+    :data-aurora="auroraMode"
+  >
+    <AuroraCurrents
+      v-if="auroraMode !== 'off'"
+      floating
+      :static-scene="auroraMode === 'static' || !auroraMotion"
+      :paused="!playing || !windowVisible"
+      :appearance="appSettings?.appearance"
+      :fps="appSettings?.behavior.themeFps"
+    />
     <div v-if="!locked" class="dl-toolbar">
       <div class="dl-drag">
         <span class="dl-caption">{{ title || '坤音neo · 桌面歌词' }}</span>
@@ -277,24 +408,40 @@ function formatTime(value: number): string {
         :style="{ '--bar-level': String(Math.max(0, Math.min(1, spectrum[i - 1] ?? 0))) }"
       />
     </div>
+    <div
+      v-if="canResize && !locked"
+      class="dl-resize"
+      title="调整桌面歌词窗口大小"
+      aria-hidden="true"
+      @pointerdown="startResize"
+      @pointermove="moveResize"
+      @pointerup="finishResize"
+      @pointercancel="finishResize"
+      @lostpointercapture="finishResize"
+    />
   </div>
 </template>
 
 <style scoped>
 .dl-root {
+  --dl-lyric-top: 0px;
+  --dl-scroll-anchor: 0.5;
+  --dl-focus-y: calc(var(--dl-lyric-top) + (100% - var(--dl-lyric-top)) * var(--dl-scroll-anchor));
   position: relative;
   width: 100%;
   height: 100%;
   color: #fff;
-  border-radius: 10px;
   overflow: hidden;
-  backdrop-filter: blur(10px) saturate(1.08);
   opacity: 1;
   transition: opacity 0.28s ease;
 }
-.dl-root.locked {
-  border-radius: 0;
-  backdrop-filter: none;
+.dl-root.top-anchor {
+  --dl-scroll-anchor: 0.24;
+}
+.dl-root.combined {
+  --dl-track-top: clamp(26px, calc(50vh - 30px), 34px);
+  --dl-track-size: clamp(36px, calc(100vh - 100px), 52px);
+  --dl-lyric-top: calc(var(--dl-track-top) + var(--dl-track-size) + 6px);
 }
 .dl-root.pause-hidden {
   opacity: 0.04;
@@ -304,6 +451,35 @@ function formatTime(value: number): string {
 }
 .dl-root.hover-hide:hover {
   opacity: 0.06;
+}
+.dl-root:not(.locked):is(.resizing, :has(.dl-resize:hover)) {
+  opacity: 1;
+}
+.dl-resize {
+  position: absolute;
+  z-index: 11;
+  inset: auto 5px 5px auto;
+  width: 26px;
+  height: 26px;
+  cursor: nwse-resize;
+  touch-action: none;
+  -webkit-app-region: no-drag;
+}
+.dl-resize::after {
+  content: '';
+  position: absolute;
+  inset: auto 7px 7px auto;
+  width: 10px;
+  height: 10px;
+  border: solid rgb(255 255 255 / 70%);
+  border-width: 0 2px 2px 0;
+  border-end-end-radius: 3px;
+  opacity: 0;
+  pointer-events: none;
+}
+.dl-root:hover .dl-resize::after,
+.dl-root.resizing .dl-resize::after {
+  opacity: 1;
 }
 
 .dl-toolbar {
@@ -320,6 +496,14 @@ function formatTime(value: number): string {
   transition:
     opacity 0.18s ease,
     transform 0.18s ease;
+}
+.dl-root.combined .dl-toolbar {
+  height: var(--dl-track-top);
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, calc(var(--dl-background-opacity) * 0.38)),
+    transparent
+  );
 }
 .dl-root:hover .dl-toolbar {
   opacity: 1;
@@ -355,16 +539,16 @@ function formatTime(value: number): string {
   z-index: 3;
   left: 14px;
   right: 14px;
-  top: 34px;
+  top: var(--dl-track-top);
   display: flex;
   align-items: center;
   gap: 10px;
   pointer-events: none;
 }
 .dl-cover-wrap {
-  width: 52px;
-  height: 52px;
-  flex: 0 0 52px;
+  width: var(--dl-track-size);
+  height: var(--dl-track-size);
+  flex: 0 0 var(--dl-track-size);
   display: grid;
   place-items: center;
   overflow: hidden;
@@ -374,7 +558,7 @@ function formatTime(value: number): string {
   background: rgba(255, 255, 255, 0.08);
 }
 .dl-cover { width: 100%; height: 100%; object-fit: cover; }
-.dl-track-meta { min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.dl-track-meta { min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.1; }
 .dl-track-title, .dl-track-artist, .dl-track-time { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dl-track-title { max-width: 260px; font-size: 13px; }
 .dl-track-artist, .dl-track-time { color: rgba(255, 255, 255, 0.62); font-size: 10px; }
@@ -426,31 +610,12 @@ function formatTime(value: number): string {
 .dl-lyric {
   position: absolute;
   z-index: 1;
-  inset: 0;
+  inset: var(--dl-lyric-top) 0 0;
   min-width: 0;
   min-height: 0;
+  overflow: clip;
   opacity: var(--dl-text-opacity, 1);
   transition: opacity 0.2s ease;
-}
-.dl-root.combined .dl-lyric {
-  top: 92px;
-}
-.dl-root.combined .dl-placeholder {
-  top: 92px;
-}
-.dl-root.gradient-bar::before {
-  content: '';
-  position: absolute;
-  z-index: 0;
-    inset: 16% 0;
-  background: linear-gradient(
-    90deg,
-    transparent 0%,
-    rgba(0, 0, 0, var(--dl-gradient-opacity, 0.52)) var(--dl-gradient-edge, 14%),
-    rgba(0, 0, 0, var(--dl-gradient-opacity, 0.52)) calc(100% - var(--dl-gradient-edge, 14%)),
-    transparent 100%
-  );
-  pointer-events: none;
 }
 .dl-lyric :deep([data-role='line-normal-text']),
 .dl-lyric :deep([data-role='line-normal-annotation']),
@@ -459,19 +624,27 @@ function formatTime(value: number): string {
   -webkit-text-stroke: var(--dl-stroke-width, 0) var(--dl-stroke-color, #151515);
   paint-order: stroke fill;
 }
-.dl-root.text-shadow .dl-lyric :deep([data-role='line-normal-text']),
-.dl-root.text-shadow .dl-lyric :deep([data-role='line-normal-annotation']),
-.dl-root.text-shadow .dl-lyric :deep([data-role='line-normal-text-word-roman']) {
-  text-shadow: var(--dl-shadow-x, 0px) var(--dl-shadow-y, 2px)
-    var(--dl-shadow-blur, 6px) rgba(0, 0, 0, var(--dl-shadow-opacity, 0.72));
+.dl-root.text-shadow .dl-lyric :deep(
+  [data-role='line'][active] :is([data-role='line-normal-text'], [data-role='line-normal-annotation'])
+),
+.dl-root.text-shadow .dl-placeholder {
+  text-shadow: var(--dl-text-shadow);
+}
+.dl-lyric :deep([data-role='line']:not([active]) [data-role='line-normal-text']),
+.dl-lyric :deep([data-role='line-normal-annotation']),
+.dl-lyric :deep([data-role='line-normal-text-word-roman']) {
+  -webkit-text-stroke-width: calc(var(--dl-stroke-width, 0) * 0.4);
+}
+.dl-root.text-shadow .dl-lyric :deep([data-role='line'][active] [data-role='line-normal-text']:first-child) {
+  text-shadow: var(--dl-focus-shadow);
 }
 .dl-lyric.hidden {
   visibility: hidden;
   pointer-events: none;
 }
 .dl-lyric :deep([data-role='line-normal']) {
-  row-gap: 10px !important;
-  max-width: calc(100vw - 36px);
+  row-gap: clamp(3px, 0.18em, 8px);
+  max-width: 100%;
 }
 .dl-lyric :deep([data-role='line-normal-text-word-roman']) {
   white-space: nowrap;
@@ -509,14 +682,15 @@ function formatTime(value: number): string {
   text-overflow: ellipsis;
 }
 .direction-vertical .dl-lyric :deep([data-role='line-normal']) {
-  max-height: calc(100vh - 28px);
+  max-height: calc(100vh - var(--dl-lyric-top) - 12px);
   writing-mode: vertical-rl;
   text-orientation: mixed;
 }
 
 .dl-placeholder {
   position: absolute;
-  inset: 0;
+  z-index: 1;
+  inset: var(--dl-lyric-top) 0 0;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -566,11 +740,17 @@ function formatTime(value: number): string {
   .dl-root,
   .dl-toolbar,
   .dl-btn,
-  .dl-lyric {
+  .dl-lyric,
+  .dl-lyric :deep([data-role='line']) {
     transition: none;
   }
   .dl-visualizer i {
     transition: none;
   }
+}
+.dl-root.motion-off,
+.dl-root.motion-off :is(.dl-toolbar, .dl-btn, .dl-lyric, .dl-visualizer i),
+.dl-root.motion-off .dl-lyric :deep([data-role='line']) {
+  transition: none;
 }
 </style>

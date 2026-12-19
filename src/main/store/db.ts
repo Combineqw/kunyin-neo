@@ -12,6 +12,7 @@
  */
 import Database from 'better-sqlite3'
 import { appDataPath } from '../core/paths'
+import { migrateZeroIdKugouSong } from './song-storage'
 
 // —— 表名 / 列名（对齐 Android MusicDatabase 常量）——
 export const TABLE_SONGS = 'songs'
@@ -61,6 +62,8 @@ function createSchema(d: Database.Database): void {
       position INTEGER NOT NULL DEFAULT 0,
       PRIMARY KEY(playlist_id, song_id, source)
     );
+    CREATE INDEX IF NOT EXISTS idx_playlist_songs_order ON ${TABLE_PLAYLIST_SONGS}
+      (playlist_id, position, song_id, source);
 
     CREATE TABLE IF NOT EXISTS ${TABLE_SONG_REDIRECTS} (
       song_id INTEGER NOT NULL,
@@ -152,6 +155,9 @@ export function getDb(): Database.Database {
   }
   d.pragma('journal_mode = WAL')
   d.pragma('foreign_keys = ON')
+  d.function('kunyin_lower', { deterministic: true }, (value: unknown) =>
+    typeof value === 'string' ? value.toLowerCase() : ''
+  )
 
   createSchema(d)
   const current = (d.pragma('user_version', { simple: true }) as number) ?? 0
@@ -161,6 +167,7 @@ export function getDb(): Database.Database {
     d.pragma(`user_version = ${SCHEMA_VERSION}`)
   }
   seedSystemPlaylists(d)
+  migrateZeroIdKugouSong(d)
 
   db = d
   return db

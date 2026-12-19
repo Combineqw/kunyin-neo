@@ -27,6 +27,10 @@ export interface ProviderCredentials {
   [key: string]: unknown
 }
 
+export interface ProviderSearchOptions {
+  throwOnError?: boolean
+}
+
 export abstract class BaseProvider {
   abstract readonly source: MusicSource
   abstract readonly displayName: string
@@ -35,22 +39,33 @@ export abstract class BaseProvider {
   credentials: ProviderCredentials | null = null
 
   // —— 搜索 ——
-  abstract search(keyword: string, page?: number, size?: number): Promise<MusicListResult>
+  abstract search(
+    keyword: string,
+    page?: number,
+    size?: number,
+    options?: ProviderSearchOptions
+  ): Promise<MusicListResult>
   async getHotSearch(): Promise<string[]> {
     return []
   }
   async getSearchTip(_keyword: string): Promise<string[]> {
     return []
   }
-  async searchAlbum(_keyword: string, _page?: number, _size?: number): Promise<AlbumSearchResult> {
-    return this.emptyPage()
+  async searchAlbum(
+    _keyword: string,
+    page = 0,
+    size = 20,
+    _options?: ProviderSearchOptions
+  ): Promise<AlbumSearchResult> {
+    return this.emptyPage(page, size)
   }
   async searchArtist(
     _keyword: string,
-    _page?: number,
-    _size?: number
+    page = 0,
+    size = 20,
+    _options?: ProviderSearchOptions
   ): Promise<ArtistSearchResult> {
-    return this.emptyPage()
+    return this.emptyPage(page, size)
   }
   async searchPlaylist(
     _keyword: string,
@@ -129,6 +144,26 @@ export abstract class BaseProvider {
   }
 
   // —— helpers ——
+  protected failedSongSearch(
+    page: number,
+    size: number,
+    options?: ProviderSearchOptions
+  ): MusicListResult {
+    if (options?.throwOnError) throw new Error(`${this.displayName} 暂时无法搜索歌曲，请稍后重试`)
+    return this.emptyList(page, size)
+  }
+
+  protected failedCatalogSearch(
+    kind: '专辑' | '歌手',
+    page: number,
+    size: number,
+    options?: ProviderSearchOptions
+  ): ReturnType<BaseProvider['emptyPage']> {
+    if (options?.throwOnError)
+      throw new Error(`${this.displayName} 暂时无法搜索${kind}，请稍后重试`)
+    return this.emptyPage(page, size)
+  }
+
   protected emptyList(page = 0, size = 20): MusicListResult {
     return { source: this.source, hasNext: false, page, size, result: [] }
   }

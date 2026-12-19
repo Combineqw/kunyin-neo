@@ -20,6 +20,7 @@ import {
 } from '@common'
 import { handle } from '../helpers'
 import { getProvider } from '../../providers'
+import { searchWithRegionalFallback } from '../../providers/regionalSearch'
 
 function emptyList(source: MusicSource, page: number, size: number): MusicListResult {
   return { source, hasNext: false, page, size, result: [] }
@@ -119,9 +120,14 @@ export function registerDiscoverHandlers(): void {
       keyword: string,
       page: number = 0,
       size: number = 20
-    ): Promise<AlbumSearchResult> =>
-      getProvider(source)?.searchAlbum(keyword, page, size) ??
-      Promise.resolve(emptyPage<AlbumInfoResult>(source, page, size))
+    ): Promise<AlbumSearchResult> => {
+      const provider = getProvider(source)
+      return provider
+        ? searchWithRegionalFallback(keyword, page, (query) =>
+            provider.searchAlbum(query, page, size, { throwOnError: true })
+          )
+        : Promise.resolve(emptyPage<AlbumInfoResult>(source, page, size))
+    }
   )
   handle(
     IpcChannels.DISCOVER_SEARCH_ARTIST,
@@ -130,9 +136,14 @@ export function registerDiscoverHandlers(): void {
       keyword: string,
       page: number = 0,
       size: number = 20
-    ): Promise<ArtistSearchResult> =>
-      getProvider(source)?.searchArtist(keyword, page, size) ??
-      Promise.resolve(emptyPage<ArtistInfoResult>(source, page, size))
+    ): Promise<ArtistSearchResult> => {
+      const provider = getProvider(source)
+      return provider
+        ? searchWithRegionalFallback(keyword, page, (query) =>
+            provider.searchArtist(query, page, size, { throwOnError: true })
+          )
+        : Promise.resolve(emptyPage<ArtistInfoResult>(source, page, size))
+    }
   )
   handle(
     IpcChannels.DISCOVER_SEARCH_PLAYLIST,

@@ -169,7 +169,8 @@ pub fn write_json_atomic(path: &Path, value: &Value) -> Result<()> {
         let mut file = std::fs::File::create(&tmp).map_err(|e| AuroraError::settings(&tmp, e))?;
         file.write_all(text.as_bytes())
             .map_err(|e| AuroraError::settings(&tmp, e))?;
-        file.sync_all().map_err(|e| AuroraError::settings(&tmp, e))?;
+        file.sync_all()
+            .map_err(|e| AuroraError::settings(&tmp, e))?;
     }
 
     std::fs::rename(&tmp, path).map_err(|e| AuroraError::settings(path, e))?;
@@ -238,10 +239,8 @@ mod tests {
     use serde_json::json;
 
     fn sandbox(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aurora-settings-io-{}-{name}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aurora-settings-io-{}-{name}", std::process::id()));
         std::fs::create_dir_all(&dir).expect("sandbox");
         dir
     }

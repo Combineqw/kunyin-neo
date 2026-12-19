@@ -2,6 +2,7 @@ import { onUnmounted, shallowRef, type ShallowRef } from 'vue'
 import { Lyric, ParserPipeline } from 'music-lyric-kit'
 import { BaseLyricPlayer, DomLyricPlayer, DomLyricPlayerConfig } from 'music-lyric-player'
 import { realignByIndex } from './lyricAlign'
+import { parseItunesTtml } from './parseItunesTtml'
 import {
   attachWordRomans,
   hasSyllableTags,
@@ -103,8 +104,9 @@ export function useLyricPlayer(): {
     original: string,
     translate?: string,
     roman?: string,
-    musicInfo?: { name?: string; singer?: string[] }
-  ) => void
+    musicInfo?: { name?: string; singer?: string[] },
+    ttml?: string
+  ) => boolean
   clear: () => void
   play: (ms?: number) => void
   pause: () => void
@@ -125,12 +127,14 @@ export function useLyricPlayer(): {
     scrollAlign: 'top' | 'center'
     delayScroll: boolean
     zoomActive: boolean
+    motion: boolean
   }) => void
   setAnnotationVisible: (opts: { translation?: boolean; romanization?: boolean }) => void
   /** 宿主从 hidden→可见后调用，强制按真实尺寸重排（避免行高测成 0 叠在一起） */
   relayout: () => void
   /** 歌词引擎当前是否在推进播放（与宿主音频播放状态解耦；桌面歌词据此判断是否需重新 play） */
   playing: ShallowRef<boolean>
+  hasTtmlTranslation: ShallowRef<boolean>
 } {
   const base = new BaseLyricPlayer()
   const dom = new DomLyricPlayer(base)
@@ -144,9 +148,8 @@ export function useLyricPlayer(): {
       align: 'left'
     },
     effect: {
-      // 引擎默认对非激活行做距离渐变高斯模糊（max 4.5px），
-      // 整页看起来虚焦、亮底下更糊；关掉，非激活行只做透明度分层
-      blur: { enabled: false }
+      // The layout clears the filter on active rows and while scrolling.
+      blur: { enabled: true, min: 0.8, max: 2.4 }
     },
     line: {
       normal: {
@@ -205,14 +208,14 @@ export function useLyricPlayer(): {
             style: {
               normal: { color: normal },
               active: { color: active },
-              played: { color: active }
+              played: { color: normal }
             }
           },
           annotation: {
             base: {
               style: {
                 normal: { color: normal, opacity: 0.42 },
-                active: { color: active, opacity: 0.62 },
+              active: { color: normal, opacity: 0.62 },
                 played: { color: normal, opacity: 0.32 }
               }
             }
@@ -242,7 +245,7 @@ export function useLyricPlayer(): {
     })
   }
 
-  /** 桌面歌词等紧凑宿主可动态覆盖排版，但不替换逐字动画驱动。 */
+  /** 桌面歌词窗口使用自己的排版，继续复用逐字动画驱动。 */
   function setPresentation(opts: {
     fontSize: number
     gap: number
@@ -250,13 +253,24 @@ export function useLyricPlayer(): {
     scrollAlign: 'top' | 'center'
     delayScroll: boolean
     zoomActive: boolean
+    motion: boolean
   }): void {
     dom.config.merge({
+      container: {
+        padding: '0px 20px',
+        fade: {
+          top: opts.scrollAlign === 'top' ? '9%' : '15%',
+          bottom: '17%'
+        }
+      },
       layout: {
         align: opts.align,
         gap: Math.max(0, opts.gap)
       },
       effect: {
+        focusRange: 1.45,
+        peripheralOpacity: 0.32,
+        blur: { enabled: true, min: 0.3, max: 3.6 },
         scale: {
           enabled: opts.zoomActive,
           min: 0.92,
@@ -265,18 +279,24 @@ export function useLyricPlayer(): {
       },
       scroll: {
         anchor: opts.scrollAlign === 'top' ? 24 : 50,
+        anchorMainText: opts.scrollAlign === 'center',
         animation: {
           mode: DomLyricPlayerConfig.Scroll.Animation.Mode.Smooth,
-          duration: opts.delayScroll ? 620 : 360,
-          easing: opts.delayScroll ? 'cubic-bezier(0.22, 1, 0.36, 1)' : 'ease',
-          smooth: { delay: opts.delayScroll ? 100 : 0 }
+          duration: opts.motion ? (opts.delayScroll ? 520 : 360) : 0,
+          easing: 'cubic-bezier(0.2, 0.75, 0.26, 1)',
+          smooth: { delay: opts.motion && opts.delayScroll ? 40 : 0 }
         }
       },
       line: {
         normal: {
           base: {
-            font: { size: Math.max(10, Math.min(80, Math.round(opts.fontSize))) }
-          }
+            font: { size: Math.max(10, Math.min(80, Math.round(opts.fontSize))) },
+            style: {
+              normal: { opacity: 0.88 },
+              played: { opacity: 0.8 }
+            }
+          },
+          annotation: { base: { style: { active: { opacity: 0.74 } } } }
         }
       }
     })
@@ -317,6 +337,7 @@ export function useLyricPlayer(): {
    * playing 可靠：歌词异步拉取期间的中间态（hasLyric=false 但 playing=true）不会误判。
    */
   const playing = shallowRef(false)
+  const hasTtmlTranslation = shallowRef(false)
   const onEnginePlay = (): void => {
     playing.value = true
   }
@@ -327,35 +348,40 @@ export function useLyricPlayer(): {
   base.event.add('pause', onEnginePause)
 
   function clear(): void {
+    hasTtmlTranslation.value = false
     base.updateLyric(Lyric.Parsed.makeParsedInfo())
   }
 
-  /**
-   * 强制容器 reflow，促使 ResizeObserver 重新测量行高并排版。
-   * 宿主曾用 display:none / 尺寸为 0 时测到的高度需要在可见后刷新。
-   */
   function relayout(): void {
-    const root = dom.element
-    const container = (root.querySelector('[data-role="container"]') as HTMLElement | null) ?? root
-    const prev = container.style.minHeight
-    container.style.minHeight = `${Math.max(container.clientHeight, 1)}px`
-    void container.offsetHeight
-    container.style.minHeight = prev
+    dom.refreshLayout()
   }
 
   /**
-   * 喂增强 LRC（主 + 翻译 + 音译），跑完整 transform 管线后渲染。
+   * 优先渲染原始 TTML，必要时解析增强 LRC（主 + 翻译 + 音译）。
    * @param roman 行级或逐字音译；若含时间标签会自动拆成行级 + 逐字挂接
    */
   function loadLyric(
     original: string,
     translate = '',
     roman = '',
-    musicInfo?: { name?: string; singer?: string[] }
-  ): void {
+    musicInfo?: { name?: string; singer?: string[] },
+    ttml = ''
+  ): boolean {
+    hasTtmlTranslation.value = false
+    if (ttml.trim()) {
+      const result = parseItunesTtml(ttml, musicInfo)
+      if (result) {
+        hasTtmlTranslation.value = result.lines.some(
+          (line) =>
+            Lyric.Parsed.isParsedLineNormal(line) && !!Lyric.Parsed.getParsedLineTranslation(line)
+        )
+        base.updateLyric(result)
+        return true
+      }
+    }
     if (!original.trim()) {
       clear()
-      return
+      return false
     }
     try {
       // 去掉 AI 音译声明等元信息行，避免当成唱词/翻译糊在标题上
@@ -410,9 +436,11 @@ export function useLyricPlayer(): {
       // 不要拼回主词——拼接会让和声词排进主词时间轴末尾，时序全错。
 
       base.updateLyric(result)
+      return true
     } catch (e) {
       console.error('[lyric] 解析失败', e)
       clear()
+      return false
     }
   }
 
@@ -468,6 +496,7 @@ export function useLyricPlayer(): {
     setPresentation,
     setAnnotationVisible,
     relayout,
+    hasTtmlTranslation,
     playing
   }
 }

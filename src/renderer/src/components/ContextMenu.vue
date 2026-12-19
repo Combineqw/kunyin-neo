@@ -108,7 +108,7 @@ onBeforeUnmount(() => {
       <!-- 二级子菜单 -->
       <div
         v-if="openKey"
-        class="ctx-menu ctx-sub"
+        class="ctx-menu ctx-sub surface-enter"
         :style="{ top: subTop + 'px' }"
         @mouseleave="openKey = null"
       >
@@ -143,10 +143,16 @@ onBeforeUnmount(() => {
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.16);
   backdrop-filter: blur(12px) saturate(1.1);
 }
+html.aurora-tonal .ctx-menu {
+  background: var(--glass-thick-background);
+  backdrop-filter: none;
+}
 .ctx-sub {
   position: absolute;
   left: calc(100% - 4px);
   min-width: 150px;
+  --surface-enter-x: -3px;
+  --surface-enter-y: 0;
 }
 .ctx-row {
   display: flex;
@@ -199,5 +205,18 @@ onBeforeUnmount(() => {
   height: 1px;
   margin: 4px 8px;
   background: var(--color-primary-light-100-alpha-700);
+}
+html[data-theme='aurora_polar_night'] .ctx-menu {
+  border-color: var(--glass-border);
+  box-shadow: 0 8px 24px rgb(0 0 0 / 34%);
+}
+html[data-theme='aurora_polar_night'] .ctx-divider {
+  background: var(--color-border);
+}
+html[data-theme='aurora_polar_night'] .ctx-divider::after {
+  content: none;
+}
+html[data-theme='aurora_polar_night'] .ctx-row.danger {
+  color: #f59a9e;
 }
 </style>

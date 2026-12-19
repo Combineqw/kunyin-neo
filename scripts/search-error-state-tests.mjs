@@ -128,7 +128,7 @@ check('L-1 search() 用 catch 接住单音源检索失败，不再只有 try/fin
 check('L-1 失败原因落到 searchError，而不是被吞掉或写进结果数组', () => {
   const catchBlock = blockAt(searchBody, searchBody.indexOf('catch ('), 'catch')
   assert.match(catchBlock, /searchError\.value\s*=\s*errorMessage\(error\)/)
-  for (const name of ['results', 'playlistResults', 'albumResults', 'artistResults']) {
+  for (const name of ['results', 'playlistDirectories', 'albumResults', 'artistResults']) {
     assert.doesNotMatch(catchBlock, new RegExp(name + '\.value\s*='), '失败不能伪造空结果: ' + name)
   }
 })
@@ -156,20 +156,23 @@ check('L-3 store 对外导出 searchError（视图才能读到）', () => {
 })
 
 // ---------------------------------------------------------------- L-4 视图区分「失败」与「无结果」
-check('L-4 单音源四个结果区的空态都加了 !searchError 守卫', () => {
+check('L-4 单音源结果区与歌单目录分别守卫空态', () => {
   const empties = [...view.matchAll(/<div v-else-if="keyword[^"]*" class="empty">([^<]*)<\/div>/g)]
-  assert.strictEqual(empties.length, 4, '单曲/歌单/专辑/歌手四处空态都必须存在，实际 ' + empties.length)
+  assert.strictEqual(empties.length, 3, '单曲/专辑/歌手三处空态都必须存在，实际 ' + empties.length)
   for (const [, label] of empties) {
     assert.ok(label.includes('未找到'), '空态文案应保持「未找到」: ' + label)
   }
+  const directoryError = view.indexOf('v-if="playlistDirectories[platform]?.error"')
+  const directoryEmpty = view.indexOf('v-else-if="!playlistDirectories[platform]?.busy')
+  assert.ok(directoryError >= 0 && directoryEmpty > directoryError)
   const guarded = [...view.matchAll(/<div v-else-if="keyword && !searchError" class="empty">/g)]
-  assert.strictEqual(guarded.length, 4, '四处空态都必须排除错误态，实际守卫 ' + guarded.length)
+  assert.strictEqual(guarded.length, 3, '三处空态都必须排除错误态，实际守卫 ' + guarded.length)
 })
 
 check('L-4 错误横幅显示原因并提供重试，且不在聚合模式下重复出现', () => {
   assert.match(view, /<div v-if="!aggregateMode && searchError && !loading" class="search-error">/)
   assert.match(view, /<p class="source-message error">\{\{ searchError \}\}<\/p>/, '复用既有错误样式')
-  assert.match(view, /@click="void searchStore\.search\(\)">重试</)
+  assert.match(view, /@click="void searchStore\.retrySearch\(\)">重试</)
   const aggregateErrorsAt = view.indexOf('aggregateErrors[platform]')
   const bannerAt = view.indexOf('class="search-error"')
   assert.ok(aggregateErrorsAt > bannerAt, '聚合模式错误仍由 aggregateErrors 逐音源渲染，横幅只服务单音源')
@@ -207,6 +210,16 @@ check('L-6 抽出的横幅显隐表达式：错误消失或进入 loading 后横
   assert.strictEqual(banner(true, 'boom', false), false, '聚合模式交给 aggregateErrors，不重复显示')
   assert.strictEqual(banner(false, '', false), false, '无错误 → 不显示')
   assert.strictEqual(banner(false, 'boom', true), false, '加载中先收起，避免与骨架屏打架')
+})
+
+check('检索错误保留可读原因并去掉 Electron IPC 包装', () => {
+  const formatError = new Function('error', functionBody(source.store, 'errorMessage'))
+  const message = 'Apple Music 目录暂时无法连接，请稍后重试'
+  assert.equal(
+    formatError(new Error(`Error invoking remote method 'search:songs': Error: ${message}`)),
+    message
+  )
+  assert.equal(formatError(new Error(message)), message)
 })
 
 console.log('全部 ' + checks + ' 项搜索错误态断言通过')

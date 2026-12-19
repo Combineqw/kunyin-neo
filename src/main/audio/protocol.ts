@@ -16,7 +16,17 @@ import { createReadStream, statSync } from 'node:fs'
 import { extname } from 'node:path'
 import { Readable } from 'node:stream'
 import { createAudioDecryptor, type AudioDecryptor } from '../crypto/decryptor'
+import { onAbortSignal, watchBody, watchResponseBody } from '../net/abortable'
+import { parseContentRange, strongEtag } from '../net/contentRange'
+import { probeAv3aAudio } from './av3aProbe'
+import { PlaybackPrefetch } from './prefetch'
 import {
+  nativeAudioCencClassicMoovClear,
+  nativeAudioCencClassicRangeDecrypt,
+  nativeAudioCencClassicSamplesForRange,
+  nativeAudioCencClassicSessionClose,
+  nativeAudioCencClassicSessionCreate,
+  nativeAudioCencClassicSessionInfo,
   nativeAudioDecryptQmc2Chunk,
   nativeAudioStreamClose,
   nativeAudioStreamCreate,
@@ -26,10 +36,7 @@ import {
   nativeRemotePlaybackShadowReceiveChunk,
   nativeRemotePlaybackShadowUpdateResponse,
   nativeRemoteStreamNegotiateFormat,
-  nativeRemoteStreamPlanRange,
-  nativeStreamCacheClose,
-  nativeStreamCacheCreate,
-  nativeStreamCacheWriteChunk
+  nativeRemoteStreamPlanRange
 } from '../native/bridge-runtime.js'
 
 /**
@@ -45,7 +52,46 @@ export interface AudioStreamSpec {
   headers?: Record<string, string>
   /** 加密流的 ekey，非空时边下边解密（QQ mflac/mgg QMC2） */
   ekey?: string
+  /** 汽水 CENC AES-CTR envelope. ClearKey is retained only until the native session opens. */
+  cenc?: { keyHex: string; kidHex?: string }
   contentType?: string
+}
+
+type RegisteredAudioStreamSpec = Omit<AudioStreamSpec, 'cenc'> & {
+  cenc?: { kidHex?: string }
+}
+
+interface CencMdatRange {
+  offset: number
+  length: number
+}
+
+interface NativeCencSampleRange {
+  sampleIndex: number
+  offset: number
+  length: number
+}
+
+interface NativeCencClassicInfo {
+  sampleFormat: string
+  timeScale: number
+  sampleCount: number
+  durationTicks: number
+}
+
+interface CencProtocolSession {
+  nativeSessionId: string
+  fileSize: number
+  moovOffset: number
+  moovClear: Buffer
+  psshRanges: Array<{ offset: number; length: number }>
+  validator?: { etag?: string; lastModified?: string }
+  samplesInfo: NativeCencClassicInfo
+}
+
+interface CencRepresentationValidator {
+  etag?: string
+  lastModified?: string
 }
 
 /** 本地文件扩展名 → Content-Type（<audio> 靠它选解码器） */
@@ -141,15 +187,71 @@ export function serveLocalFile(filePath: string, range: string | null): Response
   const status = parsed ? 206 : 200
   if (parsed) headers.set('Content-Range', `bytes ${start}-${end}/${size}`)
   headers.set('Content-Length', String(end - start + 1))
-  const body = Readable.toWeb(
-    createReadStream(filePath, { start, end })
-  ) as ReadableStream<Uint8Array>
+  const file = createReadStream(filePath, { start, end })
+  const body = watchBody(Readable.toWeb(file) as ReadableStream<Uint8Array>, {
+    idleTimeout: 0,
+    onInterrupt: () => file.destroy()
+  })
   return new Response(body as BodyInit, { status, headers })
 }
 
 const SCHEME = 'kunyin'
 const MAX_ENTRIES = 64
-const registry = new Map<string, AudioStreamSpec>()
+const registry = new Map<string, RegisteredAudioStreamSpec>()
+const cencSecrets = new Map<string, string>()
+const cencSessions = new Map<string, Promise<CencProtocolSession>>()
+const MAX_CENC_MOOV_BYTES = 16 * 1024 * 1024
+const MAX_CENC_TOP_LEVEL_BOXES = 4096
+const MAX_CENC_RESPONSE_BYTES = 4 * 1024 * 1024
+const CENC_OUTPUT_CHUNK_BYTES = 256 * 1024
+let activePrefetch: { token: string; session: PlaybackPrefetch | null } | undefined
+
+function prefetchFor(token: string, spec: RegisteredAudioStreamSpec): PlaybackPrefetch | null {
+  if (activePrefetch?.token !== token) {
+    activePrefetch?.session?.close()
+    activePrefetch = {
+      token,
+      session:
+        spec.url && !spec.filePath && !spec.ekey && !spec.cenc
+          ? new PlaybackPrefetch(spec.url, (url, init) => net.fetch(url, init))
+          : null
+    }
+  }
+  return activePrefetch.session
+}
+
+const CACHE_BYPASS_HEADERS = [
+  'If-Range',
+  'If-Match',
+  'If-None-Match',
+  'If-Modified-Since',
+  'If-Unmodified-Since',
+  'Cache-Control'
+]
+
+function fromPrefetch(
+  prefetch: PlaybackPrefetch,
+  range: string | null,
+  signal: AbortSignal
+): Response | undefined {
+  const metadata = prefetch.metadata
+  if (!metadata || !range) return
+  const resolved = resolveLocalRange(range, metadata.total)
+  if (!resolved || resolved === 'unsatisfiable') return
+  const { start, end } = resolved
+  const body = prefetch.read(start, end, signal)
+  if (!body) return
+  return new Response(body as BodyInit, {
+    status: 206,
+    headers: {
+      'Access-Control-Allow-Origin': '*',
+      'Accept-Ranges': 'bytes',
+      'Content-Type': metadata.contentType,
+      'Content-Length': String(end - start + 1),
+      'Content-Range': `bytes ${start}-${end}/${metadata.total}`
+    }
+  })
+}
 
 /**
  * 等响应头的超时（ms）。只覆盖「建连 + 收到响应头」这一段，不限制后续流式传输，
@@ -166,6 +268,35 @@ const UPSTREAM_HEADER_TIMEOUT = 20_000
  */
 const UPSTREAM_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36'
+
+/** 限定到可能是 AV3A 的明文档位，使用正式播放器的网络栈与请求 UA。 */
+export function probeUnsupportedAv3a(
+  url: string,
+  source: string,
+  quality: string,
+  playbackSignal?: AbortSignal
+): Promise<boolean> | undefined {
+  if (!requiresAv3aProbe(url, source, quality)) return undefined
+  return probeAv3aAudio((headers, signal) =>
+    fetchUpstreamOnce(
+      normalizeUpstreamUrl(url),
+      { 'User-Agent': UPSTREAM_UA, ...headers },
+      playbackSignal ? AbortSignal.any([signal, playbackSignal]) : signal
+    )
+  )
+}
+
+export function requiresAv3aProbe(url: string, source: string, quality: string): boolean {
+  let parsed: URL
+  try {
+    parsed = new URL(url)
+  } catch {
+    return false
+  }
+  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false
+  const panoramic = source === 'wy' && (quality === 'atmos' || quality === 'atmos_plus')
+  return panoramic || parsed.pathname.toLowerCase().endsWith('.av3a')
+}
 
 /**
  * 快速失败且值得重试的网络错误：多见于 VPN/代理切换节点、Wi-Fi 切换的瞬间，
@@ -231,7 +362,7 @@ function httpsUpgrade(raw: string): string | null {
  *   继续在后台拉完整个文件，孤儿连接攒满连接池后新请求就发不出去；
  * - 超时只掐「等响应头」这一段，拿到响应头后立刻解除，不影响后面的流式传输——
  *   否则长音频播到一半会被掐断；
- * - once：监听器随请求对象一起回收，不必手动摘（摘了传输阶段就断不掉上游）。
+ * - 传输结束后解绑取消监听，避免在连续 Range 请求间保留旧连接。
  */
 async function fetchUpstreamOnce(
   url: string,
@@ -239,9 +370,7 @@ async function fetchUpstreamOnce(
   rendererSignal: AbortSignal
 ): Promise<Response> {
   const abort = new AbortController()
-  // 修复: AbortSignal 已取消时不会补发 abort 事件；先同步中止才能避免换歌后的孤儿上游请求。
-  if (rendererSignal.aborted) abort.abort()
-  else rendererSignal.addEventListener('abort', () => abort.abort(), { once: true })
+  const detach = onAbortSignal(rendererSignal, () => abort.abort())
   let timedOut = false
   const timer = setTimeout(() => {
     timedOut = true
@@ -249,13 +378,29 @@ async function fetchUpstreamOnce(
   }, UPSTREAM_HEADER_TIMEOUT)
   try {
     // net.fetch 走 Electron 网络栈（遵循代理/证书设置），比全局 fetch 更合适
-    return await net.fetch(url, { headers, signal: abort.signal })
+    const response = await net.fetch(url, { headers, signal: abort.signal })
+    if (!response.body) detach()
+    return watchResponseBody(response, {
+      idleTimeout: 0,
+      signal: rendererSignal,
+      onInterrupt: () => abort.abort(),
+      onSettled: detach
+    })
   } catch (e) {
+    detach()
     if (timedOut && !rendererSignal.aborted) throw new HeaderTimeoutError()
     throw e
   } finally {
     clearTimeout(timer)
   }
+}
+
+export function fetchNativeAudioRange(
+  url: string,
+  headers: Record<string, string>,
+  signal: AbortSignal
+): Promise<Response> {
+  return fetchUpstreamOnce(normalizeUpstreamUrl(url), { 'User-Agent': UPSTREAM_UA, ...headers }, signal)
 }
 
 /**
@@ -270,6 +415,340 @@ function parseRangeStart(range: string | null): number | null {
   if (!range) return 0
   const m = /^bytes=(\d+)-/.exec(range.trim())
   return m ? parseInt(m[1], 10) : null
+}
+
+function parseCencHex(value: string, label: string): Buffer {
+  if (!/^[0-9a-fA-F]{32}$/.test(value)) throw new Error(`汽水音频 ${label} 必须为 128 位十六进制`)
+  return Buffer.from(value, 'hex')
+}
+
+function readCencBoxHeader(bytes: Buffer, offset: number, fileSize: number): {
+  type: string
+  size: number
+  headerSize: number
+} {
+  if (offset < 0 || offset + 8 > fileSize || bytes.length < 8) {
+    throw new Error('CENC MP4 box header truncated')
+  }
+  const size32 = bytes.readUInt32BE(0)
+  const type = bytes.toString('ascii', 4, 8)
+  let size: number
+  let headerSize = 8
+  if (size32 === 1) {
+    if (bytes.length < 16) throw new Error('CENC MP4 extended box header truncated')
+    const wideSize = bytes.readBigUInt64BE(8)
+    if (wideSize > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('CENC MP4 box is too large')
+    size = Number(wideSize)
+    headerSize = 16
+  } else if (size32 === 0) {
+    size = fileSize - offset
+  } else {
+    size = size32
+  }
+  if (size < headerSize || !Number.isSafeInteger(offset + size) || offset + size > fileSize) {
+    throw new Error('CENC MP4 box size is invalid')
+  }
+  return { type, size, headerSize }
+}
+
+async function fetchCencRange(
+  spec: RegisteredAudioStreamSpec,
+  start: number,
+  end: number,
+  signal: AbortSignal,
+  expectedTotal?: number,
+  validator?: CencRepresentationValidator
+): Promise<{ bytes: Buffer; total: number; validator?: CencRepresentationValidator }> {
+  if (
+    !spec.url ||
+    !Number.isSafeInteger(start) ||
+    !Number.isSafeInteger(end) ||
+    start < 0 ||
+    end < start ||
+    end - start + 1 > MAX_CENC_MOOV_BYTES
+  ) {
+    throw new Error('CENC 音频范围无效')
+  }
+  const headers: Record<string, string> = {
+    'User-Agent': UPSTREAM_UA,
+    ...(spec.headers ?? {}),
+    Range: `bytes=${start}-${end}`
+  }
+  if (validator?.etag) headers['If-Range'] = validator.etag
+  else if (validator?.lastModified) headers['If-Range'] = validator.lastModified
+  const response = await fetchUpstreamOnce(normalizeUpstreamUrl(spec.url), headers, signal)
+  if (response.status !== 206 || !response.body) {
+    void response.body?.cancel().catch(() => {})
+    throw new Error('汽水音频服务器未提供有效的字节范围')
+  }
+  const segment = parseContentRange(response.headers.get('content-range'))
+  if (
+    !segment ||
+    segment.start !== start ||
+    segment.end !== end ||
+    (expectedTotal !== undefined && segment.total !== expectedTotal)
+  ) {
+    void response.body.cancel().catch(() => {})
+    throw new Error('汽水音频返回了不匹配的字节范围')
+  }
+  const responseEtag = response.headers.get('etag')
+  const responseLastModified = response.headers.get('last-modified')
+  if (
+    (validator?.etag && responseEtag !== validator.etag) ||
+    (validator?.lastModified && responseLastModified !== validator.lastModified)
+  ) {
+    void response.body.cancel().catch(() => {})
+    throw new Error('汽水音频在 Range 读取期间发生变化')
+  }
+  const expectedLength = end - start + 1
+  const reader = response.body.getReader()
+  const parts: Buffer[] = []
+  let received = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      received += value.byteLength
+      if (received > expectedLength) {
+        await reader.cancel().catch(() => {})
+        throw new Error('汽水音频 Range 响应超过声明长度')
+      }
+      parts.push(Buffer.from(value))
+    }
+  } catch (error) {
+    await reader.cancel().catch(() => {})
+    throw error
+  }
+  if (received !== expectedLength) throw new Error('汽水音频字节范围长度不匹配')
+  const bytes = Buffer.concat(parts, expectedLength)
+  const strong = strongEtag(responseEtag)
+  return {
+    bytes,
+    total: segment.total,
+    validator: strong ? { etag: strong } : responseLastModified ? { lastModified: responseLastModified } : undefined
+  }
+}
+
+async function openCencProtocolSession(
+  token: string,
+  spec: RegisteredAudioStreamSpec,
+  signal: AbortSignal
+): Promise<CencProtocolSession> {
+  const pending = cencSessions.get(token)
+  if (pending) return pending
+  const secretKeyHex = cencSecrets.get(token)
+  if (!secretKeyHex) throw new Error('汽水 CENC 会话密钥已失效')
+  const create = (async (): Promise<CencProtocolSession> => {
+    const key = parseCencHex(secretKeyHex, 'ClearKey')
+    const keyId = spec.cenc?.kidHex ? parseCencHex(spec.cenc.kidHex, 'KID') : null
+    let nativeSessionId: string | null = null
+    try {
+      const first = await fetchCencRange(spec, 0, 7, signal)
+      const fileSize = first.total
+      const validator = first.validator
+      const mdatRanges: CencMdatRange[] = []
+      const psshRanges: Array<{ offset: number; length: number }> = []
+      let moovOffset = -1
+      let moovBytes: Buffer | null = null
+      let offset = 0
+      let boxCount = 0
+      while (offset < fileSize) {
+        if (++boxCount > MAX_CENC_TOP_LEVEL_BOXES) throw new Error('CENC MP4 box 数量超过上限')
+        const headerBytes = offset === 0
+          ? first.bytes
+          : (await fetchCencRange(spec, offset, offset + 7, signal, fileSize, validator)).bytes
+        let { type, size, headerSize } = readCencBoxHeader(headerBytes, offset, fileSize)
+        let fullHeader = headerBytes
+        if (headerSize === 16 && fullHeader.length < 16) {
+          fullHeader = (await fetchCencRange(spec, offset, offset + 15, signal, fileSize, validator)).bytes
+          ;({ type, size, headerSize } = readCencBoxHeader(fullHeader, offset, fileSize))
+        }
+        if (type === 'moof' || type === 'mfra') throw new Error('当前汽水 CENC 只支持非分片 MP4')
+        if (type === 'mdat') {
+          mdatRanges.push({ offset: offset + headerSize, length: size - headerSize })
+        } else if (type === 'pssh') {
+          psshRanges.push({ offset, length: size })
+        } else if (type === 'moov') {
+          if (moovBytes) throw new Error('汽水音频包含多个 moov box')
+          if (size > MAX_CENC_MOOV_BYTES) throw new Error('汽水 MP4 moov 超过 16 MiB 限制')
+          moovOffset = offset
+          moovBytes = (await fetchCencRange(spec, offset, offset + size - 1, signal, fileSize, validator)).bytes
+        }
+        offset += size
+      }
+      if (!moovBytes || moovOffset < 0 || !mdatRanges.length) throw new Error('汽水 CENC MP4 缺少 moov 或 mdat')
+      nativeSessionId = await nativeAudioCencClassicSessionCreate(
+        moovBytes,
+        fileSize,
+        JSON.stringify(mdatRanges),
+        keyId,
+        key
+      )
+      if (!nativeSessionId) throw new Error('Rust 汽水 CENC 解码器不可用')
+      const infoJson = nativeAudioCencClassicSessionInfo(nativeSessionId)
+      if (!infoJson) throw new Error('Rust 未返回汽水 CENC 音轨信息')
+      const samplesInfo = JSON.parse(infoJson) as NativeCencClassicInfo
+      if (
+        !/^(mp4a|fLaC)$/.test(samplesInfo.sampleFormat) ||
+        !Number.isSafeInteger(samplesInfo.timeScale) ||
+        samplesInfo.timeScale <= 0 ||
+        !Number.isSafeInteger(samplesInfo.sampleCount) ||
+        samplesInfo.sampleCount <= 0
+      ) {
+        throw new Error('汽水 CENC 音轨格式无效或暂不支持')
+      }
+      const clearMoov = nativeAudioCencClassicMoovClear(nativeSessionId, moovBytes)
+      if (!clearMoov || clearMoov.length !== moovBytes.length) {
+        throw new Error('Rust 未能清理汽水 CENC 音轨描述')
+      }
+      cencSecrets.delete(token)
+      return {
+        nativeSessionId,
+        fileSize,
+        moovOffset,
+        moovClear: Buffer.from(clearMoov),
+        psshRanges,
+        validator,
+        samplesInfo
+      }
+    } catch (error) {
+      if (nativeSessionId) nativeAudioCencClassicSessionClose(nativeSessionId)
+      throw error
+    } finally {
+      key.fill(0)
+      keyId?.fill(0)
+    }
+  })()
+  cencSessions.set(token, create)
+  try {
+    return await create
+  } catch (error) {
+    if (cencSessions.get(token) === create) cencSessions.delete(token)
+    throw error
+  }
+}
+
+function closeCencProtocolSession(token: string): void {
+  cencSecrets.delete(token)
+  const pending = cencSessions.get(token)
+  cencSessions.delete(token)
+  void pending?.then((session) => nativeAudioCencClassicSessionClose(session.nativeSessionId)).catch(() => {})
+}
+
+async function serveCencStream(
+  token: string,
+  spec: RegisteredAudioStreamSpec,
+  requestedRange: string | null,
+  signal: AbortSignal
+): Promise<Response> {
+  const session = await openCencProtocolSession(token, spec, signal)
+  const range = requestedRange ? resolveLocalRange(requestedRange, session.fileSize) : null
+  if (range === 'unsatisfiable') {
+    return new Response(null, {
+      status: 416,
+      headers: { 'Accept-Ranges': 'bytes', 'Content-Range': `bytes */${session.fileSize}` }
+    })
+  }
+  const start = range ? range.start : 0
+  const end = range ? range.end : session.fileSize - 1
+  const partial = !!range
+  const headers = new Headers({
+    'Access-Control-Allow-Origin': '*',
+    'Accept-Ranges': 'bytes',
+    'Content-Type': 'audio/mp4',
+    'Content-Length': String(end - start + 1)
+  })
+  if (partial) headers.set('Content-Range', `bytes ${start}-${end}/${session.fileSize}`)
+  if (end < start) return new Response(null, { status: partial ? 206 : 200, headers })
+
+  let outputOffset = start
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        if (signal.aborted) throw new DOMException('The operation was aborted', 'AbortError')
+        if (outputOffset > end) {
+          controller.close()
+          return
+        }
+        const outputEnd = Math.min(end, outputOffset + CENC_OUTPUT_CHUNK_BYTES - 1)
+        const samplesJson = nativeAudioCencClassicSamplesForRange(
+          session.nativeSessionId,
+          outputOffset,
+          outputEnd - outputOffset + 1
+        )
+        if (samplesJson == null) throw new Error('Rust 未能读取汽水 CENC 样本索引')
+        const samples = JSON.parse(samplesJson) as NativeCencSampleRange[]
+        let inputStart = outputOffset
+        let inputEnd = outputEnd
+        for (const sample of samples) {
+          if (
+            !Number.isSafeInteger(sample.offset) ||
+            !Number.isSafeInteger(sample.length) ||
+            sample.offset < 0 ||
+            sample.length <= 0 ||
+            sample.length > 1024 * 1024 ||
+            !Number.isSafeInteger(sample.offset + sample.length)
+          ) throw new Error('汽水 CENC 样本索引无效')
+          inputStart = Math.min(inputStart, sample.offset)
+          inputEnd = Math.max(inputEnd, sample.offset + sample.length - 1)
+        }
+        if (inputEnd - inputStart + 1 > MAX_CENC_RESPONSE_BYTES) {
+          throw new Error('汽水 CENC 单次解码范围超过 4 MiB')
+        }
+        const fetched = await fetchCencRange(
+          spec,
+          inputStart,
+          inputEnd,
+          signal,
+          session.fileSize,
+          session.validator
+        )
+        const clear = samples.length
+          ? await nativeAudioCencClassicRangeDecrypt(
+              session.nativeSessionId,
+              inputStart,
+              fetched.bytes
+            )
+          : fetched.bytes
+        if (!clear || clear.length !== fetched.bytes.length) {
+          throw new Error('汽水 CENC 样本解密失败')
+        }
+        const output = Buffer.from(
+          clear.subarray(outputOffset - inputStart, outputEnd - inputStart + 1)
+        )
+        const moovStart = session.moovOffset
+        const moovEnd = moovStart + session.moovClear.length
+        const overlapStart = Math.max(outputOffset, moovStart)
+        const overlapEnd = Math.min(outputEnd + 1, moovEnd)
+        if (overlapStart < overlapEnd) {
+          session.moovClear.copy(
+            output,
+            overlapStart - outputOffset,
+            overlapStart - moovStart,
+            overlapEnd - moovStart
+          )
+        }
+        for (const pssh of session.psshRanges) {
+          const typeStart = pssh.offset + 4
+          const typeEnd = typeStart + 4
+          const patchStart = Math.max(outputOffset, typeStart)
+          const patchEnd = Math.min(outputEnd + 1, typeEnd)
+          if (patchStart < patchEnd) {
+            Buffer.from('free').copy(output, patchStart - outputOffset, patchStart - typeStart, patchEnd - typeStart)
+          }
+        }
+        outputOffset = outputEnd + 1
+        controller.enqueue(output)
+      } catch (error) {
+        if (signal.aborted || (error as Error)?.name === 'AbortError') {
+          controller.close()
+          return
+        }
+        controller.error(error)
+      }
+    }
+  })
+  return new Response(body, { status: partial ? 206 : 200, headers })
 }
 
 /** 用 Web TransformStream 边下边解密（按文件偏移喂流密码，天然支持 Range） */
@@ -321,7 +800,6 @@ function decryptStream(
       controller.enqueue(output ?? buf)
       if (shadowToken) {
         nativeRemotePlaybackShadowReceiveChunk(shadowToken, offset, buf.length)
-        nativeStreamCacheWriteChunk(shadowToken, offset, output ?? buf)
       }
       offset += buf.length
     },
@@ -358,14 +836,12 @@ function decryptStream(
 function tapShadowStream(
   src: ReadableStream<Uint8Array>,
   startOffset: number,
-  shadowToken?: string
+  shadowToken: string
 ): ReadableStream<Uint8Array> {
-  if (!shadowToken) return src
   let offset = startOffset
   const transform = new TransformStream<Uint8Array, Uint8Array>({
     transform(chunk, controller) {
       nativeRemotePlaybackShadowReceiveChunk(shadowToken, offset, chunk.length)
-      nativeStreamCacheWriteChunk(shadowToken, offset, chunk)
       offset += chunk.length
       controller.enqueue(chunk)
     }
@@ -406,19 +882,36 @@ export function installAudioProtocol(): void {
     registry.set(token, spec)
 
     const range = request.headers.get('Range')
+    const prefetch =
+      request.method === 'GET' && !request.signal.aborted
+        ? prefetchFor(token, spec)
+        : null
+    prefetch?.ownReader(request.signal)
 
     // 本地文件：直接 fs 流式响应，不走网络栈
     if (spec.filePath) return serveLocalFile(spec.filePath, range)
     if (!spec.url) return new Response(null, { status: 404 })
+    if (spec.cenc) {
+      try {
+        return await serveCencStream(token, spec, range, request.signal)
+      } catch (error) {
+        if (request.signal.aborted || (error as Error)?.name === 'AbortError') {
+          return new Response(null, { status: 499 })
+        }
+        console.error('[audio] 汽水 CENC 流初始化或解密失败', error instanceof Error ? error.message : error)
+        return new Response(null, { status: 415 })
+      }
+    }
 
     const headers: Record<string, string> = { 'User-Agent': UPSTREAM_UA, ...(spec.headers ?? {}) }
-    // Range 头始终原样转发给上游；只有拿到确定的起始偏移才谈得上本地记账。
+    // Range 头始终原样转发给上游，原始偏移用于流解密。
     const upstreamStart = range ? parseRangeStart(range) : 0
     if (range) headers['Range'] = range
     if (upstreamStart != null) nativeRemoteStreamPlanRange(token, upstreamStart)
-    // 偏移未知（后缀区间）时不写影子缓存，否则会把文件末尾的数据记在偏移 0 上。
-    const shadowToken = upstreamStart != null ? token : undefined
-
+    if (prefetch && !CACHE_BYPASS_HEADERS.some((header) => request.headers.has(header))) {
+      const cached = fromPrefetch(prefetch, range, request.signal)
+      if (cached) return cached
+    }
     let upstream: Response
     try {
       upstream = await fetchUpstreamOnce(spec.url, headers, request.signal)
@@ -465,8 +958,7 @@ export function installAudioProtocol(): void {
       return new Response(null, { status: upstream.status >= 400 ? upstream.status : 502 })
     }
 
-    // 上游忽略 Range（回了 200 全量）时数据其实从文件头开始：解密起点与影子缓存偏移
-    // 都必须回到 0，否则按请求的偏移记账会解出噪声、并把错位数据写进缓存。
+    // 上游忽略 Range 并返回完整文件时，解密从文件头开始。
     const effectiveStart =
       upstream.status === 200 && upstreamStart != null && upstreamStart > 0 ? 0 : upstreamStart
     if (effectiveStart !== upstreamStart) nativeRemoteStreamPlanRange(token, 0)
@@ -490,32 +982,43 @@ export function installAudioProtocol(): void {
 
     const nativeStreamId = spec.ekey ? nativeAudioStreamCreate(spec.ekey) : null
     const fallbackFactory = spec.ekey ? () => createAudioDecryptor(spec.ekey!) : null
-
-    if (spec.url) {
-      nativeRemotePlaybackShadowUpdateResponse(
-        token,
-        status,
-        cl ? parseInt(cl, 10) : null,
-        cr ?? null,
-        upstream.headers.get('content-type')
-      )
-    }
+    nativeRemotePlaybackShadowUpdateResponse(
+      token,
+      status,
+      cl ? parseInt(cl, 10) : null,
+      cr ?? null,
+      upstream.headers.get('content-type')
+    )
 
     let body: ReadableStream<Uint8Array> = upstream.body
     if (spec.ekey) {
       body = decryptStream(
         body,
         fallbackFactory,
-        // 后缀区间拿不到真实偏移，解密器只能按 0 起步（与改动前一致）；
-        // 但影子缓存此时不写，见上面的 shadowToken。
+        // 后缀区间无法从请求头得到偏移，保持现有兼容行为。
         effectiveStart ?? 0,
         spec.ekey,
         nativeStreamId,
         request.signal,
-        shadowToken
+        effectiveStart != null ? token : undefined
       )
     } else if (effectiveStart != null) {
       body = tapShadowStream(body, effectiveStart, token)
+    }
+
+    if (prefetch && activePrefetch?.session === prefetch && prefetch.owns(request.signal)) {
+      const segment = status === 206 ? parseContentRange(cr) : null
+      const resolved = segment ? resolveLocalRange(range, segment.total) : null
+      const verified =
+        segment &&
+        resolved &&
+        resolved !== 'unsatisfiable' &&
+        segment.start === resolved.start &&
+        segment.end === resolved.end
+          ? segment
+          : null
+      prefetch.observe(upstream, verified, out.get('Content-Type')!, headers)
+      if (prefetch.metadata && verified) body = prefetch.tap(body, verified, request.signal)
     }
 
     return new Response(body as BodyInit, { status, headers: out })
@@ -531,10 +1034,22 @@ export function registerAudioStream(spec: AudioStreamSpec): string {
     const oldest = registry.keys().next().value
     if (oldest === undefined) break
     registry.delete(oldest)
+    if (activePrefetch?.token === oldest) {
+      activePrefetch.session?.close()
+      activePrefetch = undefined
+    }
     nativeRemotePlaybackShadowClose(oldest)
-    nativeStreamCacheClose(oldest)
+    closeCencProtocolSession(oldest)
   }
   const token = randomBytes(8).toString('hex')
+  const registeredSpec: RegisteredAudioStreamSpec = spec.cenc
+    ? { ...spec, cenc: { kidHex: spec.cenc.kidHex } }
+    : spec
+  if (spec.cenc) {
+    parseCencHex(spec.cenc.keyHex, 'ClearKey')
+    if (spec.cenc.kidHex) parseCencHex(spec.cenc.kidHex, 'KID')
+    cencSecrets.set(token, spec.cenc.keyHex)
+  }
   const negotiated = spec.url
     ? nativeRemoteStreamNegotiateFormat(spec.url, spec.contentType, null, spec.ekey)
     : null
@@ -542,8 +1057,7 @@ export function registerAudioStream(spec: AudioStreamSpec): string {
     negotiated?.normalizedUrl ?? (spec.url ? normalizeUpstreamUrl(spec.url) : undefined)
   if (spec.url && normalizedUrl) {
     nativeRemotePlaybackShadowCreate(token, normalizedUrl, spec.contentType, spec.ekey, 0)
-    nativeStreamCacheCreate(token, 8 * 1024 * 1024, null)
   }
-  registry.set(token, normalizedUrl ? { ...spec, url: normalizedUrl } : spec)
+  registry.set(token, normalizedUrl ? { ...registeredSpec, url: normalizedUrl } : registeredSpec)
   return `${SCHEME}://stream/${token}`
 }

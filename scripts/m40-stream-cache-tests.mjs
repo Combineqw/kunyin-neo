@@ -1,9 +1,12 @@
 import assert from 'node:assert/strict'
 import { createRequire } from 'node:module'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import {
   nativeStreamCacheCreate,
   nativeStreamCacheWriteChunk,
+  nativeStreamCacheWriteChunkAsync,
   nativeStreamCacheRead,
   nativeStreamCacheStats,
   nativeStreamCacheClose
@@ -106,4 +109,56 @@ assert.equal(rStats.totalCachedBytes, rData.length)
 assert.equal(nativeStreamCacheClose(runtimeCacheId), true)
 assert.equal(nativeStreamCacheStats(runtimeCacheId), null)
 
-console.log('M40 Rust native stream chunk ring cache & spill storage tests passed')
+// 4. Remote ingestion copies a bounded JS block and can spill without occupying the JS thread.
+const workerCache = 'm40-worker-cache'
+const blockSize = 256 * 1024
+const block = Buffer.alloc(blockSize, 0x31)
+try {
+  assert.ok(nativeStreamCacheCreate(workerCache, blockSize, null))
+  const first = nativeStreamCacheWriteChunkAsync(workerCache, 0, block)
+  block.fill(0x32)
+  assert.equal(await first, blockSize)
+  assert.equal(await nativeStreamCacheWriteChunkAsync(workerCache, blockSize, block), blockSize)
+  assert.equal(nativeStreamCacheStats(workerCache).isSpilledToFile, true)
+  assert.deepEqual(
+    Buffer.from(nativeStreamCacheRead(workerCache, blockSize - 1, 2)),
+    Buffer.from([0x31, 0x32])
+  )
+  assert.equal(await nativeStreamCacheWriteChunkAsync(workerCache, 0, Buffer.alloc(blockSize + 1)), 0)
+
+  const pending = nativeStreamCacheWriteChunkAsync(workerCache, blockSize * 2, block)
+  assert.equal(nativeStreamCacheClose(workerCache), true)
+  assert.ok(nativeStreamCacheCreate(workerCache, blockSize, null))
+  await pending
+  assert.equal(nativeStreamCacheStats(workerCache).totalCachedBytes, 0)
+} finally {
+  nativeStreamCacheClose(workerCache)
+}
+
+const directory = mkdtempSync(join(tmpdir(), 'kunyin-local-cache-'))
+const path = join(directory, 'track.wav')
+const loaded = 'm40-local-file'
+const cancelled = 'm40-local-file-cancelled'
+const invalid = 'm40-local-file-invalid'
+const boundary = 4 * 1024 * 1024
+const payload = Buffer.alloc(boundary + 32, 0x25)
+payload.fill(0x6a, boundary)
+try {
+  writeFileSync(path, payload)
+  await native.streamCacheLoadFile(loaded, path)
+  assert.deepEqual(
+    Buffer.from(native.streamCacheRead(loaded, boundary - 4, 8)),
+    payload.subarray(boundary - 4, boundary + 4)
+  )
+  const pending = native.streamCacheLoadFile(cancelled, path)
+  assert.equal(native.streamCacheCancelFileLoad(cancelled), true)
+  await assert.rejects(pending, /cancelled/)
+  assert.equal(native.streamCacheStats(cancelled), null)
+  await assert.rejects(native.streamCacheLoadFile(invalid, directory))
+  assert.equal(native.streamCacheStats(invalid), null)
+} finally {
+  for (const id of [loaded, cancelled, invalid]) native.streamCacheClose(id)
+  rmSync(directory, { recursive: true, force: true })
+}
+
+console.log('M40 Rust stream cache, local file worker and cancellation tests passed')

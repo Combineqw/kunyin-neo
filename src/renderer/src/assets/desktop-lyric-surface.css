@@ -1,0 +1,68 @@
+.desktop-lyric-surface {
+  --dl-material-opacity: var(--dl-background-opacity, 0.28);
+  /* The material reaches opaque at 100%. The currents are already visible through the light tint. */
+  --dl-base-opacity: calc(var(--dl-material-opacity) * (0.2 + 0.8 * var(--dl-material-opacity)));
+  --dl-currents-opacity: calc(var(--dl-material-opacity) * (1.9 - 1.02 * var(--dl-material-opacity)));
+  /* The center scrim reaches its working strength early and stays bounded at high opacity. */
+  --dl-focus-veil: min(0.33, calc(var(--dl-material-opacity) * 1.16));
+  --dl-focus-x: 50%;
+  --dl-focus-y: 50%;
+  --dl-neighbor-blur: 1px;
+  --dl-neighbor-opacity: 0.7;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: var(--dl-corner-radius, 22px);
+  corner-shape: superellipse(1.2);
+  background-color: rgb(24 36 47 / var(--dl-base-opacity));
+  background-image: linear-gradient(
+    146deg,
+    rgb(232 249 252 / min(0.1, calc(var(--dl-material-opacity) * 0.25))),
+    transparent 32%
+  );
+  box-shadow: inset 0 1px 0 rgb(236 251 255 / calc(var(--dl-material-opacity) * 0.38));
+  --dl-text-shadow: var(--dl-shadow-x, 0px) var(--dl-shadow-y, 2px)
+    var(--dl-shadow-blur, 6px) rgb(0 0 0 / var(--dl-shadow-opacity, 0.72));
+  --dl-focus-shadow: 0 1px 2px rgb(13 19 27 / calc(var(--dl-shadow-opacity, 0.72) * 0.98)),
+    var(--dl-text-shadow);
+  --floating-aurora-opacity: var(--dl-currents-opacity);
+  --floating-aurora-pigment: color-mix(
+    in oklab, var(--floating-aurora-primary, #6196a6) 38%, #a4d5ec
+  );
+  --floating-aurora-highlight: color-mix(
+    in oklab, var(--floating-aurora-glow, #9edcca) 56%, #d7fff5
+  );
+}
+
+.desktop-lyric-surface::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(
+    ellipse 67% 50% at var(--dl-focus-x) var(--dl-focus-y),
+    rgb(18 29 40 / var(--dl-focus-veil)),
+    rgb(18 29 40 / calc(var(--dl-focus-veil) * 0.48)) 49%,
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+.desktop-lyric-surface.gradient-bar::before {
+  content: '';
+  position: absolute;
+  inset: 16% 0;
+  opacity: var(--dl-material-opacity);
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    rgb(0 0 0 / var(--dl-gradient-opacity, 0.52)) var(--dl-gradient-edge, 14%),
+    rgb(0 0 0 / var(--dl-gradient-opacity, 0.52)) calc(100% - var(--dl-gradient-edge, 14%)),
+    transparent 100%
+  );
+  pointer-events: none;
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .desktop-lyric-surface {
+    background-color: rgb(24 36 47 / var(--dl-solid-background-opacity, 1));
+  }
+}

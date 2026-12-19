@@ -10,16 +10,19 @@ const appDir = path.join(root, 'crates', 'aurora-app')
 const installerDir = path.join(appDir, 'installer')
 const manifest = path.join(appDir, 'Cargo.toml')
 const nsi = path.join(installerDir, 'kunyin-rust-setup.nsi')
-const outputDir = path.join(root, 'dist')
+const outputDir = path.join(root, 'dist', 'rust-native')
+const targetDir = path.join(appDir, 'target')
+const target = 'x86_64-pc-windows-msvc'
+const appExe = path.join(targetDir, target, 'release', 'aurora-app.exe')
+const buildOnly = process.argv.includes('--build-only')
 const cargoToml = fs.readFileSync(manifest, 'utf8')
 const cargoVersion = cargoToml.match(/^version\s*=\s*"([^"]+)"/m)?.[1]
-const packageVersion = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version
 
-if (process.platform !== 'win32') {
-  throw new Error('Rust NSIS packaging is supported only on Windows.')
+if (process.platform !== 'win32' || process.arch !== 'x64') {
+  throw new Error('The native desktop preview requires Windows x64.')
 }
-if (!cargoVersion || cargoVersion !== packageVersion) {
-  throw new Error(`Version mismatch: package.json=${packageVersion ?? 'missing'}, Cargo.toml=${cargoVersion ?? 'missing'}`)
+if (!cargoVersion) {
+  throw new Error('Version missing from aurora-app/Cargo.toml.')
 }
 
 function commandWorks(command, args) {
@@ -69,23 +72,31 @@ function run(command, args, cwd) {
 
 const cargo = findCargo()
 if (!cargo) throw new Error('cargo.exe not found. Install Rust or set CARGO to cargo.exe.')
-const makensis = findMakensis()
-if (!makensis) throw new Error('makensis.exe not found. Install NSIS or set MAKENSIS to makensis.exe.')
+const makensis = buildOnly ? undefined : findMakensis()
+if (!buildOnly && !makensis) {
+  throw new Error('makensis.exe not found. Install NSIS or set MAKENSIS to makensis.exe.')
+}
 
-fs.mkdirSync(outputDir, { recursive: true })
-run(cargo, ['build', '--locked', '--manifest-path', manifest, '--release'], root)
+run(cargo, ['build', '--locked', '--manifest-path', manifest, '--target-dir', targetDir, '--target', target, '--release'], root)
 
-const appExe = path.join(appDir, 'target', 'release', 'aurora-app.exe')
 if (!fs.existsSync(appExe)) throw new Error(`Rust release executable not found: ${appExe}`)
 const versionCheck = spawnSync(appExe, ['--version'], { encoding: 'utf8', windowsHide: true })
 if (versionCheck.error || versionCheck.status !== 0 || !versionCheck.stdout.includes(`v${cargoVersion}`)) {
   throw new Error(`Rust executable version check failed: ${versionCheck.stderr || versionCheck.stdout}`)
 }
 run(appExe, ['--self-check'], root)
+process.stdout.write(`Rust desktop executable: ${appExe}\n`)
+if (buildOnly) process.exit(0)
 
-run(makensis, [`/DPRODUCT_VERSION=${cargoVersion}`, path.basename(nsi)], installerDir)
-
+fs.mkdirSync(outputDir, { recursive: true })
 const installer = path.join(outputDir, `kunyin-rust-${cargoVersion}-setup.exe`)
+run(makensis, [
+  `/DPRODUCT_VERSION=${cargoVersion}`,
+  `/DAPP_EXE=${appExe}`,
+  `/DOUTPUT_EXE=${installer}`,
+  path.basename(nsi)
+], installerDir)
+
 if (!fs.existsSync(installer)) throw new Error(`NSIS output not found: ${installer}`)
 const size = fs.statSync(installer).size
 if (size === 0) throw new Error(`NSIS output is empty: ${installer}`)

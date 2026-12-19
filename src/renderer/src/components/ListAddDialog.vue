@@ -31,7 +31,8 @@ async function addTo(playlistId: number, playlistName: string): Promise<void> {
   if (busy.value) return
   busy.value = true
   try {
-    for (const item of props.items) await library.addToPlaylist(playlistId, item)
+    if (props.items.length === 1) await library.addToPlaylist(playlistId, props.items[0])
+    else await library.addToPlaylistBatch(playlistId, props.items)
     emit('added', playlistName)
     emit('close')
   } finally {

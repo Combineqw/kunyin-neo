@@ -29,6 +29,18 @@ impl PlayerBarView {
         }
     }
 
+    pub fn compute_seek_position(
+        position_px: i32,
+        width_px: i32,
+        duration_ms: u64,
+    ) -> Option<u64> {
+        if width_px <= 0 || duration_ms == 0 {
+            return None;
+        }
+        let position_px = position_px.clamp(0, width_px) as u128;
+        Some((u128::from(duration_ms) * position_px / width_px as u128) as u64)
+    }
+
     pub fn play_button_style(theme: &AppleTheme, is_hovered: bool) -> PlayButtonStyle {
         let bg = if is_hovered {
             theme.colors.accent_hover.to_css_rgba()
@@ -97,5 +109,31 @@ mod tests {
         let theme = AppleTheme::default();
         let style = PlayerBarView::play_button_style(&theme, false);
         assert_eq!(style.diameter, 44.0);
+    }
+
+    #[test]
+    fn m93_short_track_timeline_uses_actual_duration() {
+        assert_eq!(PlayerBarView::format_duration(90_000), "01:30");
+        assert_eq!(PlayerBarView::compute_progress_fraction(45_000, 90_000), 0.5);
+        assert_eq!(PlayerBarView::compute_progress_fraction(90_000, 90_000), 1.0);
+        assert_eq!(PlayerBarView::compute_seek_position(180, 360, 90_000), Some(45_000));
+        assert_eq!(PlayerBarView::compute_seek_position(180, 360, 240_000), Some(120_000));
+    }
+
+    #[test]
+    fn m93_unknown_duration_has_empty_progress_and_no_seek() {
+        assert_eq!(PlayerBarView::format_duration(0), "00:00");
+        assert_eq!(PlayerBarView::compute_progress_fraction(45_000, 0), 0.0);
+        assert_eq!(PlayerBarView::compute_seek_position(180, 360, 0), None);
+    }
+
+    #[test]
+    fn m93_timeline_clamps_bounds_without_integer_overflow() {
+        assert_eq!(PlayerBarView::compute_progress_fraction(120_000, 90_000), 1.0);
+        assert_eq!(PlayerBarView::compute_seek_position(-10, 360, 90_000), Some(0));
+        assert_eq!(PlayerBarView::compute_seek_position(400, 360, 90_000), Some(90_000));
+        assert_eq!(PlayerBarView::compute_seek_position(0, 0, 90_000), None);
+        assert_eq!(PlayerBarView::compute_seek_position(0, -1, 90_000), None);
+        assert_eq!(PlayerBarView::compute_seek_position(360, 360, u64::MAX), Some(u64::MAX));
     }
 }

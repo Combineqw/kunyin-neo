@@ -3,7 +3,8 @@
  * 负责从主进程读取/持久化设置，并将主题、字体、缩放和动画等外观副作用统一应用到主窗口 DOM。
  */
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, toRaw } from 'vue'
+import { isEqual } from 'lodash-es'
 import { DEFAULT_SETTINGS, type AppSettings, type DeepPartial } from '@common'
 import { applyTheme, setComfortLevel, setCustomThemes, setThemeFps } from '../theme/apply'
 import { applyAppFont } from '../composables/useFonts'
@@ -26,22 +27,43 @@ function applyWindowSize(size: { width: number; height: number }): void {
   void window.api.window.setSize(size.width, size.height)
 }
 
-/** 把外观类设置应用到 DOM（主题变量 + 字体 + 缩放）。幂等，可在任意变更后重放。 */
-function applyAppearance(s: AppSettings): void {
-  setCustomThemes(s.appearance.customThemes)
-  // 必须在 applyTheme 之前：亮度档位参与色表计算
-  setComfortLevel(s.appearance.comfortLevel ?? 'standard')
-  setThemeFps(s.behavior.themeFps ?? null)
-  applyTheme(s.appearance.themeId, s.appearance.lightThemeId, s.appearance.darkThemeId)
-  applyAppFont(s.appearance.appFont)
-  applyFontZoom(s.appearance.fontSize)
-  applyAnimationPack(s.behavior.animationPackId, s.behavior.customAnimationPack)
-  applyWindowSize(s.appearance.windowSize)
-}
+/** 只应用实际改动，避免播放器设置等无关更新使整个窗口重新计算样式。 */
+function applyAppearance(next: AppSettings, previous?: AppSettings): void {
+  const appearance = next.appearance
+  const oldAppearance = previous?.appearance
+  const behavior = next.behavior
+  const oldBehavior = previous?.behavior
+  const themeListChanged = appearance.customThemes !== oldAppearance?.customThemes
+  const comfortChanged = appearance.comfortLevel !== oldAppearance?.comfortLevel
+  const fpsChanged = behavior.themeFps !== oldBehavior?.themeFps
 
-/** 同 lx-music-desktop 的 disableAnimation：关闭后即时停用全局 CSS 动画与过渡。 */
-function applyBehavior(s: AppSettings): void {
-  document.documentElement.classList.toggle('disable-animation', !s.behavior.showAnimation)
+  if (themeListChanged) setCustomThemes(appearance.customThemes)
+  if (comfortChanged) setComfortLevel(appearance.comfortLevel ?? 'standard')
+  if (fpsChanged) setThemeFps(behavior.themeFps ?? null)
+  if (
+    themeListChanged ||
+    comfortChanged ||
+    fpsChanged ||
+    appearance.themeId !== oldAppearance?.themeId ||
+    appearance.lightThemeId !== oldAppearance?.lightThemeId ||
+    appearance.darkThemeId !== oldAppearance?.darkThemeId
+  ) {
+    applyTheme(appearance.themeId, appearance.lightThemeId, appearance.darkThemeId)
+  }
+  if (appearance.appFont !== oldAppearance?.appFont) applyAppFont(appearance.appFont)
+  if (appearance.fontSize !== oldAppearance?.fontSize) applyFontZoom(appearance.fontSize)
+  if (
+    behavior.animationPackId !== oldBehavior?.animationPackId ||
+    (behavior.animationPackId === 'custom' &&
+      !isEqual(behavior.customAnimationPack, oldBehavior?.customAnimationPack))
+  ) {
+    applyAnimationPack(behavior.animationPackId, behavior.customAnimationPack)
+  }
+  if (!isEqual(appearance.windowSize, oldAppearance?.windowSize))
+    applyWindowSize(appearance.windowSize)
+  if (behavior.showAnimation !== oldBehavior?.showAnimation) {
+    document.documentElement.classList.toggle('disable-animation', !behavior.showAnimation)
+  }
 }
 
 /**
@@ -52,26 +74,54 @@ function applyBehavior(s: AppSettings): void {
 export const useSettingsStore = defineStore('settings', () => {
   const settings = ref<AppSettings>(structuredClone(DEFAULT_SETTINGS))
   let unsubscribe: (() => void) | null = null
+  let broadcasts = 0
+  let initialized = false
 
-  /** 启动加载：拉取主进程设置、应用主题与字体，并订阅变更广播 */
+  function applySettings(next: AppSettings): void {
+    const previous = toRaw(settings.value)
+    if (initialized && isEqual(previous, next)) return
+
+    // IPC returns whole snapshots. Reuse unchanged sections so their computed
+    // values and watchers are not invalidated by unrelated updates.
+    const snapshot = { ...next }
+    for (const key of Object.keys(snapshot) as (keyof AppSettings)[]) {
+      if (isEqual(previous[key], snapshot[key])) Object.assign(snapshot, { [key]: previous[key] })
+    }
+    if (
+      snapshot.appearance !== previous.appearance &&
+      isEqual(previous.appearance.customThemes, snapshot.appearance.customThemes)
+    ) {
+      snapshot.appearance = {
+        ...snapshot.appearance,
+        customThemes: previous.appearance.customThemes
+      }
+    }
+
+    settings.value = snapshot
+    applyAppearance(snapshot, initialized ? previous : undefined)
+    initialized = true
+  }
+
+  /** 启动加载：读取设置，并订阅后续广播。 */
   async function load(): Promise<void> {
-    settings.value = await window.api.settings.get()
-    applyAppearance(settings.value)
-    applyBehavior(settings.value)
     if (!unsubscribe) {
       unsubscribe = window.api.settings.onChange((next) => {
-        settings.value = next
-        applyAppearance(next)
-        applyBehavior(next)
+        broadcasts++
+        applySettings(next)
       })
     }
+    const before = broadcasts
+    const next = await window.api.settings.get()
+    if (before === broadcasts) applySettings(next)
   }
 
   /** 局部更新（持久化在主进程完成） */
   async function update(patch: DeepPartial<AppSettings>): Promise<void> {
-    settings.value = await window.api.settings.set(patch)
-    applyAppearance(settings.value)
-    applyBehavior(settings.value)
+    const before = broadcasts
+    const next = await window.api.settings.set(patch)
+    // Electron broadcasts each committed snapshot before replying to its caller.
+    // The reply remains the fallback for hosts without a settings broadcast.
+    if (before === broadcasts) applySettings(next)
   }
 
   return { settings, load, update }

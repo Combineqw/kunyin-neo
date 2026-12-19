@@ -6,10 +6,17 @@
 
 use std::path::Path;
 
-use rusqlite::{params, params_from_iter, Connection, OptionalExtension, Transaction};
+use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
-pub const SCHEMA_VERSION: i64 = 10;
+mod live;
+pub use live::{live_library_playlists, live_library_song_keys, live_library_songs, live_playlist_page};
+mod live_write;
+pub use live_write::{add_live_playlist_songs, replace_live_playlist_songs};
+mod play_history;
+pub use play_history::{recent_play_history, PlayHistoryItem, PlayHistoryPage};
+
+pub const SCHEMA_VERSION: i64 = 11;
 pub const SYSTEM_KIND_TRIAL: &str = "trial";
 pub const SYSTEM_KIND_FAVORITES: &str = "favorites";
 pub const SYSTEM_TRIAL_NAME: &str = "试听列表";
@@ -95,6 +102,87 @@ pub struct RawPlaylistSong {
     pub position: i64,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IndexedPlaylistPage {
+    pub songs: Vec<String>,
+    pub total: i64,
+    pub position: Option<i64>,
+}
+
+/// Read from an already prepared, immutable SQLite backup. Positions match Electron's
+/// playlist order and a query term can match any of the three indexed fields.
+pub fn indexed_playlist_page(
+    path: impl AsRef<Path>,
+    playlist_id: i64,
+    query: &str,
+    limit: u32,
+    offset: u32,
+    locate: Option<(i64, &str)>,
+) -> Result<IndexedPlaylistPage> {
+    let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let words = query.split_whitespace().take(16).collect::<Vec<_>>();
+    let mut values: Vec<rusqlite::types::Value> = vec![playlist_id.into()];
+    let mut sql = String::from(
+        " FROM playlist_songs p JOIN song_search_fields f USING(song_id, source)
+          WHERE p.playlist_id = ?1",
+    );
+    for word in words {
+        values.push(word.to_lowercase().into());
+        let slot = values.len();
+        use std::fmt::Write as _;
+        write!(
+            sql,
+            " AND (instr(f.title, ?{slot}) OR instr(f.artist, ?{slot}) OR instr(f.album, ?{slot}))"
+        )
+        .expect("append SQL");
+    }
+    let total = connection.query_row(
+        &format!("SELECT count(*){sql}"),
+        params_from_iter(&values),
+        |row| row.get(0),
+    )?;
+    let position = if let Some((song_id, source)) = locate {
+        let id_slot = values.len() + 1;
+        let source_slot = id_slot + 1;
+        values.push(song_id.into());
+        values.push(source.to_string().into());
+        let position = connection
+            .query_row(
+                &format!(
+                    "SELECT idx FROM (SELECT p.song_id, p.source,
+              row_number() OVER (ORDER BY p.position, p.song_id, p.source) - 1 AS idx {sql})
+              WHERE song_id = ?{id_slot} AND source = ?{source_slot}"
+                ),
+                params_from_iter(&values),
+                |row| row.get(0),
+            )
+            .optional()?;
+        values.truncate(id_slot - 1);
+        position
+    } else {
+        None
+    };
+    let songs = if limit == 0 {
+        Vec::new()
+    } else {
+        // Bind the payload lookup after limiting the playlist scan, so only visible
+        // rows are copied out of SQLite on a normal browsing request.
+        let mut statement = connection.prepare(&format!(
+            "SELECT s.song_json FROM (SELECT p.song_id, p.source, p.position {sql}
+                ORDER BY p.position, p.song_id, p.source LIMIT {limit} OFFSET {offset}) p
+             JOIN songs s USING(song_id, source) ORDER BY p.position, p.song_id, p.source"
+        ))?;
+        let rows = statement.query_map(params_from_iter(&values), |row| row.get(0))?;
+        rows.collect::<rusqlite::Result<Vec<_>>>()?
+    };
+    Ok(IndexedPlaylistPage {
+        songs,
+        total,
+        position,
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PlaylistOptions {
     pub remote_source: Option<String>,
@@ -120,11 +208,13 @@ impl Library {
 
     /// Wrap an existing connection. Useful for migration tests and adapters that
     /// already own their SQLite connection.
-    pub fn from_connection(connection: Connection) -> Result<Self> {
+    pub fn from_connection(mut connection: Connection) -> Result<Self> {
         connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
-        create_schema(&connection)?;
-        migrate_schema(&connection)?;
-        seed_system_playlists(&connection)?;
+        let transaction = connection.transaction()?;
+        create_schema(&transaction)?;
+        migrate_schema(&transaction)?;
+        seed_system_playlists(&transaction)?;
+        transaction.commit()?;
         Ok(Self { connection })
     }
 
@@ -220,19 +310,7 @@ impl Library {
     }
 
     pub fn list_playlists(&self) -> Result<Vec<Playlist>> {
-        let mut statement = self.connection.prepare(
-            "SELECT p.playlist_id, p.name, p.created_at, p.remote_source, p.remote_id,
-                    p.auto_refresh, p.is_system, p.system_kind, COUNT(ps.song_id),
-                    (SELECT s2.song_json FROM playlist_songs ps2
-                     INNER JOIN songs s2 ON ps2.song_id = s2.song_id AND ps2.source = s2.source
-                     WHERE ps2.playlist_id = p.playlist_id ORDER BY ps2.position ASC LIMIT 1)
-             FROM playlists p LEFT JOIN playlist_songs ps ON p.playlist_id = ps.playlist_id
-             GROUP BY p.playlist_id
-             ORDER BY p.is_system DESC, p.sort_order ASC, p.created_at DESC",
-        )?;
-        let rows = statement.query_map([], playlist_from_row)?;
-        rows.collect::<std::result::Result<Vec<_>, _>>()
-            .map_err(Into::into)
+        list_playlists(&self.connection)
     }
 
     pub fn get_playlist(&self, playlist_id: i64) -> Result<Option<Playlist>> {
@@ -547,6 +625,21 @@ fn insert_songs(
     Ok(())
 }
 
+fn list_playlists(connection: &Connection) -> Result<Vec<Playlist>> {
+    let mut statement = connection.prepare(
+        "SELECT p.playlist_id, p.name, p.created_at, p.remote_source, p.remote_id,
+                p.auto_refresh, p.is_system, p.system_kind, COUNT(ps.song_id),
+                (SELECT s2.song_json FROM playlist_songs ps2
+                 INNER JOIN songs s2 ON ps2.song_id = s2.song_id AND ps2.source = s2.source
+                 WHERE ps2.playlist_id = p.playlist_id ORDER BY ps2.position ASC LIMIT 1)
+         FROM playlists p LEFT JOIN playlist_songs ps ON p.playlist_id = ps.playlist_id
+         GROUP BY p.playlist_id
+         ORDER BY p.is_system DESC, p.sort_order ASC, p.created_at DESC",
+    )?;
+    let rows = statement.query_map([], playlist_from_row)?;
+    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+}
+
 fn playlist_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playlist> {
     let first_song_json: Option<String> = row.get(9)?;
     let cover_url = first_song_json.and_then(|json| {
@@ -605,12 +698,19 @@ fn create_schema(connection: &Connection) -> Result<()> {
            song_id INTEGER NOT NULL, source TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]',
            genre TEXT, bpm REAL, updated_at INTEGER NOT NULL, PRIMARY KEY(song_id, source)
          );
-         CREATE INDEX IF NOT EXISTS idx_song_metadata_genre ON song_metadata(genre);
          CREATE TABLE IF NOT EXISTS recommendation_cache (
            cache_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL
          );
          CREATE VIRTUAL TABLE IF NOT EXISTS song_search USING fts5(
            song_id UNINDEXED, source UNINDEXED, title, artist, album
+         );
+         CREATE TABLE IF NOT EXISTS song_search_fields (
+           song_id INTEGER NOT NULL, source TEXT NOT NULL,
+           title TEXT NOT NULL, artist TEXT NOT NULL, album TEXT NOT NULL,
+           PRIMARY KEY(song_id, source)
+         ) WITHOUT ROWID;
+         CREATE INDEX IF NOT EXISTS idx_playlist_songs_order ON playlist_songs(
+           playlist_id, position, song_id, source
          );",
     )?;
     Ok(())
@@ -634,15 +734,27 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
             )?
             .query_map([], |row| row.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let tx = connection.unchecked_transaction()?;
         for (position, id) in ids.drain(..).enumerate() {
-            tx.execute(
+            connection.execute(
                 "UPDATE playlists SET sort_order = ?1 WHERE playlist_id = ?2",
                 params![position as i64, id],
             )?;
         }
-        tx.commit()?;
     }
+    let metadata_columns = connection
+        .prepare("PRAGMA table_info(song_metadata)")?
+        .query_map([], |row| row.get::<_, String>(1))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !metadata_columns.iter().any(|name| name == "genre") {
+        connection.execute("ALTER TABLE song_metadata ADD COLUMN genre TEXT", [])?;
+    }
+    if !metadata_columns.iter().any(|name| name == "bpm") {
+        connection.execute("ALTER TABLE song_metadata ADD COLUMN bpm REAL", [])?;
+    }
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_song_metadata_genre ON song_metadata(genre)",
+        [],
+    )?;
     let current: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if current < SCHEMA_VERSION {
         rebuild_search_index(connection)?;
@@ -654,47 +766,65 @@ fn migrate_schema(connection: &Connection) -> Result<()> {
 /// Keep the FTS index in sync with the canonical JSON song table. The index is
 /// intentionally denormalized and can always be rebuilt during migration.
 fn index_song(connection: &Connection, song: &SongRecord) -> Result<()> {
-    let value: serde_json::Value = serde_json::from_str(&song.song_json)
-        .map_err(|error| LibraryError::InvalidSong(error.to_string()))?;
+    connection.execute(
+        "DELETE FROM song_search WHERE song_id = ?1 AND source = ?2",
+        params![song.id, song.source],
+    )?;
+    insert_search_song(connection, song)
+}
+
+fn insert_search_song(connection: &Connection, song: &SongRecord) -> Result<()> {
+    let value: serde_json::Value = match serde_json::from_str(&song.song_json) {
+        Ok(value) => value,
+        // The Electron reader skips corrupted payloads; preserve them in the backup.
+        Err(_) => return Ok(()),
+    };
     let text = |key: &str| {
         value
             .get(key)
             .and_then(serde_json::Value::as_str)
             .unwrap_or_default()
     };
-    connection.execute(
-        "DELETE FROM song_search WHERE song_id = ?1 AND source = ?2",
-        params![song.id, song.source],
-    )?;
-    connection.execute(
-        "INSERT INTO song_search (song_id, source, title, artist, album)
+    connection
+        .prepare_cached(
+            "INSERT INTO song_search (song_id, source, title, artist, album)
          VALUES (?1, ?2, ?3, ?4, ?5)",
-        params![
+        )?
+        .execute(params![
             song.id,
             song.source,
             text("title"),
             text("artist"),
             text("album")
-        ],
-    )?;
+        ])?;
+    connection
+        .prepare_cached(
+            "INSERT OR REPLACE INTO song_search_fields (song_id, source, title, artist, album)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        )?
+        .execute(params![
+            song.id,
+            song.source,
+            text("title").to_lowercase(),
+            text("artist").to_lowercase(),
+            text("album").to_lowercase()
+        ])?;
     Ok(())
 }
 
 fn rebuild_search_index(connection: &Connection) -> Result<()> {
     connection.execute("DELETE FROM song_search", [])?;
-    let songs = {
-        let mut statement = connection.prepare("SELECT song_id, source, song_json FROM songs")?;
-        let rows = statement.query_map([], |row| {
-            Ok(SongRecord {
-                id: row.get(0)?,
-                source: row.get(1)?,
-                song_json: row.get(2)?,
-            })
-        })?;
-        rows.collect::<rusqlite::Result<Vec<_>>>()?
-    };
-    for song in songs {
-        index_song(connection, &song)?;
+    connection.execute("DELETE FROM song_search_fields", [])?;
+    let mut statement = connection.prepare("SELECT song_id, source, song_json FROM songs")?;
+    let rows = statement.query_map([], |row| {
+        Ok(SongRecord {
+            id: row.get(0)?,
+            source: row.get(1)?,
+            song_json: row.get(2)?,
+        })
+    })?;
+    for song in rows {
+        insert_search_song(connection, &song?)?;
     }
     Ok(())
 }
@@ -944,5 +1074,187 @@ mod tests {
             .unwrap();
         assert_eq!(has_sort_order, 1);
         assert_eq!(library.list_playlists().unwrap().len(), 3);
+    }
+
+    #[test]
+    fn electron_v9_migrates_metadata_and_pages_indexed_substrings_in_order() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-library-v9-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("copy.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE song_metadata (song_id INTEGER NOT NULL, source TEXT NOT NULL,
+              tags_json TEXT NOT NULL DEFAULT '[]', updated_at INTEGER NOT NULL, PRIMARY KEY(song_id, source));
+             CREATE TABLE songs (song_id INTEGER NOT NULL, source TEXT NOT NULL, song_json TEXT NOT NULL,
+              PRIMARY KEY(song_id, source));
+             CREATE TABLE playlist_songs (playlist_id INTEGER NOT NULL, song_id INTEGER NOT NULL, source TEXT NOT NULL,
+              added_at INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(playlist_id, song_id, source));
+             INSERT INTO song_metadata VALUES (10, 'wy', '[\"live\"]', 20);
+             INSERT INTO songs VALUES (10, 'wy', '{\"id\":10,\"type\":\"wy\",\"title\":\"春江南雨\",\"album\":\"Radiohead\"}'),
+              (10, 'qq', '{\"id\":10,\"type\":\"qq\",\"title\":\"江南 End\",\"artist\":\"Radiohead\"}');
+             INSERT INTO playlist_songs VALUES (5, 10, 'wy', 100, 5), (5, 10, 'qq', 200, 5);
+             PRAGMA user_version=9;"
+        ).unwrap();
+        let index = Library::from_connection(connection).unwrap();
+        assert_eq!(index.schema_version().unwrap(), SCHEMA_VERSION);
+        let saved: (String, i64, Option<String>, Option<f64>) = index
+            .connection()
+            .query_row(
+                "SELECT tags_json, updated_at, genre, bpm FROM song_metadata",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(saved, ("[\"live\"]".into(), 20, None, None));
+        drop(index);
+        let result = indexed_playlist_page(&path, 5, "南 IOHE", 1, 0, Some((10, "wy"))).unwrap();
+        assert_eq!((result.total, result.position), (2, Some(1)));
+        assert!(result.songs[0].contains("qq"));
+        let result = indexed_playlist_page(&path, 5, "南 IOHE", 1, 1, Some((10, "qq"))).unwrap();
+        assert_eq!((result.total, result.position), (2, Some(0)));
+        assert!(result.songs[0].contains("wy"));
+        assert_eq!(
+            indexed_playlist_page(&path, 5, "%", 1, 0, None)
+                .unwrap()
+                .total,
+            0
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn failed_v9_index_migration_rolls_back_schema_and_version() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-library-v9-rollback-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("copy.sqlite");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch(
+            "CREATE TABLE songs (song_id INTEGER NOT NULL, source TEXT NOT NULL, song_json TEXT NOT NULL, PRIMARY KEY(song_id, source));
+             CREATE TABLE playlists (playlist_id INTEGER PRIMARY KEY, name TEXT NOT NULL, created_at INTEGER NOT NULL,
+               remote_source TEXT, remote_id TEXT, auto_refresh INTEGER NOT NULL DEFAULT 0, is_system INTEGER NOT NULL DEFAULT 0,
+               system_kind TEXT);
+             CREATE TABLE playlist_songs (playlist_id INTEGER NOT NULL, song_id INTEGER NOT NULL, source TEXT NOT NULL,
+               added_at INTEGER NOT NULL, position INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(playlist_id, song_id, source));
+             CREATE TABLE song_redirects (song_id INTEGER NOT NULL, source TEXT NOT NULL, target_song_json TEXT NOT NULL,
+               created_at INTEGER NOT NULL, PRIMARY KEY(song_id, source));
+             CREATE TABLE song_metadata (song_id INTEGER NOT NULL, source TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]',
+               updated_at INTEGER NOT NULL, PRIMARY KEY(song_id, source));
+             CREATE TABLE recommendation_cache (cache_key TEXT PRIMARY KEY, payload_json TEXT NOT NULL, updated_at INTEGER NOT NULL);
+             CREATE TABLE play_events (id INTEGER PRIMARY KEY, song_id INTEGER, source TEXT, played_at INTEGER,
+               duration_ms INTEGER, played_ms INTEGER, completion REAL DEFAULT 0, skipped INTEGER DEFAULT 0);
+             CREATE TABLE song_search (corrupt_index TEXT);
+             INSERT INTO songs VALUES (1, 'wy', '{\"id\":1,\"type\":\"wy\",\"title\":\"cannot index\"}');
+             PRAGMA user_version=9;"
+        ).unwrap();
+        drop(connection);
+        assert!(Library::open(&path).is_err());
+        let reopened = Connection::open(&path).unwrap();
+        let version: i64 = reopened
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap();
+        let playlist_columns = reopened
+            .prepare("PRAGMA table_info(playlists)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let metadata_columns = reopened
+            .prepare("PRAGMA table_info(song_metadata)")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(1))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap();
+        let search_fields: Option<i64> = reopened
+            .query_row(
+                "SELECT 1 FROM sqlite_master WHERE name='song_search_fields'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap();
+        assert_eq!(version, 9);
+        assert!(!playlist_columns.iter().any(|column| column == "sort_order"));
+        assert!(!metadata_columns
+            .iter()
+            .any(|column| column == "genre" || column == "bpm"));
+        assert_eq!(search_fields, None);
+        drop(reopened);
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[test]
+    fn indexed_playlist_page_scales_to_one_hundred_thousand_ordered_items() {
+        let directory =
+            std::env::temp_dir().join(format!("aurora-library-large-page-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("copy.sqlite");
+        let library = Library::open(&path).unwrap();
+        let count = 100_000_i64;
+        {
+            let transaction = library.connection().unchecked_transaction().unwrap();
+            let mut songs = transaction
+                .prepare_cached(
+                    "INSERT INTO songs (song_id, source, song_json) VALUES (?1, 'wy', ?2)",
+                )
+                .unwrap();
+            let mut fields = transaction.prepare_cached(
+                "INSERT INTO song_search_fields (song_id, source, title, artist, album) VALUES (?1, 'wy', ?2, ?3, ?4)"
+            ).unwrap();
+            let mut fts = transaction.prepare_cached(
+                "INSERT INTO song_search (song_id, source, title, artist, album) VALUES (?1, 'wy', ?2, ?3, ?4)"
+            ).unwrap();
+            for id in 0..count {
+                let title = format!(
+                    "track {id} {}",
+                    if id % 10 == 0 { "orchid" } else { "field" }
+                );
+                let artist = format!("artist {id}");
+                let album = format!("collection {id}");
+                let song = format!("{{\"id\":{id},\"type\":\"wy\",\"title\":\"{title}\",\"artist\":\"{artist}\",\"album\":\"{album}\"}}");
+                songs.execute(params![id, song]).unwrap();
+                fields
+                    .execute(params![
+                        id,
+                        title.to_lowercase(),
+                        artist.to_lowercase(),
+                        album.to_lowercase()
+                    ])
+                    .unwrap();
+                fts.execute(params![id, title, artist, album]).unwrap();
+            }
+            drop((songs, fields, fts));
+            let mut playlist = transaction
+                .prepare_cached(
+                    "INSERT INTO playlist_songs (playlist_id, song_id, source, added_at, position)
+                 VALUES (77, ?1, 'wy', ?1, ?1)",
+                )
+                .unwrap();
+            for position in 0..count {
+                playlist.execute([position]).unwrap();
+            }
+            drop(playlist);
+            transaction.commit().unwrap();
+        }
+        drop(library);
+
+        let first = indexed_playlist_page(&path, 77, "", 128, 0, None).unwrap();
+        assert_eq!(first.total, count);
+        assert_eq!(first.songs.len(), 128);
+        assert!(first.songs[0].contains("\"id\":0,"));
+        assert!(first.songs[127].contains("\"id\":127,"));
+        let matching =
+            indexed_playlist_page(&path, 77, "ORCHID", 80, 8_000, Some((99_990, "wy"))).unwrap();
+        assert_eq!(matching.total, 10_000);
+        assert_eq!(matching.position, Some(9_999));
+        assert_eq!(matching.songs.len(), 80);
+        assert!(matching.songs[0].contains("\"id\":80000,"));
+        assert!(matching.songs[79].contains("\"id\":80790,"));
+        let literal = indexed_playlist_page(&path, 77, "%", 80, 0, None).unwrap();
+        assert_eq!(literal.total, 0);
+        std::fs::remove_dir_all(directory).unwrap();
     }
 }

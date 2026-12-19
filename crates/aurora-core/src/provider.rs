@@ -6,6 +6,24 @@
 
 use serde_json::{Map, Number, Value};
 
+/// Map a provider page in one pass, retaining the original row indexes for
+/// callers that can recover legacy records the shared parsers don't recognize.
+pub fn parse_track_batch(source: &str, rows_json: &str) -> std::result::Result<String, String> {
+    let parse_track = match source {
+        "qq" => parse_qq_track,
+        "wy" => parse_wy_track,
+        "kg" => parse_kg_track,
+        "kw" => parse_kw_track,
+        _ => return Err("unsupported provider".into()),
+    };
+    let rows: Vec<Value> = serde_json::from_str(rows_json).map_err(|error| error.to_string())?;
+    if rows.len() > 1_000 {
+        return Err("provider page exceeds 1000 rows".into());
+    }
+    let result: Vec<Option<Value>> = rows.iter().map(parse_track).collect();
+    serde_json::to_string(&result).map_err(|error| error.to_string())
+}
+
 use crate::error::Result;
 
 fn member<'a>(value: &'a Value, key: &str) -> Option<&'a Value> {
@@ -459,28 +477,21 @@ pub const SQ_ZERO_HASH: &str = "00000000000000000000000000000000";
 /// Pure RFC 1321 MD5 message-digest algorithm implementation in Rust.
 pub fn md5_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
-        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
-        0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
-        0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
-        0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
-        0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
-        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
-        0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
-        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a,
-        0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c,
-        0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
-        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05,
-        0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665,
-        0xf4292244, 0x432aff97, 0xab9423a7, 0xfc93a039,
-        0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
-        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
-        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613,
+        0xfd469501, 0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193,
+        0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d,
+        0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed,
+        0xa9e3e905, 0xfcefa3f8, 0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122,
+        0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70, 0x289b7ec6, 0xeaa127fa,
+        0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244,
+        0x432aff97, 0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1,
+        0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb,
+        0xeb86d391,
     ];
     const S: [u32; 64] = [
-        7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,  7, 12, 17, 22,
-        5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,  5,  9, 14, 20,
-        4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,  4, 11, 16, 23,
-        6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,  6, 10, 15, 21,
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5,
+        9, 14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10,
+        15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
     ];
 
     let mut msg = data.to_vec();
@@ -517,7 +528,9 @@ pub fn md5_hex(data: &[u8]) -> String {
             let temp = d;
             d = c;
             c = b;
-            b = b.wrapping_add((a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g])).rotate_left(S[i]));
+            b = b.wrapping_add(
+                (a.wrapping_add(f).wrapping_add(K[i]).wrapping_add(m[g])).rotate_left(S[i]),
+            );
             a = temp;
         }
 
@@ -585,11 +598,17 @@ pub fn parse_kg_track(value: &Value) -> Option<Value> {
         .filter(|s| !s.is_empty())?;
 
     let file_size = js_number(member(value, "FileSize"), 0.0);
-    let hq_hash = member(value, "HQFileHash").and_then(Value::as_str).unwrap_or("");
+    let hq_hash = member(value, "HQFileHash")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let hq_size = js_number(member(value, "HQFileSize"), 0.0);
-    let sq_hash = member(value, "SQFileHash").and_then(Value::as_str).unwrap_or("");
+    let sq_hash = member(value, "SQFileHash")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let sq_size = js_number(member(value, "SQFileSize"), 0.0);
-    let res_hash = member(value, "ResFileHash").and_then(Value::as_str).unwrap_or("");
+    let res_hash = member(value, "ResFileHash")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     let res_size = js_number(member(value, "ResFileSize"), 0.0);
 
     let mut qualities = Map::new();
@@ -624,7 +643,8 @@ pub fn parse_kg_track(value: &Value) -> Option<Value> {
     let audio_id = js_string(member(value, "MixSongID").unwrap_or(&Value::String(String::new())));
     let id = js_number(member(value, "MixSongID"), 0.0);
 
-    let raw_song_name = js_string(member(value, "SongName").unwrap_or(&Value::String(String::new())));
+    let raw_song_name =
+        js_string(member(value, "SongName").unwrap_or(&Value::String(String::new())));
     let suffix = js_string(member(value, "Suffix").unwrap_or(&Value::String(String::new())));
     let combined_title = if !suffix.is_empty() && !raw_song_name.contains(&suffix) {
         format!("{raw_song_name}{suffix}")
@@ -633,10 +653,13 @@ pub fn parse_kg_track(value: &Value) -> Option<Value> {
     };
     let title = clean_text(&combined_title);
 
-    let raw_singer = js_string(member(value, "SingerName").unwrap_or(&Value::String(String::new())));
+    let raw_singer =
+        js_string(member(value, "SingerName").unwrap_or(&Value::String(String::new())));
     let artist = limit_singers(&clean_text(&raw_singer));
 
-    let album_name = clean_text(&js_string(member(value, "AlbumName").unwrap_or(&Value::String(String::new()))));
+    let album_name = clean_text(&js_string(
+        member(value, "AlbumName").unwrap_or(&Value::String(String::new())),
+    ));
     let album_id = member(value, "AlbumID")
         .filter(|v| js_truthy(v))
         .map(js_string);
@@ -645,9 +668,14 @@ pub fn parse_kg_track(value: &Value) -> Option<Value> {
     let duration_ms = duration_sec * 1000.0;
 
     let mut singers = Vec::new();
-    if let Some(singer_arr) = member(value, "Singers").and_then(Value::as_array).filter(|a| !a.is_empty()) {
+    if let Some(singer_arr) = member(value, "Singers")
+        .and_then(Value::as_array)
+        .filter(|a| !a.is_empty())
+    {
         for s in singer_arr {
-            let name = clean_text(&js_string(member(s, "name").unwrap_or(&Value::String(String::new()))));
+            let name = clean_text(&js_string(
+                member(s, "name").unwrap_or(&Value::String(String::new())),
+            ));
             if !name.is_empty() {
                 let sid = js_number(member(s, "id"), 0.0);
                 let mut singer_obj = Map::new();
@@ -727,7 +755,9 @@ fn parse_kw_minfo(minfo: &str) -> Map<String, Value> {
                 }
             }
         }
-        let Some(bitrate) = bitrate_opt else { continue; };
+        let Some(bitrate) = bitrate_opt else {
+            continue;
+        };
         let (qid, name, br) = match bitrate {
             "128" => ("128k", "普通音质 128K", 128),
             "320" => ("320k", "高品音质 320K", 320),
@@ -744,7 +774,10 @@ fn parse_kw_minfo(minfo: &str) -> Map<String, Value> {
         q_obj.insert("filesize".to_string(), Value::Number(Number::from(0)));
         q_obj.insert("bitrate".to_string(), Value::Number(Number::from(br)));
         if let Some(size) = size_opt {
-            q_obj.insert("displaySize".to_string(), Value::String(size.to_uppercase()));
+            q_obj.insert(
+                "displaySize".to_string(),
+                Value::String(size.to_uppercase()),
+            );
         }
         qualities.insert(qid.to_string(), Value::Object(q_obj));
     }
@@ -779,7 +812,9 @@ pub fn parse_kw_track(value: &Value) -> Option<Value> {
 
     let artist = js_string(member(value, "ARTIST").unwrap_or(&Value::String(String::new())));
     let album = js_string(member(value, "ALBUM").unwrap_or(&Value::String(String::new())));
-    let album_id = member(value, "ALBUMID").filter(|v| js_truthy(v)).map(js_string);
+    let album_id = member(value, "ALBUMID")
+        .filter(|v| js_truthy(v))
+        .map(js_string);
 
     let duration_sec = js_number(member(value, "DURATION"), 0.0);
     let duration_ms = duration_sec * 1000.0;
@@ -820,7 +855,9 @@ pub fn parse_kw_track(value: &Value) -> Option<Value> {
     if !singers.is_empty() {
         output.insert("singers".to_string(), Value::Array(singers));
     }
-    let has_mv = member(value, "HASMV").map(|v| js_string(v) == "1" || js_number(Some(v), 0.0) == 1.0).unwrap_or(false);
+    let has_mv = member(value, "HASMV")
+        .map(|v| js_string(v) == "1" || js_number(Some(v), 0.0) == 1.0)
+        .unwrap_or(false);
     if has_mv {
         output.insert("mvid".to_string(), Value::String(format!("{id:.0}")));
     }
@@ -936,8 +973,7 @@ pub fn parse_media_info_response(
         // 上限取 24 小时：播放地址带时效性，钉死更久只会让失效 URL 被反复复用，
         // 而 24h 已远超服务端实际下发的 600s 量级。
         let cache_ttl_secs = cache_ttl.min(MAX_CACHE_TTL_SECS);
-        let expire = now_ms
-            .saturating_add(cache_ttl_secs.saturating_mul(1000));
+        let expire = now_ms.saturating_add(cache_ttl_secs.saturating_mul(1000));
 
         out.insert("playUrl".to_string(), Value::String(play_url.to_string()));
         out.insert("expire".to_string(), Value::Number(Number::from(expire)));
@@ -952,7 +988,10 @@ pub fn parse_media_info_response(
             }
         }
     } else {
-        let msg = val.get("message").and_then(|v| v.as_str()).unwrap_or("获取播放地址失败");
+        let msg = val
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("获取播放地址失败");
         out.insert("playUrl".to_string(), Value::String(String::new()));
         out.insert("expire".to_string(), Value::Number(Number::from(0)));
         out.insert("isSuccess".to_string(), Value::Bool(false));
@@ -1001,7 +1040,10 @@ pub struct StandardArtistEntry {
 pub fn parse_playlist_entry(source: &str, value: &Value) -> Option<StandardPlaylistEntry> {
     let id_val = match source {
         "wy" => value.get("id").or_else(|| value.get("playlistId")),
-        "qq" => value.get("dissid").or_else(|| value.get("dirid")).or_else(|| value.get("disstid")),
+        "qq" => value
+            .get("dissid")
+            .or_else(|| value.get("dirid"))
+            .or_else(|| value.get("disstid")),
         "kg" => value.get("specialid").or_else(|| value.get("id")),
         "kw" => value.get("playlistid").or_else(|| value.get("id")),
         _ => value.get("id"),
@@ -1013,40 +1055,98 @@ pub fn parse_playlist_entry(source: &str, value: &Value) -> Option<StandardPlayl
     };
 
     let name = match source {
-        "qq" => value.get("dissname").and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
-        "kg" => value.get("specialname").and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "qq" => value
+            .get("dissname")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "kg" => value
+            .get("specialname")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
         _ => value.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let cover = match source {
-        "wy" => value.get("coverImgUrl").or_else(|| value.get("picUrl")).and_then(|v| v.as_str()).unwrap_or(""),
-        "qq" => value.get("imgurl").or_else(|| value.get("cover")).and_then(|v| v.as_str()).unwrap_or(""),
-        "kg" => value.get("imgurl").or_else(|| value.get("cover")).and_then(|v| v.as_str()).unwrap_or(""),
-        "kw" => value.get("pic").or_else(|| value.get("cover")).and_then(|v| v.as_str()).unwrap_or(""),
+        "wy" => value
+            .get("coverImgUrl")
+            .or_else(|| value.get("picUrl"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "qq" => value
+            .get("imgurl")
+            .or_else(|| value.get("cover"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "kg" => value
+            .get("imgurl")
+            .or_else(|| value.get("cover"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "kw" => value
+            .get("pic")
+            .or_else(|| value.get("cover"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         _ => value.get("cover").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let creator = match source {
-        "wy" => value.get("creator").and_then(|c| c.get("nickname")).and_then(|v| v.as_str()).unwrap_or(""),
-        "qq" => value.get("creator").and_then(|c| c.get("name")).and_then(|v| v.as_str())
+        "wy" => value
+            .get("creator")
+            .and_then(|c| c.get("nickname"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "qq" => value
+            .get("creator")
+            .and_then(|c| c.get("name"))
+            .and_then(|v| v.as_str())
             .or_else(|| value.get("nickname").and_then(|v| v.as_str()))
             .unwrap_or(""),
-        "kg" => value.get("nickname").or_else(|| value.get("username")).and_then(|v| v.as_str()).unwrap_or(""),
-        "kw" => value.get("uname").or_else(|| value.get("username")).and_then(|v| v.as_str()).unwrap_or(""),
+        "kg" => value
+            .get("nickname")
+            .or_else(|| value.get("username"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "kw" => value
+            .get("uname")
+            .or_else(|| value.get("username"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         _ => value.get("creator").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let description = match source {
-        "wy" => value.get("description").and_then(|v| v.as_str()).unwrap_or(""),
-        "qq" => value.get("desc").or_else(|| value.get("introduction")).and_then(|v| v.as_str()).unwrap_or(""),
+        "wy" => value
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+        "qq" => value
+            .get("desc")
+            .or_else(|| value.get("introduction"))
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         "kg" => value.get("intro").and_then(|v| v.as_str()).unwrap_or(""),
         "kw" => value.get("info").and_then(|v| v.as_str()).unwrap_or(""),
-        _ => value.get("description").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+        _ => value
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
+    }
+    .to_string();
 
     let total = match source {
-        "wy" => value.get("trackCount").and_then(|v| v.as_u64()).unwrap_or(0),
-        "qq" => value.get("songnum").or_else(|| value.get("song_count")).and_then(|v| v.as_u64()).unwrap_or(0),
+        "wy" => value
+            .get("trackCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        "qq" => value
+            .get("songnum")
+            .or_else(|| value.get("song_count"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
         "kg" => value.get("songcount").and_then(|v| v.as_u64()).unwrap_or(0),
         "kw" => value.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
         _ => value.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -1072,7 +1172,12 @@ pub fn parse_playlist_entry_json(source: &str, json: &str) -> Result<String> {
 pub fn parse_album_entry(source: &str, value: &Value) -> Option<StandardAlbumEntry> {
     let id_val = match source {
         "wy" => value.get("id"),
-        "qq" => value.get("albumMID").or_else(|| value.get("albumMid")).or_else(|| value.get("album_mid")).or_else(|| value.get("albumID")).or_else(|| value.get("album_id")),
+        "qq" => value
+            .get("albumMID")
+            .or_else(|| value.get("albumMid"))
+            .or_else(|| value.get("album_mid"))
+            .or_else(|| value.get("albumID"))
+            .or_else(|| value.get("album_id")),
         "kg" => value.get("albumid").or_else(|| value.get("id")),
         "kw" => value.get("albumid").or_else(|| value.get("id")),
         _ => value.get("id"),
@@ -1084,56 +1189,127 @@ pub fn parse_album_entry(source: &str, value: &Value) -> Option<StandardAlbumEnt
     };
 
     let name = match source {
-        "qq" => value.get("albumName").or_else(|| value.get("album_name")).and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
-        "kg" => value.get("albumname").and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "qq" => value
+            .get("albumName")
+            .or_else(|| value.get("album_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "kg" => value
+            .get("albumname")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
         _ => value.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let cover = match source {
-        "wy" => value.get("picUrl").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        "wy" => value
+            .get("picUrl")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         "qq" => {
             if let Some(c) = value.get("albumPic").and_then(|v| v.as_str()) {
                 c.to_string()
             } else if let Some(mid) = value.get("albumMID").and_then(|v| v.as_str()) {
                 format!("https://y.gtimg.cn/music/photo_new/T002R300x300M000{mid}.jpg")
             } else {
-                value.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                value
+                    .get("cover")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
             }
         }
-        "kg" => value.get("imgurl").or_else(|| value.get("cover")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        "kw" => value.get("pic").or_else(|| value.get("cover")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        _ => value.get("cover").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        "kg" => value
+            .get("imgurl")
+            .or_else(|| value.get("cover"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        "kw" => value
+            .get("pic")
+            .or_else(|| value.get("cover"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        _ => value
+            .get("cover")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     };
 
     let artist = match source {
-        "wy" => value.get("artist").and_then(|a| a.get("name")).and_then(|v| v.as_str())
-            .or_else(|| value.get("artists").and_then(|arr| arr.get(0)).and_then(|a| a.get("name")).and_then(|v| v.as_str()))
+        "wy" => value
+            .get("artist")
+            .and_then(|a| a.get("name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                value
+                    .get("artists")
+                    .and_then(|arr| arr.get(0))
+                    .and_then(|a| a.get("name"))
+                    .and_then(|v| v.as_str())
+            })
             .unwrap_or(""),
-        "qq" => value.get("singerName").or_else(|| value.get("singer_name")).and_then(|v| v.as_str())
-            .or_else(|| value.get("singers").and_then(|arr| arr.get(0)).and_then(|s| s.get("name")).and_then(|v| v.as_str()))
+        "qq" => value
+            .get("singerName")
+            .or_else(|| value.get("singer_name"))
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                value
+                    .get("singers")
+                    .and_then(|arr| arr.get(0))
+                    .and_then(|s| s.get("name"))
+                    .and_then(|v| v.as_str())
+            })
             .unwrap_or(""),
-        "kg" => value.get("singername").and_then(|v| v.as_str()).unwrap_or(""),
+        "kg" => value
+            .get("singername")
+            .and_then(|v| v.as_str())
+            .unwrap_or(""),
         "kw" => value.get("artist").and_then(|v| v.as_str()).unwrap_or(""),
         _ => value.get("artist").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let publish_time = match source {
         "wy" => value.get("publishTime").and_then(|v| {
-            if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else { v.as_u64().map(|n| n.to_string()) }
+            if let Some(s) = v.as_str() {
+                Some(s.to_string())
+            } else {
+                v.as_u64().map(|n| n.to_string())
+            }
         }),
-        "qq" => value.get("pubTime").or_else(|| value.get("publish_date")).and_then(|v| {
-            if let Some(s) = v.as_str() { Some(s.to_string()) }
-            else { v.as_u64().map(|n| n.to_string()) }
-        }),
-        "kg" => value.get("publishtime").and_then(|v| v.as_str()).map(str::to_string),
-        "kw" => value.get("releaseDate").and_then(|v| v.as_str()).map(str::to_string),
+        "qq" => value
+            .get("pubTime")
+            .or_else(|| value.get("publish_date"))
+            .and_then(|v| {
+                if let Some(s) = v.as_str() {
+                    Some(s.to_string())
+                } else {
+                    v.as_u64().map(|n| n.to_string())
+                }
+            }),
+        "kg" => value
+            .get("publishtime")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
+        "kw" => value
+            .get("releaseDate")
+            .and_then(|v| v.as_str())
+            .map(str::to_string),
         _ => None,
     };
 
     let total = match source {
         "wy" => value.get("size").and_then(|v| v.as_u64()).unwrap_or(0),
-        "qq" => value.get("song_count").or_else(|| value.get("total_song_num")).and_then(|v| v.as_u64()).unwrap_or(0),
+        "qq" => value
+            .get("song_count")
+            .or_else(|| value.get("total_song_num"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
         "kg" => value.get("songcount").and_then(|v| v.as_u64()).unwrap_or(0),
         "kw" => value.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
         _ => value.get("total").and_then(|v| v.as_u64()).unwrap_or(0),
@@ -1159,7 +1335,12 @@ pub fn parse_album_entry_json(source: &str, json: &str) -> Result<String> {
 pub fn parse_artist_entry(source: &str, value: &Value) -> Option<StandardArtistEntry> {
     let id_val = match source {
         "wy" => value.get("id"),
-        "qq" => value.get("singerMID").or_else(|| value.get("singerMid")).or_else(|| value.get("singer_mid")).or_else(|| value.get("singerID")).or_else(|| value.get("singer_id")),
+        "qq" => value
+            .get("singerMID")
+            .or_else(|| value.get("singerMid"))
+            .or_else(|| value.get("singer_mid"))
+            .or_else(|| value.get("singerID"))
+            .or_else(|| value.get("singer_id")),
         "kg" => value.get("singerid").or_else(|| value.get("id")),
         "kw" => value.get("artistid").or_else(|| value.get("id")),
         _ => value.get("id"),
@@ -1171,41 +1352,89 @@ pub fn parse_artist_entry(source: &str, value: &Value) -> Option<StandardArtistE
     };
 
     let name = match source {
-        "qq" => value.get("singerName").or_else(|| value.get("singer_name")).and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
-        "kg" => value.get("singername").and_then(|v| v.as_str()).unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "qq" => value
+            .get("singerName")
+            .or_else(|| value.get("singer_name"))
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
+        "kg" => value
+            .get("singername")
+            .and_then(|v| v.as_str())
+            .unwrap_or_else(|| value.get("name").and_then(|v| v.as_str()).unwrap_or("")),
         _ => value.get("name").and_then(|v| v.as_str()).unwrap_or(""),
-    }.to_string();
+    }
+    .to_string();
 
     let avatar = match source {
-        "wy" => value.get("picUrl").or_else(|| value.get("img1v1Url")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        "wy" => value
+            .get("picUrl")
+            .or_else(|| value.get("img1v1Url"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
         "qq" => {
             if let Some(p) = value.get("singerPic").and_then(|v| v.as_str()) {
                 p.to_string()
             } else if let Some(mid) = value.get("singerMID").and_then(|v| v.as_str()) {
                 format!("https://y.gtimg.cn/music/photo_new/T001R300x300M000{mid}.jpg")
             } else {
-                value.get("avatar").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                value
+                    .get("avatar")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string()
             }
         }
-        "kg" => value.get("imgurl").or_else(|| value.get("avatar")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        "kw" => value.get("pic").or_else(|| value.get("avatar")).and_then(|v| v.as_str()).unwrap_or("").to_string(),
-        _ => value.get("avatar").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        "kg" => value
+            .get("imgurl")
+            .or_else(|| value.get("avatar"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        "kw" => value
+            .get("pic")
+            .or_else(|| value.get("avatar"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+        _ => value
+            .get("avatar")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
     };
 
     let album_size = match source {
         "wy" => value.get("albumSize").and_then(|v| v.as_u64()).unwrap_or(0),
-        "qq" => value.get("albumNum").or_else(|| value.get("album_num")).and_then(|v| v.as_u64()).unwrap_or(0),
-        "kg" => value.get("albumcount").and_then(|v| v.as_u64()).unwrap_or(0),
+        "qq" => value
+            .get("albumNum")
+            .or_else(|| value.get("album_num"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
+        "kg" => value
+            .get("albumcount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
         "kw" => value.get("album_num").and_then(|v| v.as_u64()).unwrap_or(0),
-        _ => value.get("albumCount").and_then(|v| v.as_u64()).unwrap_or(0),
+        _ => value
+            .get("albumCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
     };
 
     let music_size = match source {
         "wy" => value.get("musicSize").and_then(|v| v.as_u64()).unwrap_or(0),
-        "qq" => value.get("songNum").or_else(|| value.get("song_num")).and_then(|v| v.as_u64()).unwrap_or(0),
+        "qq" => value
+            .get("songNum")
+            .or_else(|| value.get("song_num"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
         "kg" => value.get("songcount").and_then(|v| v.as_u64()).unwrap_or(0),
         "kw" => value.get("music_num").and_then(|v| v.as_u64()).unwrap_or(0),
-        _ => value.get("musicCount").and_then(|v| v.as_u64()).unwrap_or(0),
+        _ => value
+            .get("musicCount")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0),
     };
 
     Some(StandardArtistEntry {
@@ -1224,7 +1453,42 @@ pub fn parse_artist_entry_json(source: &str, json: &str) -> Result<String> {
     Ok(serde_json::to_string(&entry)?)
 }
 
+/// Parse one catalog page while preserving its row positions.
+///
+/// Hosts receive an aligned array so a malformed row can use their existing
+/// TypeScript fallback without losing the surrounding results. The parser is
+/// intentionally limited to the catalog shapes already exposed by the
+/// individual entry functions. Network requests, authentication and paging
+/// remain host responsibilities.
+pub fn parse_catalog_batch(
+    source: &str,
+    kind: &str,
+    rows_json: &str,
+) -> std::result::Result<String, String> {
+    if !matches!(source, "qq" | "wy") {
+        return Err("unsupported catalog provider".into());
+    }
+    let rows: Vec<Value> = serde_json::from_str(rows_json).map_err(|error| error.to_string())?;
+    if rows.len() > 1_000 {
+        return Err("provider catalog page exceeds 1000 rows".into());
+    }
+    let page = match kind {
+        "playlist" => serialize_catalog_rows(&rows, source, parse_playlist_entry),
+        "album" => serialize_catalog_rows(&rows, source, parse_album_entry),
+        "artist" => serialize_catalog_rows(&rows, source, parse_artist_entry),
+        _ => return Err("unsupported catalog kind".into()),
+    };
+    page.map_err(|error| error.to_string())
+}
 
+fn serialize_catalog_rows<T: serde::Serialize>(
+    rows: &[Value],
+    source: &str,
+    parse: fn(&str, &Value) -> Option<T>,
+) -> serde_json::Result<String> {
+    let result: Vec<_> = rows.iter().map(|row| parse(source, row)).collect();
+    serde_json::to_string(&result)
+}
 
 #[cfg(test)]
 mod tests {
@@ -1233,11 +1497,26 @@ mod tests {
 
     #[test]
     fn extracts_backend_music_id_for_different_providers() {
-        assert_eq!(extract_backend_music_id("qq", Some("123"), Some("003mid"), None), "003mid");
-        assert_eq!(extract_backend_music_id("joox", Some("456"), Some("jx_mid"), None), "jx_mid");
-        assert_eq!(extract_backend_music_id("joox", Some("456"), None, None), "456");
-        assert_eq!(extract_backend_music_id("kg", Some("789"), None, Some("ABCDEF123456")), "abcdef123456");
-        assert_eq!(extract_backend_music_id("wy", Some("999"), None, None), "999");
+        assert_eq!(
+            extract_backend_music_id("qq", Some("123"), Some("003mid"), None),
+            "003mid"
+        );
+        assert_eq!(
+            extract_backend_music_id("joox", Some("456"), Some("jx_mid"), None),
+            "jx_mid"
+        );
+        assert_eq!(
+            extract_backend_music_id("joox", Some("456"), None, None),
+            "456"
+        );
+        assert_eq!(
+            extract_backend_music_id("kg", Some("789"), None, Some("ABCDEF123456")),
+            "abcdef123456"
+        );
+        assert_eq!(
+            extract_backend_music_id("wy", Some("999"), None, None),
+            "999"
+        );
     }
 
     #[test]
@@ -1379,7 +1658,10 @@ mod tests {
         assert_eq!(md5_hex(b""), "d41d8cd98f00b204e9800998ecf8427e");
         assert_eq!(md5_hex(b"a"), "0cc175b9c0f1b6a831c399e269772661");
         assert_eq!(md5_hex(b"abc"), "900150983cd24fb0d6963f7d28e17f72");
-        assert_eq!(md5_hex(b"message digest"), "f96b697d7cb7938d525a2f31aaf161d0");
+        assert_eq!(
+            md5_hex(b"message digest"),
+            "f96b697d7cb7938d525a2f31aaf161d0"
+        );
     }
 
     #[test]
@@ -1557,5 +1839,26 @@ mod tests {
         assert_eq!(qq_parsed["name"], "周杰伦");
         assert_eq!(qq_parsed["albumSize"], 39);
         assert_eq!(qq_parsed["musicSize"], 512);
+    }
+
+    #[test]
+    fn parses_catalog_batch_and_preserves_row_alignment() {
+        let rows = r#"[
+            {"id": 1, "name": "first", "trackCount": 2},
+            {"id": null, "name": "invalid"},
+            {"id": 3, "name": "third", "trackCount": 4}
+        ]"#;
+        let result: Value =
+            serde_json::from_str(&parse_catalog_batch("wy", "playlist", rows).unwrap()).unwrap();
+        assert_eq!(result.as_array().unwrap().len(), 3);
+        assert_eq!(result[0]["id"], "1");
+        assert!(result[1].is_null());
+        assert_eq!(result[2]["total"], 4);
+    }
+
+    #[test]
+    fn rejects_oversized_catalog_page() {
+        let rows = serde_json::to_string(&vec![Value::Null; 1_001]).unwrap();
+        assert!(parse_catalog_batch("wy", "artist", &rows).is_err());
     }
 }

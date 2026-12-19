@@ -32,9 +32,7 @@ pub fn normalize_music_text(input: &str) -> String {
     for c in input.chars() {
         let mapped = match c {
             '\u{3000}' => ' ',
-            '\u{FF01}'..='\u{FF5E}' => {
-                char::from_u32(c as u32 - 0xFEE0).unwrap_or(c)
-            }
+            '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
             other => other,
         };
         for lc in mapped.to_lowercase() {
@@ -107,17 +105,26 @@ pub fn select_enrichment_candidate(
             continue;
         }
 
-        let cand_title = candidate.get("title").and_then(|v| v.as_str()).unwrap_or("");
+        let cand_title = candidate
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if normalize_music_text(cand_title) != title {
             continue;
         }
 
-        let cand_artist = candidate.get("artist").and_then(|v| v.as_str()).unwrap_or("");
+        let cand_artist = candidate
+            .get("artist")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if !artists_match(&tags.artist, cand_artist) {
             continue;
         }
 
-        let cand_duration = candidate.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cand_duration = candidate
+            .get("duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         if duration > 0 && cand_duration > 0 {
             let diff = (duration as i64 - cand_duration as i64).abs();
             if diff > 5000 {
@@ -156,7 +163,11 @@ pub fn levenshtein_similarity(a: &str, b: &str) -> f64 {
         dp[0] = i;
         for j in 1..=n {
             let temp = dp[j];
-            let cost = if a_chars[i - 1] == b_chars[j - 1] { 0 } else { 1 };
+            let cost = if a_chars[i - 1] == b_chars[j - 1] {
+                0
+            } else {
+                1
+            };
             dp[j] = (dp[j] + 1).min(dp[j - 1] + 1).min(prev + cost);
             prev = temp;
         }
@@ -189,7 +200,8 @@ pub fn score_music_match(
     // Title score (max 0.6)
     if norm_tag_title == norm_cand_title {
         score += 0.6;
-    } else if norm_tag_title.contains(&norm_cand_title) || norm_cand_title.contains(&norm_tag_title) {
+    } else if norm_tag_title.contains(&norm_cand_title) || norm_cand_title.contains(&norm_tag_title)
+    {
         let ratio = (norm_tag_title.len().min(norm_cand_title.len()) as f64)
             / (norm_tag_title.len().max(norm_cand_title.len()) as f64);
         score += 0.3 + 0.25 * ratio;
@@ -204,7 +216,9 @@ pub fn score_music_match(
     if !norm_tag_artist.is_empty() && !norm_cand_artist.is_empty() {
         if norm_tag_artist == norm_cand_artist {
             score += 0.3;
-        } else if norm_tag_artist.contains(&norm_cand_artist) || norm_cand_artist.contains(&norm_tag_artist) {
+        } else if norm_tag_artist.contains(&norm_cand_artist)
+            || norm_cand_artist.contains(&norm_tag_artist)
+        {
             score += 0.2;
         } else {
             let sim = levenshtein_similarity(&norm_tag_artist, &norm_cand_artist);
@@ -246,9 +260,18 @@ pub fn rank_enrichment_candidates(
             continue;
         }
 
-        let cand_title = candidate.get("title").and_then(|v| v.as_str()).unwrap_or("");
-        let cand_artist = candidate.get("artist").and_then(|v| v.as_str()).unwrap_or("");
-        let cand_duration = candidate.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
+        let cand_title = candidate
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cand_artist = candidate
+            .get("artist")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cand_duration = candidate
+            .get("duration")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
 
         let title_matched = normalize_music_text(cand_title) == norm_title;
         let artist_matched = artists_match(&tags.artist, cand_artist);
@@ -276,7 +299,11 @@ pub fn rank_enrichment_candidates(
         });
     }
 
-    scored.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+    scored.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     scored
 }
 
@@ -295,18 +322,9 @@ mod tests {
             normalize_music_text("Taylor Swift ft. Ice Spice"),
             "taylorswifticespice"
         );
-        assert_eq!(
-            normalize_music_text("陈奕迅 - 富士山下"),
-            "陈奕迅富士山下"
-        );
-        assert_eq!(
-            normalize_music_text("feature film"),
-            "featurefilm"
-        );
-        assert_eq!(
-            normalize_music_text("（全角） ＡＢＣ １２３"),
-            "全角abc123"
-        );
+        assert_eq!(normalize_music_text("陈奕迅 - 富士山下"), "陈奕迅富士山下");
+        assert_eq!(normalize_music_text("feature film"), "featurefilm");
+        assert_eq!(normalize_music_text("（全角） ＡＢＣ １２３"), "全角abc123");
     }
 
     #[test]

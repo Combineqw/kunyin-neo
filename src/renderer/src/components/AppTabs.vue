@@ -9,6 +9,7 @@ withDefaults(
     modelValue: string
     list: TabItem[]
     align?: 'left' | 'center' | 'right'
+    label?: string
   }>(),
   { align: 'left' }
 )
@@ -23,17 +24,18 @@ function toggle(id: string, current: string): void {
 </script>
 
 <template>
-  <ul class="tabs" :class="align" role="tablist">
-    <li
-      v-for="item in list"
-      :key="item.id"
-      class="tab pressable pressable-subtle"
-      :class="{ active: modelValue === item.id }"
-      role="tab"
-      :aria-selected="modelValue === item.id"
-      @click="toggle(item.id, modelValue)"
-    >
-      <span class="label">{{ item.label }}</span>
+  <ul class="tabs" :class="align" role="tablist" :aria-label="label">
+    <li v-for="item in list" :key="item.id" role="presentation">
+      <button
+        type="button"
+        class="tab pressable pressable-subtle"
+        :class="{ active: modelValue === item.id }"
+        role="tab"
+        :aria-selected="modelValue === item.id"
+        @click="toggle(item.id, modelValue)"
+      >
+        <span class="label">{{ item.label }}</span>
+      </button>
     </li>
   </ul>
 </template>
@@ -56,6 +58,11 @@ function toggle(id: string, current: string): void {
   justify-content: flex-end;
 }
 .tab {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  white-space: nowrap;
   cursor: pointer;
   color: var(--color-font);
   transition: opacity var(--anim-dur-fast) var(--anim-ease-smooth);

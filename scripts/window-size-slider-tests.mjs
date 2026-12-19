@@ -202,8 +202,8 @@ assert.ok(
   '读设置合并后必须调用 clampWindowSize(merged)'
 )
 assert.ok(
-  tight(settingsStoreSrc).includes('clampWindowSize(cache)'),
-  '更新设置落盘前必须调用 clampWindowSize(cache)'
+  tight(settingsStoreSrc).includes('clampWindowSize(next)'),
+  '更新设置落盘前必须调用 clampWindowSize(next)'
 )
 assert.ok(settingsStoreSrc.includes('windowSizeId'), '必须保留旧 windowSizeId 字段的迁移读取')
 assert.ok(

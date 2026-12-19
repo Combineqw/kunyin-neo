@@ -283,7 +283,7 @@ function parseInterval(s: string | null | undefined): number {
 
 // ─────────────── 编码（MusicItem → LX）───────────────
 
-/** LX 同步线格式只表达 qq/kg/wy/kw 四源。local 与 joox 没有对应分支——调用方必须按
+/** LX 同步线格式只表达 qq/kg/wy/kw 四源。local、joox、am 与 qs 没有对应分支，调用方必须按
  *  「没有 id/source 就跳过」处理（songsAsLx:233、replacePlaylist:319、lxIdMap:581），
  *  这里用 never 断言把穷尽性钉在类型上，成员增加时会直接编译失败而不是悄悄退化成 {}。 */
 export function songToJson(item: MusicItem): Json {
@@ -297,11 +297,10 @@ export function songToJson(item: MusicItem): Json {
     case 'kw':
       return kwToJson(item)
     case 'local':
-    case 'joox': {
-      const unsupported: { type: 'local' | 'joox' } = item
-      void unsupported
+    case 'joox':
+    case 'am':
+    case 'qs':
       return {}
-    }
     default: {
       const _never: never = item
       return _never

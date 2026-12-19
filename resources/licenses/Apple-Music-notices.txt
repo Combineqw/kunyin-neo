@@ -1,0 +1,24 @@
+Apple Music audio support uses the following third-party components.
+
+Temari
+Repository: https://github.com/WorldObservationLog/Temari
+Revision: 85c67622adb3
+License: MIT, provided in Temari-MIT.txt
+
+FFmpeg
+Runtime distributed by ffmpeg-static 5.3.0.
+Windows build: 6.1.1-essentials_build-www.gyan.dev
+License: GNU GPL version 3, provided in FFmpeg-GPL-3.0.txt
+Source revision: https://github.com/FFmpeg/FFmpeg/commit/e38092ef93
+Build information and configuration: FFmpeg-build.txt
+Build supplier and source information: https://www.gyan.dev/ffmpeg/builds/
+
+ffmpeg-static
+Repository: https://github.com/eugeneware/ffmpeg-static
+Version: 5.3.0
+License: GNU GPL version 3, provided in ffmpeg-static-GPL-3.0.txt
+
+The Apple Music provider and MP4/HLS handling derive from kunyin-desktop.
+Repository: https://github.com/ikunshare/kunyin-desktop
+Reference revision: fedb737e666d75b90394908f3394726c3ed3f984
+License: MIT, provided with the application.

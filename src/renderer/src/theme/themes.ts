@@ -3,6 +3,7 @@
 // 色阶（--color-primary-dark-*/light-*、字色 --color-000~1000）由 createThemeColors
 // 从主色/字色派生，与 LX 的 index.json 展开结果一致；ext 对应其 extInfo 语义覆盖。
 import { RGB_Alpha_Shade, RGB_Linear_Shade } from './colorUtils'
+import { polarNightAppearance } from './auroraAppearance'
 import type { CustomThemeConfig, ThemeFileConfig } from '@common'
 import bgLandingMoon from '../assets/theme/landingMoon.png'
 import bgJqbg from '../assets/theme/jqbg.jpg'
@@ -531,9 +532,11 @@ export const THEMES: ThemeDef[] = [
 
 /** 组装某主题的完整 CSS 变量（派生梯度 + 语义覆盖） */
 export function buildThemeColors(theme: ThemeDef): ThemeColors {
+  const appearance = theme.isCustom ? undefined : polarNightAppearance(theme.id)
   return {
     ...createThemeColors(theme.primary, theme.font, theme.isDark, theme.isDarkFont),
-    ...theme.ext
+    ...theme.ext,
+    ...appearance
   }
 }
 
@@ -629,8 +632,9 @@ export function themeDefToFileConfig(theme: ThemeDef): ThemeFileConfig {
     ['buttonMin', '--color-btn-min'],
     ['buttonHide', '--color-btn-hide']
   ]
+  const appearance = theme.isCustom ? undefined : polarNightAppearance(theme.id)
   for (const [key, cssVar] of map) {
-    const v = concreteColor(theme.ext[cssVar])
+    const v = concreteColor(appearance?.[cssVar] ?? theme.ext[cssVar])
     if (v) (config[key] as string) = v
   }
   const c1 = concreteColor(theme.ext['--aurora-c1'])

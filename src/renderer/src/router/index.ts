@@ -1,6 +1,25 @@
 import { createRouter, createWebHashHistory, type RouteRecordRaw } from 'vue-router'
 import MainLayout from '../layouts/MainLayout.vue'
 
+function loadPlaylists(): Promise<typeof import('../views/PlaylistsView.vue')> {
+  return import('../views/PlaylistsView.vue')
+}
+
+function loadSettings(): Promise<typeof import('../views/settings/index.vue')> {
+  return import('../views/settings/index.vue')
+}
+
+function warmBrowseRoutes(): void {
+  // Separate the two imports so the second waits for another idle interval.
+  window.requestIdleCallback(() => {
+    void loadSettings()
+      .catch(() => {})
+      .finally(() => {
+        window.requestIdleCallback(() => void loadPlaylists().catch(() => {}))
+      })
+  })
+}
+
 /**
  * 路由对照 Android 端 Screen.kt：
  * search · player/:songId · playlist/:playlistId · album/:albumKey
@@ -13,6 +32,7 @@ const routes: RouteRecordRaw[] = [
   {
     path: '/',
     component: MainLayout,
+    props: (route) => ({ browseRoute: route }),
     children: [
       { path: '', redirect: '/search' },
       { path: 'search', name: 'search', component: () => import('../views/SearchView.vue') },
@@ -26,7 +46,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'playlists',
         name: 'playlists',
-        component: () => import('../views/PlaylistsView.vue')
+        component: loadPlaylists
       },
       { path: 'download', name: 'download', component: () => import('../views/DownloadView.vue') },
       {
@@ -37,7 +57,7 @@ const routes: RouteRecordRaw[] = [
       {
         path: 'settings',
         name: 'settings',
-        component: () => import('../views/settings/index.vue')
+        component: loadSettings
       },
       {
         path: 'playlist/:playlistId',
@@ -68,9 +88,16 @@ export const router = createRouter({
 
 // ============ 记住最后所在页面（启动恢复；全屏播放器不记） ============
 const LAST_ROUTE_KEY = 'kunyin:lastRoute'
+export const PLAYER_ORIGIN_KEY = 'kunyinPlayerOrigin'
 
-router.afterEach((to) => {
+let browseWarmupScheduled = false
+
+router.afterEach((to, _from, failure) => {
   if (to.path.startsWith('/player')) return
+  if (!failure && !browseWarmupScheduled) {
+    browseWarmupScheduled = true
+    warmBrowseRoutes()
+  }
   try {
     localStorage.setItem(LAST_ROUTE_KEY, to.fullPath)
   } catch {
@@ -82,7 +109,9 @@ router.afterEach((to) => {
 export function getLastRoute(): string | null {
   try {
     const p = localStorage.getItem(LAST_ROUTE_KEY)
-    return p && p !== '/' ? p : null
+    if (!p || !p.startsWith('/') || p.startsWith('//') || p === '/') return null
+    const route = router.resolve(p)
+    return route.name && route.name !== 'player' ? route.fullPath : null
   } catch {
     return null
   }

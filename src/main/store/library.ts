@@ -1,23 +1,37 @@
 /**
  * 本地曲库 Repository（1:1 移植自 Android `database/LocalMusicStore.kt`）。
  *
- * better-sqlite3 是同步 API，故不需要 Android 的 scope.launch 协程；所有写操作同步执行。
+ * 曲库使用 SQLite。歌单批量添加和整单替换由可用的 Rust 工作线程处理。
  * Android 的响应式 StateFlow（playlistsFlow/favoritesFlow/revision）改为通过 IPC
  * 主动推送给渲染层：写操作后调 `notifyLibraryChanged()`（由 ipc 层注入），渲染层自行重拉。
  *
- * 收藏 = 操作 favorites 系统歌单；试听列表（trial）= 累积列表，点单曲时追加到末尾
- * （对齐 Android addToTrial：不头插、不打乱既有顺序，重复曲目由 addToPlaylist 去重）。
+ * 收藏和试听列表使用系统歌单。新加入的歌曲遵循列表插入位置设置。
  */
 import type {
   LocalPlaylist,
   MusicItem,
   MusicSource,
+  PlaylistPage,
+  PlaylistPageOptions,
+  PlaylistTrackReplacementResult,
   PlaylistSortField,
   PlaylistSortOrder,
   SystemKind
 } from '@common'
 import { invalidateDailyRecommendations } from './daily-recommendation'
+import { getMusicItemCollectionKey as songKey } from '../../common/types/music'
+import { getSettings } from './settings'
 import { localSongId } from '../modules/local-music/core'
+import { readIndexedLibraryPage, scheduleLibraryIndex } from './library-index'
+import {
+  addLivePlaylistSongs,
+  readLiveLibraryPage,
+  readLiveLibraryPlaylists,
+  readLiveLibrarySongKeys,
+  readLiveLibrarySongs,
+  replaceLivePlaylistSongs
+} from './library-live'
+import { runLibraryWrite } from './library-write-queue'
 import {
   getDb,
   SYSTEM_KIND_FAVORITES,
@@ -31,29 +45,45 @@ import {
   TABLE_SONG_REDIRECTS,
   TABLE_SONGS
 } from './db'
+import { assertSongStorageId, getMusicItemStorageId } from './song-storage'
 
 /** 歌单信息（对应 Android database/Playlist.kt），复用共享类型 */
 export type Playlist = LocalPlaylist
 
 // —— 变更通知（多订阅者，等价 Android 的 flow 广播）——
 const changeListeners = new Set<() => void>()
+let libraryRevision = 0
+let trackedChanges: number | undefined
+let trackedDataVersion: number | undefined
 export function onLibraryChange(cb: () => void): () => void {
   changeListeners.add(cb)
   return () => changeListeners.delete(cb)
 }
 function notifyChange(): void {
+  refreshLibraryRevision()
   for (const cb of changeListeners) cb()
+}
+
+function refreshLibraryRevision(): number {
+  const { changes, data_version } = getDb().prepare(
+    'SELECT total_changes() AS changes, data_version FROM pragma_data_version'
+  ).get() as {
+    changes: number
+    data_version: number
+  }
+  if (trackedChanges !== changes || trackedDataVersion !== data_version) {
+    trackedChanges = changes
+    trackedDataVersion = data_version
+    ++libraryRevision
+  }
+  return libraryRevision
 }
 
 // —— 内部 helpers ——
 function songSource(item: MusicItem): MusicSource {
   return item.type
 }
-function songKey(item: MusicItem): string {
-  return `${item.id}_${item.type}`
-}
-
-/** 收藏快速判定缓存（key=`id_source`），refreshFavoritesCache 时重建。 */
+/** 收藏判定缓存，由 refreshFavoritesCache 重建。 */
 const favoriteKeys = new Set<string>()
 /** 重定向缓存：key=`id_source` -> 目标 MusicItem */
 const redirectCache = new Map<string, MusicItem>()
@@ -63,9 +93,11 @@ let favoritesIdCache = -1
 let initialized = false
 
 function upsertSong(item: MusicItem): void {
-  getDb()
-    .prepare(`INSERT OR REPLACE INTO ${TABLE_SONGS} (song_id, source, song_json) VALUES (?, ?, ?)`)
-    .run(item.id, item.type, JSON.stringify(item))
+  const db = getDb()
+  const storageId = getMusicItemStorageId(item)
+  assertSongStorageId(db, item, storageId)
+  db.prepare(`INSERT OR REPLACE INTO ${TABLE_SONGS} (song_id, source, song_json) VALUES (?, ?, ?)`)
+    .run(storageId, item.type, JSON.stringify(item))
 }
 
 function querySystemPlaylistId(kind: string): number {
@@ -116,6 +148,16 @@ export function isFavorite(item: MusicItem): boolean {
   return favoriteKeys.has(songKey(item))
 }
 
+export async function queryFavoriteKeysAsync(): Promise<string[]> {
+  const playlistId = getFavoritesPlaylistId()
+  const revision = refreshLibraryRevision()
+  const keys = await readLiveLibrarySongKeys(playlistId)
+  const latestRevision = refreshLibraryRevision()
+  // Older addons emitted a single key for all zero-ID Kugou tracks.
+  if (keys && !keys.includes('0_kg') && revision === latestRevision) return keys
+  return queryPlaylistSongs(playlistId).flatMap((item) => (item == null ? [] : [songKey(item)]))
+}
+
 export function addFavorite(item: MusicItem): void {
   const pid = getFavoritesPlaylistId()
   if (pid <= 0) return
@@ -140,8 +182,7 @@ export function toggleFavorite(item: MusicItem): boolean {
 // ===== 试听列表（累积容器，对齐 Android addToTrial） =====
 
 /**
- * 将歌曲加入试听列表（对齐 Android LocalMusicStore.addToTrial）。
- * 追加到末尾、不打乱既有顺序；已存在的同一首由 addToPlaylist 去重。
+ * 将歌曲加入试听列表。已在列表里的歌曲保持原位。
  */
 export function addToTrial(item: MusicItem): void {
   const pid = getTrialPlaylistId()
@@ -153,6 +194,11 @@ export function queryTrialSongs(): MusicItem[] {
   const pid = getTrialPlaylistId()
   if (pid <= 0) return []
   return queryPlaylistSongs(pid)
+}
+
+export async function queryTrialSongsAsync(): Promise<MusicItem[]> {
+  const pid = getTrialPlaylistId()
+  return pid > 0 ? queryPlaylistSongsAsync(pid) : []
 }
 
 // ===== 自定义歌单管理 =====
@@ -223,20 +269,28 @@ export function renamePlaylist(playlistId: number, newName: string): void {
 }
 
 export function addToPlaylist(playlistId: number, item: MusicItem): void {
+  const atTop = getSettings().list.addToPlaylistPosition === 'top'
   const d = getDb()
   const source = songSource(item)
-  upsertSong(item)
-  const maxRow = d
-    .prepare(`SELECT MAX(position) AS m FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`)
-    .get(playlistId) as { m: number | null }
-  const maxPos = maxRow.m ?? -1
-  const info = d
-    .prepare(
-      `INSERT OR IGNORE INTO ${TABLE_PLAYLIST_SONGS}
-        (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
-    )
-    .run(playlistId, item.id, source, Date.now(), maxPos + 1)
-  if (info.changes > 0) {
+  const storageId = getMusicItemStorageId(item)
+  const added = d.transaction(() => {
+    // Replays can refresh song metadata. Keep the original membership and timestamp.
+    upsertSong(item)
+    const existing = d
+      .prepare(
+        `SELECT 1 FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ? AND song_id = ? AND source = ?`
+      )
+      .get(playlistId, storageId, source)
+    if (existing) return false
+    if (atTop) shiftPositionsDirect(playlistId, 1)
+    d.prepare(
+      `INSERT INTO ${TABLE_PLAYLIST_SONGS}
+        (playlist_id, song_id, source, added_at, position)
+        VALUES (?, ?, ?, ?, ?)`
+    ).run(playlistId, storageId, source, Date.now(), atTop ? 0 : nextPlaylistPosition(playlistId))
+    return true
+  })()
+  if (added) {
     if (playlistId === favoritesIdCache) {
       favoriteKeys.add(songKey(item))
       invalidateDailyRecommendations()
@@ -245,66 +299,103 @@ export function addToPlaylist(playlistId: number, item: MusicItem): void {
   }
 }
 
-/** Add a completed scan in one transaction and emit one change notification. */
+function nextPlaylistPosition(playlistId: number): number {
+  const row = getDb()
+    .prepare(
+      `SELECT COALESCE(MAX(position) + 1, 0) AS next FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`
+    )
+    .get(playlistId) as { next: number }
+  return row.next
+}
+
+/** Insert a batch in input order and emit one change notification. */
 export function addToPlaylistBatch(
   playlistId: number,
   items: MusicItem[]
 ): { added: number; skipped: number } {
   if (!items.length) return { added: 0, skipped: 0 }
+  const atTop = getSettings().list.addToPlaylistPosition === 'top'
   const d = getDb()
-  const existing = new Set(
-    (
-      d
-        .prepare(`SELECT song_id, source FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`)
-        .all(playlistId) as { song_id: number; source: string }[]
-    ).map((row) => `${row.song_id}_${row.source}`)
-  )
-  const insert = d.prepare(
-    `INSERT OR IGNORE INTO ${TABLE_PLAYLIST_SONGS}
-      (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
-  )
-  const maxRow = d
-    .prepare(`SELECT MAX(position) AS m FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`)
-    .get(playlistId) as { m: number | null }
-  let position = (maxRow.m ?? -1) + 1
-  let added = 0
-  let skipped = 0
-  const addedItems: MusicItem[] = []
-  const tx = d.transaction(() => {
-    for (const item of items) {
-      const key = songKey(item)
-      if (existing.has(key)) {
-        skipped++
-        continue
-      }
-      upsertSong(item)
-      const info = insert.run(playlistId, item.id, item.type, Date.now(), position++)
-      if (info.changes > 0) {
-        existing.add(key)
-        added++
-        addedItems.push(item)
-      } else {
-        skipped++
-      }
+  const addedItems = d.transaction(() => {
+    if (!d.prepare(`SELECT 1 FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`).get(playlistId)) {
+      throw new Error('歌单不存在')
     }
-  })
-  tx()
-  if (added > 0) {
+    const existing = new Set(
+      (
+        d
+          .prepare(`SELECT song_id, source FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`)
+          .all(playlistId) as { song_id: number; source: string }[]
+      ).map((row) => `${row.song_id}_${row.source}`)
+    )
+    const newItems: MusicItem[] = []
+    const seen = new Set<string>()
+    for (const item of items) {
+      const storageId = getMusicItemStorageId(item)
+      assertSongStorageId(d, item, storageId)
+      const key = `${storageId}_${item.type}`
+      if (existing.has(key)) continue
+      // De-duplicate incoming items by their full identity, even if two synthetic IDs collide.
+      const identity = songKey(item)
+      if (seen.has(identity)) continue
+      seen.add(identity)
+      newItems.push(item)
+    }
+    if (!newItems.length) return newItems
+    if (atTop) shiftPositionsDirect(playlistId, newItems.length)
+    let position = atTop ? 0 : nextPlaylistPosition(playlistId)
+    const insert = d.prepare(
+      `INSERT INTO ${TABLE_PLAYLIST_SONGS}
+        (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
+    )
+    for (const item of newItems) {
+      upsertSong(item)
+      insert.run(playlistId, getMusicItemStorageId(item), item.type, Date.now(), position++)
+    }
+    return newItems
+  })()
+  return finishPlaylistBatch(playlistId, items.length, addedItems)
+}
+
+/** Called through the library write queue to preserve the ordering of mutations. */
+export async function addToPlaylistBatchAsync(
+  playlistId: number,
+  items: MusicItem[]
+): Promise<{ added: number; skipped: number }> {
+  if (!items.length) return { added: 0, skipped: 0 }
+  if (!Number.isSafeInteger(playlistId) || playlistId < 1) {
+    throw new Error('无效歌单')
+  }
+  const atTop = getSettings().list.addToPlaylistPosition === 'top'
+  const added = await addLivePlaylistSongs(playlistId, items, Date.now(), atTop)
+  return added === null
+    ? addToPlaylistBatch(playlistId, items)
+    : finishPlaylistBatch(playlistId, items.length, added)
+}
+
+function finishPlaylistBatch(
+  playlistId: number,
+  itemCount: number,
+  addedItems: MusicItem[]
+): { added: number; skipped: number } {
+  if (addedItems.length) {
     if (playlistId === favoritesIdCache) {
       for (const item of addedItems) favoriteKeys.add(songKey(item))
       invalidateDailyRecommendations()
     }
     notifyChange()
   }
-  return { added, skipped }
+  return { added: addedItems.length, skipped: itemCount - addedItems.length }
 }
 
 export function removeFromPlaylist(playlistId: number, item: MusicItem): void {
-  const info = getDb()
+  const db = getDb()
+  const id = getMusicItemStorageId(item)
+  assertSongStorageId(db, item, id)
+  const info = db
     .prepare(
       `DELETE FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ? AND song_id = ? AND source = ?`
     )
-    .run(playlistId, item.id, songSource(item))
+    .run(playlistId, id, songSource(item))
   if (info.changes > 0) {
     if (playlistId === favoritesIdCache) {
       favoriteKeys.delete(songKey(item))
@@ -314,8 +405,75 @@ export function removeFromPlaylist(playlistId: number, item: MusicItem): void {
   }
 }
 
+/** Replace one local playlist membership while retaining its position and add timestamp. */
+export function replacePlaylistTrack(
+  playlistId: number,
+  item: MusicItem,
+  replacement: MusicItem
+): PlaylistTrackReplacementResult {
+  if (
+    !Number.isSafeInteger(playlistId) ||
+    playlistId < 1 ||
+    !Number.isSafeInteger(item.id) ||
+    !Number.isSafeInteger(replacement.id) ||
+    !item.type ||
+    !replacement.type
+  ) {
+    throw new Error('无效的换源请求')
+  }
+
+  const db = getDb()
+  const oldId = getMusicItemStorageId(item)
+  const newId = getMusicItemStorageId(replacement)
+  assertSongStorageId(db, item, oldId)
+  assertSongStorageId(db, replacement, newId)
+  const result = db.transaction((): PlaylistTrackReplacementResult => {
+    const playlist = db
+      .prepare(`SELECT 1 FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`)
+      .get(playlistId)
+    if (!playlist) return { status: 'missing' }
+
+    const original = db
+      .prepare(
+        `SELECT 1 FROM ${TABLE_PLAYLIST_SONGS}
+         WHERE playlist_id = ? AND song_id = ? AND source = ?`
+      )
+      .get(playlistId, oldId, item.type)
+    if (!original) return { status: 'missing' }
+
+    const duplicate = db
+      .prepare(
+        `SELECT 1 FROM ${TABLE_PLAYLIST_SONGS}
+         WHERE playlist_id = ? AND song_id = ? AND source = ?
+           AND NOT (song_id = ? AND source = ?)`
+      )
+      .get(playlistId, newId, replacement.type, oldId, item.type)
+    if (duplicate) return { status: 'duplicate' }
+
+    upsertSong(replacement)
+    db.prepare(
+      `UPDATE ${TABLE_PLAYLIST_SONGS} SET song_id = ?, source = ?
+       WHERE playlist_id = ? AND song_id = ? AND source = ?`
+    ).run(newId, replacement.type, playlistId, oldId, item.type)
+    return { status: 'replaced' }
+  })()
+
+  if (result.status === 'replaced') {
+    if (playlistId === favoritesIdCache) {
+      favoriteKeys.delete(songKey(item))
+      favoriteKeys.add(songKey(replacement))
+      invalidateDailyRecommendations()
+    }
+    scheduleLibraryIndex(refreshLibraryRevision())
+    notifyChange()
+  }
+  return result
+}
+
 export function moveSongInPlaylist(playlistId: number, item: MusicItem, newPosition: number): void {
-  moveSongInPlaylistDirect(playlistId, item.id, songSource(item), newPosition)
+  const id = getMusicItemStorageId(item)
+  assertSongStorageId(getDb(), item, id)
+  moveSongInPlaylistDirect(playlistId, id, songSource(item), newPosition)
   notifyChange()
 }
 
@@ -370,7 +528,7 @@ export function sortPlaylistSongs(
     `UPDATE ${TABLE_PLAYLIST_SONGS} SET position = ? WHERE playlist_id = ? AND song_id = ? AND source = ?`
   )
   const tx = d.transaction(() => {
-    sorted.forEach((m, i) => upd.run(i, playlistId, m.id, songSource(m)))
+    sorted.forEach((m, i) => upd.run(i, playlistId, getMusicItemStorageId(m), songSource(m)))
   })
   tx()
   notifyChange()
@@ -380,22 +538,42 @@ export function sortPlaylistSongs(
  * 整体替换歌单曲目（远端歌单「更新」）：清空后按传入顺序重建。
  * 事务内完成，中途失败自动回滚不丢原数据。
  */
-export function replacePlaylistSongs(playlistId: number, items: MusicItem[]): void {
+export async function replacePlaylistSongs(playlistId: number, items: MusicItem[]): Promise<void> {
+  if (!Number.isSafeInteger(playlistId) || playlistId < 1 || !Array.isArray(items)) {
+    throw new Error('无效歌单更新')
+  }
+  await runLibraryWrite(async () => {
+    const now = Date.now()
+    if (!(await replaceLivePlaylistSongs(playlistId, items, now))) {
+      replacePlaylistSongsFallback(playlistId, items, now)
+    }
+    if (playlistId === favoritesIdCache) {
+      favoriteKeys.clear()
+      for (const item of items) favoriteKeys.add(songKey(item))
+      invalidateDailyRecommendations()
+    }
+    scheduleLibraryIndex(refreshLibraryRevision())
+    notifyChange()
+  })
+}
+
+function replacePlaylistSongsFallback(playlistId: number, items: MusicItem[], now: number): void {
   const d = getDb()
-  const now = Date.now()
   const ins = d.prepare(
     `INSERT OR IGNORE INTO ${TABLE_PLAYLIST_SONGS}
       (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
   )
   const tx = d.transaction(() => {
+    if (!d.prepare(`SELECT 1 FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`).get(playlistId)) {
+      throw new Error('歌单不存在')
+    }
     d.prepare(`DELETE FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`).run(playlistId)
     items.forEach((m, i) => {
       upsertSong(m)
-      ins.run(playlistId, m.id, songSource(m), now, i)
+      ins.run(playlistId, getMusicItemStorageId(m), songSource(m), now, i)
     })
   })
   tx()
-  notifyChange()
 }
 
 // ===== 查询 =====
@@ -404,7 +582,7 @@ export function replacePlaylistSongs(playlistId: number, items: MusicItem[]): vo
 function parseSongWithRedirect(songJson: string): MusicItem {
   const item = JSON.parse(songJson) as MusicItem
   if (redirectCache.size === 0) return item
-  const target = redirectCache.get(`${item.id}_${item.type}`)
+  const target = redirectCache.get(storageKey(item))
   if (target && target.cover) item.cover = target.cover
   return item
 }
@@ -416,21 +594,140 @@ export function queryPlaylistSongs(playlistId: number, limit?: number, offset = 
      FROM ${TABLE_PLAYLIST_SONGS} ps
      INNER JOIN ${TABLE_SONGS} s ON ps.song_id = s.song_id AND ps.source = s.source
      WHERE ps.playlist_id = ?
-     ORDER BY ps.position ASC` + (paged ? ` LIMIT ? OFFSET ?` : ``)
+     ORDER BY ps.position ASC, ps.song_id ASC, ps.source ASC` + (paged ? ` LIMIT ? OFFSET ?` : ``)
   const rows = (
     paged
       ? getDb().prepare(sql).all(playlistId, limit, offset)
       : getDb().prepare(sql).all(playlistId)
   ) as { j: string }[]
+  return parsePlaylistSongs(rows.map((row) => row.j))
+}
+
+function parsePlaylistSongs(rows: string[]): MusicItem[] {
   const items: MusicItem[] = []
-  for (const r of rows) {
+  for (const json of rows) {
     try {
-      items.push(parseSongWithRedirect(r.j))
+      items.push(parseSongWithRedirect(json))
     } catch {
       /* skip corrupt rows */
     }
   }
   return items
+}
+
+export async function queryPlaylistSongsAsync(
+  playlistId: number,
+  limit?: number,
+  offset = 0
+): Promise<MusicItem[]> {
+  const rows = await readLiveLibrarySongs(playlistId, limit, offset)
+  return rows ? parsePlaylistSongs(rows) : queryPlaylistSongs(playlistId, limit, offset)
+}
+
+export async function queryPlaylistPage(
+  playlistId: number,
+  options: PlaylistPageOptions
+): Promise<PlaylistPage> {
+  if (!Number.isSafeInteger(playlistId) || playlistId < 1) throw new Error('无效歌单')
+  const { limit, offset, locate: item } = options
+  if (
+    !Number.isSafeInteger(limit) ||
+    limit < 0 ||
+    limit > 1000 ||
+    !Number.isSafeInteger(offset) ||
+    offset < 0 ||
+    offset > 0xffffffff ||
+    typeof options.query !== 'string' ||
+    (item &&
+      (!Number.isSafeInteger(item.id) ||
+        typeof item.type !== 'string' ||
+        (item.hash !== undefined && typeof item.hash !== 'string')))
+  ) {
+    throw new Error('无效歌单查询')
+  }
+  const query = options.query.trim().slice(0, 300).split(/\s+/).slice(0, 16).join(' ')
+  const locate = item && { id: getMusicItemStorageId(item), type: item.type }
+  const revision = refreshLibraryRevision()
+  scheduleLibraryIndex(revision)
+  const indexed = await readIndexedLibraryPage(revision, playlistId, { ...options, query, locate })
+  let currentRevision = refreshLibraryRevision()
+  if (indexed && revision === currentRevision) {
+    return { ...indexed, revision, songs: indexed.songs.map(parseSongWithRedirect) }
+  }
+  if (revision !== currentRevision) scheduleLibraryIndex(currentRevision)
+  const request = { query, limit, offset, locate }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const live = await readLiveLibraryPage(playlistId, request)
+    const latestRevision = refreshLibraryRevision()
+    if (currentRevision !== latestRevision) scheduleLibraryIndex(latestRevision)
+    if (!live) break
+    if (currentRevision === latestRevision) {
+      return { ...live, revision: latestRevision, songs: live.songs.map(parseSongWithRedirect) }
+    }
+    currentRevision = latestRevision
+  }
+  return queryCanonicalPlaylistPage(playlistId, request)
+}
+
+function queryCanonicalPlaylistPage(
+  playlistId: number,
+  { query, limit, offset, locate }: PlaylistPageOptions
+): PlaylistPage {
+  const params: (string | number)[] = [playlistId]
+  const fields = ['title', 'artist', 'album']
+  const terms = query ? query.split(' ') : []
+  const filters = terms
+    .map((term) => {
+      params.push(term.toLowerCase())
+      const parameter = params.length
+      return `AND (${fields
+        .map(
+          (field) =>
+            `instr(kunyin_lower(IIF(json_valid(s.song_json), json_extract(s.song_json, '$.${field}'), NULL)), @${parameter})`
+        )
+        .join(' OR ')})`
+    })
+    .join(' ')
+  const from = `FROM ${TABLE_PLAYLIST_SONGS} p
+    JOIN ${TABLE_SONGS} s USING(song_id, source)
+    WHERE p.playlist_id = @1 AND json_valid(s.song_json) ${filters}`
+  const order = 'p.position, p.song_id, p.source'
+  const db = getDb()
+  const bindings = Object.fromEntries(params.map((value, index) => [String(index + 1), value]))
+  return db.transaction((): PlaylistPage => {
+    const { total } = db.prepare(`SELECT count(*) AS total ${from}`).get(bindings) as {
+      total: number
+    }
+    let position: number | null = null
+    if (locate) {
+      const row = db
+        .prepare(
+          `SELECT idx FROM (SELECT p.song_id, p.source,
+      row_number() OVER (ORDER BY ${order}) - 1 AS idx ${from})
+      WHERE song_id = @songId AND source = @source`
+        )
+        .get({ ...bindings, songId: locate.id, source: locate.type }) as { idx: number } | undefined
+      position = row?.idx ?? null
+    }
+    const rows = limit
+      ? (db
+          .prepare(
+            `SELECT s.song_json AS j ${from} ORDER BY ${order}
+      LIMIT @limit OFFSET @offset`
+          )
+          .all({ ...bindings, limit, offset }) as { j: string }[])
+      : []
+    return {
+      revision: libraryRevision,
+      total,
+      position,
+      songs: rows.map((row) => parseSongWithRedirect(row.j))
+    }
+  })()
+}
+
+export async function getPlaylistsAsync(): Promise<Playlist[]> {
+  return (await readLiveLibraryPlaylists()) ?? getPlaylists()
 }
 
 /** 全部歌单（含系统歌单在前），带曲目数与首曲封面。对齐 Android refreshPlaylists。 */
@@ -526,25 +823,24 @@ export function migrateLocalSongPath(item: MusicItem, filePath: string): MusicIt
     .get(newId)
   if (conflict) throw new Error('目标路径对应的歌曲已存在')
   const tx = d.transaction(() => {
-    d.prepare(`UPDATE ${TABLE_PLAYLIST_SONGS} SET song_id = ? WHERE song_id = ? AND source = 'local'`).run(
-      newId,
-      oldId
-    )
-    d.prepare(`UPDATE ${TABLE_SONG_REDIRECTS} SET song_id = ? WHERE song_id = ? AND source = 'local'`).run(
-      newId,
-      oldId
-    )
-    d.prepare(`UPDATE ${TABLE_PLAY_EVENTS} SET song_id = ? WHERE song_id = ? AND source = 'local'`).run(
-      newId,
-      oldId
-    )
+    d.prepare(
+      `UPDATE ${TABLE_PLAYLIST_SONGS} SET song_id = ? WHERE song_id = ? AND source = 'local'`
+    ).run(newId, oldId)
+    d.prepare(
+      `UPDATE ${TABLE_SONG_REDIRECTS} SET song_id = ? WHERE song_id = ? AND source = 'local'`
+    ).run(newId, oldId)
+    d.prepare(
+      `UPDATE ${TABLE_PLAY_EVENTS} SET song_id = ? WHERE song_id = ? AND source = 'local'`
+    ).run(newId, oldId)
     d.prepare(
       `INSERT OR REPLACE INTO ${TABLE_SONG_METADATA}
        (song_id, source, tags_json, updated_at)
        SELECT ?, source, tags_json, updated_at
        FROM ${TABLE_SONG_METADATA} WHERE song_id = ? AND source = 'local'`
     ).run(newId, oldId)
-    d.prepare(`DELETE FROM ${TABLE_SONG_METADATA} WHERE song_id = ? AND source = 'local'`).run(oldId)
+    d.prepare(`DELETE FROM ${TABLE_SONG_METADATA} WHERE song_id = ? AND source = 'local'`).run(
+      oldId
+    )
     d.prepare(`DELETE FROM ${TABLE_SONGS} WHERE song_id = ? AND source = 'local'`).run(oldId)
     upsertSong(next)
   })
@@ -608,7 +904,7 @@ export function addToPlaylistDirect(
         `INSERT OR IGNORE INTO ${TABLE_PLAYLIST_SONGS}
           (playlist_id, song_id, source, added_at, position) VALUES (?, ?, ?, ?, ?)`
       )
-      .run(playlistId, item.id, item.type, addedAt, position)
+      .run(playlistId, getMusicItemStorageId(item), item.type, addedAt, position)
     return Number(info.changes) > 0
   })()
 }
@@ -676,6 +972,42 @@ export function moveSongInPlaylistDirect(
   tx()
 }
 
+/**
+ * Apply the remote composite-key order, then retain local-only entries in their
+ * original relative order. Skip writes when order and positions already match.
+ */
+export function reorderPlaylistDirect(
+  playlistId: number,
+  ordered: { id: number; source: string }[]
+): void {
+  const d = getDb()
+  const entries = d
+    .prepare(
+      `SELECT song_id, source, position FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ? ORDER BY position ASC`
+    )
+    .all(playlistId) as { song_id: number; source: string; position: number }[]
+  const keyOf = (id: number, source: string): string => `${id}_${source}`
+  const byKey = new Map(entries.map((entry) => [keyOf(entry.song_id, entry.source), entry]))
+  const target = new Map<string, (typeof entries)[number]>()
+  for (const entry of ordered) {
+    const key = keyOf(entry.id, entry.source)
+    const existing = byKey.get(key)
+    if (existing && !target.has(key)) target.set(key, existing)
+  }
+  for (const entry of entries) {
+    const key = keyOf(entry.song_id, entry.source)
+    if (!target.has(key)) target.set(key, entry)
+  }
+  const result = [...target.values()]
+  if (result.every((entry, index) => entry === entries[index] && entry.position === index)) return
+  const update = d.prepare(
+    `UPDATE ${TABLE_PLAYLIST_SONGS} SET position = ? WHERE playlist_id = ? AND song_id = ? AND source = ?`
+  )
+  d.transaction(() => {
+    result.forEach((entry, index) => update.run(index, playlistId, entry.song_id, entry.source))
+  })()
+}
+
 /** 头部插入前，把歌单内全部歌曲 position += delta。 */
 export function shiftPositionsDirect(playlistId: number, delta: number): void {
   if (delta === 0) return
@@ -723,30 +1055,40 @@ export function refreshAfterRestore(): void {
 // ===== 歌词/封面重定向 =====
 
 export function getRedirect(item: MusicItem): MusicItem | undefined {
-  return redirectCache.get(songKey(item))
+  return redirectCache.get(storageKey(item))
 }
 
 export function hasRedirect(item: MusicItem): boolean {
-  return redirectCache.has(songKey(item))
+  return redirectCache.has(storageKey(item))
+}
+
+function storageKey(item: MusicItem): string {
+  return `${getMusicItemStorageId(item)}_${item.type}`
 }
 
 export function setRedirect(source: MusicItem, target: MusicItem): void {
-  getDb()
+  const id = getMusicItemStorageId(source)
+  const db = getDb()
+  assertSongStorageId(db, source, id)
+  db
     .prepare(
       `INSERT OR REPLACE INTO ${TABLE_SONG_REDIRECTS}
         (song_id, source, target_song_json, created_at) VALUES (?, ?, ?, ?)`
     )
-    .run(source.id, source.type, JSON.stringify(target), Date.now())
-  redirectCache.set(songKey(source), target)
+    .run(id, source.type, JSON.stringify(target), Date.now())
+  redirectCache.set(storageKey(source), target)
   refreshFavoritesCache()
   notifyChange()
 }
 
 export function clearRedirect(item: MusicItem): void {
-  getDb()
+  const db = getDb()
+  const id = getMusicItemStorageId(item)
+  assertSongStorageId(db, item, id)
+  db
     .prepare(`DELETE FROM ${TABLE_SONG_REDIRECTS} WHERE song_id = ? AND source = ?`)
-    .run(item.id, item.type)
-  if (redirectCache.delete(songKey(item))) {
+    .run(id, item.type)
+  if (redirectCache.delete(storageKey(item))) {
     refreshFavoritesCache()
     notifyChange()
   }

@@ -131,6 +131,8 @@ export class DomLyricPlayer {
       hasKeyContaining(keys, 'line.normal.annotation.visible') ||
       hasKeyContaining(keys, 'line.normal.annotation.translate.visible') ||
       hasKeyContaining(keys, 'line.normal.annotation.roman.visible') ||
+      hasKeyContaining(keys, 'line.normal.sort') ||
+      hasKeyContaining(keys, 'scroll.anchorMainText') ||
       hasKeyContaining(keys, 'language')
 
     if (needUpdateSize) {
@@ -212,6 +214,11 @@ export class DomLyricPlayer {
     if (line) {
       this.event.emit('lineContextMenu', line, index, event)
     }
+  }
+
+  /** Re-measure attached rows when host styles change outside the player config. */
+  refreshLayout(): void {
+    if (!this.context.destroyed) this.onSizeUpdate()
   }
 
   get element() {

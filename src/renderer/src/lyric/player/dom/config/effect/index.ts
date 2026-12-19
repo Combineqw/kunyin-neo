@@ -16,6 +16,10 @@ export interface Root {
    * Blur effect.
    */
   blur?: Blur
+  /** Minimum opacity for the peripheral lyrics. 1 leaves all row opacity to the line styles. */
+  peripheralOpacity?: number
+  /** Focal range in lyric rows. Smaller values sharpen the separation between near and far lines. */
+  focusRange?: number
 }
 
 export type { Scale, Blur }

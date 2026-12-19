@@ -10,6 +10,7 @@ import ContextMenu, { type MenuItem } from './ContextMenu.vue'
 import ListAddDialog from './ListAddDialog.vue'
 import QualityDialog from './QualityDialog.vue'
 import RedirectDialog from './RedirectDialog.vue'
+import ReplaceSourceDialog from './ReplaceSourceDialog.vue'
 import {
   PLATFORM_SHORT_TAGS,
   blockedQualityIds,
@@ -33,6 +34,9 @@ const props = defineProps<{
   selected?: boolean
   /** 当前所在本地歌单 id；设置后右键菜单出现「从此列表移除」 */
   removableFrom?: number
+  /** 当前所在本地歌单 id；设置后右键菜单出现「换源」 */
+  replaceableIn?: number
+  replaceableQueueKind?: 'local' | 'trial'
   /** 聚合搜索结果使用 Provider 来源标记，qqc 的 MusicItem.type 本身为 qq。 */
   sourceTag?: string
 }>()
@@ -72,6 +76,7 @@ function onFavorite(): void {
 const addDialog = ref(false)
 // 歌词重定向弹窗
 const redirectDialog = ref(false)
+const replaceSourceDialog = ref(false)
 
 // 右键完整菜单
 const menu = ref<{ x: number; y: number } | null>(null)
@@ -101,6 +106,8 @@ function buildMenu(): MenuItem[] {
   ]
   if (props.removableFrom != null)
     items.push({ key: 'remove', label: '从此列表移除', icon: 'trash', divider: true })
+  if (props.replaceableIn != null)
+    items.push({ key: 'replaceSource', label: '换源…', icon: 'refresh', divider: true })
   const nav: MenuItem[] = []
   if (albumRouteId(it)) nav.push({ key: 'album', label: '查看专辑', icon: 'library' })
   // 歌手 id 缺失（部分源接口不给）时不放入口，避免点进空白页；多歌手展开子菜单逐个选
@@ -166,6 +173,9 @@ function onSelect(key: string): void {
       break
     case 'remove':
       if (props.removableFrom != null) void library.removeFromPlaylist(props.removableFrom, it)
+      break
+    case 'replaceSource':
+      if (props.replaceableIn != null) replaceSourceDialog.value = true
       break
     case 'album': {
       const aid = albumRouteId(it)
@@ -256,6 +266,13 @@ function onSelect(key: string): void {
     <ListAddDialog v-if="addDialog" :items="[item]" @close="addDialog = false" />
     <QualityDialog v-if="qualityDialog" :items="[item]" @close="qualityDialog = false" />
     <RedirectDialog v-if="redirectDialog" :item="item" @close="redirectDialog = false" />
+    <ReplaceSourceDialog
+      v-if="replaceSourceDialog && replaceableIn != null"
+      :playlist-id="replaceableIn"
+      :playlist-kind="replaceableQueueKind ?? 'local'"
+      :item="item"
+      @close="replaceSourceDialog = false"
+    />
   </div>
 </template>
 
@@ -285,6 +302,17 @@ function onSelect(key: string): void {
 }
 .song-row.active {
   color: var(--color-primary-font);
+}
+html.aurora-tonal .song-row.selected {
+  color: var(--color-button-font-selected);
+  background: var(--color-button-background-selected);
+}
+html.aurora-tonal .song-row.selected :is(.source-tag, .album, .time, .op:not(.liked)) {
+  color: var(--color-button-font-selected);
+}
+html.aurora-tonal .op:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: -2px;
 }
 
 .cell {
@@ -367,6 +395,10 @@ function onSelect(key: string): void {
   border-radius: 4px;
   color: var(--color-badge-tertiary);
   background: color-mix(in srgb, var(--color-badge-tertiary) 12%, transparent);
+}
+html.aurora-tonal .source-tag {
+  color: var(--color-font-label);
+  background: color-mix(in srgb, currentColor 8%, transparent);
 }
 .cell.singer {
   flex: 0 0 22%;

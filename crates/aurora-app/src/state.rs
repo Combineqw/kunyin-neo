@@ -95,12 +95,30 @@ pub enum WySearchStatus {
 impl AppTrack {
     pub fn from_song_record(record: &SongRecord) -> Self {
         let value: serde_json::Value = serde_json::from_str(&record.song_json).unwrap_or_default();
-        let title = value.get("title").and_then(|v| v.as_str()).unwrap_or("未知曲目").to_string();
-        let artist = value.get("artist").and_then(|v| v.as_str()).unwrap_or("未知歌手").to_string();
-        let album = value.get("album").and_then(|v| v.as_str()).unwrap_or("未知专辑").to_string();
+        let title = value
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知曲目")
+            .to_string();
+        let artist = value
+            .get("artist")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知歌手")
+            .to_string();
+        let album = value
+            .get("album")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知专辑")
+            .to_string();
         let duration_ms = value.get("duration").and_then(|v| v.as_u64()).unwrap_or(0);
-        let cover_url = value.get("cover").and_then(|v| v.as_str()).map(str::to_string);
-        let file_path = value.get("path").and_then(|v| v.as_str()).map(str::to_string);
+        let cover_url = value
+            .get("cover")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let file_path = value
+            .get("path")
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
 
         Self {
             id: record.id,
@@ -121,6 +139,13 @@ pub trait LocalPlaybackBackend: Send {
     fn stop(&mut self) -> Result<(), String>;
     fn seek(&mut self, position_ms: u64) -> Result<(), String>;
     fn snapshot(&self) -> NativePlaybackSnapshot;
+    fn snapshot_with_track_id(&self) -> (NativePlaybackSnapshot, Option<usize>) {
+        (self.snapshot(), None)
+    }
+    fn supports_gapless_queue(&self) -> bool {
+        false
+    }
+    fn queue_next(&mut self, _path: &Path, _track_index: usize) {}
     fn set_volume(&self, volume: f32, muted: bool);
     fn set_equalizer(&self, _enabled: bool, _bands: [f32; 10]) {}
 }
@@ -144,6 +169,18 @@ impl LocalPlaybackBackend for NativePlaybackEngine {
 
     fn snapshot(&self) -> NativePlaybackSnapshot {
         NativePlaybackEngine::snapshot(self)
+    }
+
+    fn snapshot_with_track_id(&self) -> (NativePlaybackSnapshot, Option<usize>) {
+        NativePlaybackEngine::snapshot_with_track_id(self)
+    }
+
+    fn queue_next(&mut self, path: &Path, track_index: usize) {
+        NativePlaybackEngine::queue_next(self, path, track_index);
+    }
+
+    fn supports_gapless_queue(&self) -> bool {
+        true
     }
 
     fn set_volume(&self, volume: f32, muted: bool) {
@@ -223,6 +260,7 @@ pub struct AppState {
     pub queue: Vec<AppTrack>,
     pub queue_index: usize,
     auto_advance_failure_index: Option<usize>,
+    gapless_armed_index: Option<usize>,
     pub player_session: PlaybackSession,
     pub local_playback: Option<Box<dyn LocalPlaybackBackend>>,
     pub playback_error: Option<String>,
@@ -233,6 +271,7 @@ pub struct AppState {
     pub current_tracks: Vec<AppTrack>,
     pub search_query: String,
     pub search_results: Vec<AppTrack>,
+    pub search_offset: usize,
     pub search_error: Option<String>,
     pub kg_search_results: Vec<KgSearchResult>,
     pub kg_search_generation: u64,
@@ -322,6 +361,7 @@ impl AppState {
             queue: Vec::new(),
             queue_index: 0,
             auto_advance_failure_index: None,
+            gapless_armed_index: None,
             player_session: PlaybackSession::default(),
             local_playback: None,
             playback_error: None,
@@ -332,6 +372,7 @@ impl AppState {
             current_tracks: Vec::new(),
             search_query: String::new(),
             search_results: Vec::new(),
+            search_offset: 0,
             search_error: None,
             kg_search_results: Vec::new(),
             kg_search_generation: 0,
@@ -420,7 +461,10 @@ impl AppState {
 
     pub fn with_library_path(path: impl AsRef<Path>) -> Result<Self, String> {
         let path = path.as_ref();
-        if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| !parent.as_os_str().is_empty())
+        {
             std::fs::create_dir_all(parent)
                 .map_err(|error| format!("cannot create library directory: {error}"))?;
         }
@@ -623,6 +667,17 @@ impl AppState {
         self.player_session.pause();
         backend.set_volume(self.volume, self.muted);
         backend.set_equalizer(self.dsp.enabled, self.dsp.bands);
+        let armed_gapless_index = if backend.supports_gapless_queue() {
+            queue
+                .get(queue_index.saturating_add(1))
+                .and_then(|next| next.file_path.as_deref())
+                .map(|path| {
+                    backend.queue_next(Path::new(path), queue_index.saturating_add(1));
+                    queue_index.saturating_add(1)
+                })
+        } else {
+            None
+        };
         if let Err(error) = backend.play() {
             self.playback_error = Some(error.clone());
             return Err(error);
@@ -633,6 +688,7 @@ impl AppState {
         self.queue = queue;
         self.queue_index = queue_index;
         self.auto_advance_failure_index = None;
+        self.gapless_armed_index = armed_gapless_index;
         self.player_session
             .load(format!("{}:{}", track.source, track.id), duration_ms);
         self.player_session.play();
@@ -793,7 +849,8 @@ impl AppState {
             self.qq_playback_error = Some("QQ 音乐搜索结果已失效".to_string());
             return None;
         };
-        if track.id.trim().is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_alphanumeric()) {
+        if track.id.trim().is_empty() || !track.id.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        {
             self.qq_playback_error = Some("QQ 音乐曲目缺少有效的播放标识".to_string());
             return None;
         }
@@ -1313,7 +1370,10 @@ impl AppState {
 
     pub fn append_authst_clipboard_utf16(&mut self, units: &mut [u16]) {
         self.authst_pending_high_surrogate = None;
-        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
         let mut pasted = String::from_utf16_lossy(&units[..end]);
         for character in pasted.chars().filter(|character| !character.is_control()) {
             if self.authst_input.len() + character.len_utf8()
@@ -1491,6 +1551,9 @@ impl AppState {
     }
 
     pub fn next_track(&mut self) -> Result<bool, String> {
+        if !self.has_remote_track() {
+            let _ = self.synchronize_local_playback();
+        }
         if self.has_remote_track() {
             return Ok(false);
         }
@@ -1510,6 +1573,9 @@ impl AppState {
     }
 
     pub fn previous_track(&mut self) -> Result<bool, String> {
+        if !self.has_remote_track() {
+            self.synchronize_local_playback();
+        }
         if self.has_remote_track() {
             let position_ms = self
                 .local_playback
@@ -1572,27 +1638,32 @@ impl AppState {
         match self.current_route {
             AppRoute::Library => {
                 if let Ok(records) = lib.list_songs(5_000, 0) {
-                    self.library_model
-                        .replace_tracks(
-                            records
-                                .iter()
-                                .filter(|record| record.source == "local")
-                                .map(AppTrack::from_song_record)
-                                .collect(),
-                        );
+                    self.library_model.replace_tracks(
+                        records
+                            .iter()
+                            .filter(|record| record.source == "local")
+                            .map(AppTrack::from_song_record)
+                            .collect(),
+                    );
                 }
             }
             AppRoute::Trial => {
-                if let Ok(Some(trial_id)) = lib.system_playlist_id(aurora_library::SYSTEM_KIND_TRIAL) {
+                if let Ok(Some(trial_id)) =
+                    lib.system_playlist_id(aurora_library::SYSTEM_KIND_TRIAL)
+                {
                     if let Ok(records) = lib.query_playlist_songs(trial_id) {
-                        self.current_tracks = records.iter().map(AppTrack::from_song_record).collect();
+                        self.current_tracks =
+                            records.iter().map(AppTrack::from_song_record).collect();
                     }
                 }
             }
             AppRoute::Favorites => {
-                if let Ok(Some(fav_id)) = lib.system_playlist_id(aurora_library::SYSTEM_KIND_FAVORITES) {
+                if let Ok(Some(fav_id)) =
+                    lib.system_playlist_id(aurora_library::SYSTEM_KIND_FAVORITES)
+                {
                     if let Ok(records) = lib.query_playlist_songs(fav_id) {
-                        self.current_tracks = records.iter().map(AppTrack::from_song_record).collect();
+                        self.current_tracks =
+                            records.iter().map(AppTrack::from_song_record).collect();
                     }
                 }
             }
@@ -1609,6 +1680,7 @@ impl AppState {
     }
 
     pub fn search(&mut self, query: &str) {
+        self.search_offset = 0;
         self.search_query = query.to_string();
         self.invalidate_kg_search();
         self.invalidate_kw_search();
@@ -1643,6 +1715,7 @@ impl AppState {
     }
 
     fn invalidate_kg_search(&mut self) {
+        self.search_offset = 0;
         self.invalidate_kg_playback_request();
         self.kg_search_generation = self.kg_search_generation.wrapping_add(1);
         self.kg_search_status = KgSearchStatus::Idle;
@@ -1653,6 +1726,7 @@ impl AppState {
     }
 
     fn invalidate_kw_search(&mut self) {
+        self.search_offset = 0;
         if self.kw_playback_loading {
             self.invalidate_kw_playback_request();
         }
@@ -1750,6 +1824,7 @@ impl AppState {
     }
 
     fn invalidate_qq_search(&mut self) {
+        self.search_offset = 0;
         if self.qq_playback_loading {
             self.invalidate_qq_playback_request();
         }
@@ -1762,6 +1837,7 @@ impl AppState {
     }
 
     fn invalidate_wy_search(&mut self) {
+        self.search_offset = 0;
         if self.wy_playback_loading {
             self.invalidate_wy_playback_request();
         }
@@ -1886,7 +1962,10 @@ impl AppState {
 
     pub fn append_search_clipboard_utf16(&mut self, units: &[u16]) {
         self.search_pending_high_surrogate = None;
-        let end = units.iter().position(|unit| *unit == 0).unwrap_or(units.len());
+        let end = units
+            .iter()
+            .position(|unit| *unit == 0)
+            .unwrap_or(units.len());
         let pasted = String::from_utf16_lossy(&units[..end]);
         let text: String = pasted
             .chars()
@@ -1925,6 +2004,54 @@ impl AppState {
             self.search_results.clone(),
         );
         model.filtered_results().into_iter().cloned().collect()
+    }
+
+    pub fn search_visible_rows(height: i32) -> usize {
+        (height.saturating_sub(80 + 176).max(0) / 48) as usize
+    }
+
+    fn search_result_count(&self) -> usize {
+        use crate::components::SearchSourceTab;
+        match self.search_source_tab {
+            SearchSourceTab::Kg => self.kg_search_results.len(),
+            SearchSourceTab::Kw => self.kw_search_results.len(),
+            SearchSourceTab::Qq => self.qq_search_results.len(),
+            SearchSourceTab::Wy => self.wy_search_results.len(),
+            _ => self.filtered_search_results().len(),
+        }
+    }
+
+    pub fn search_offset_for_view(&self, visible_rows: usize) -> usize {
+        self.search_offset.min(
+            self.search_result_count()
+                .saturating_sub(visible_rows.max(1)),
+        )
+    }
+
+    pub fn scroll_search(&mut self, rows: isize, visible_rows: usize) {
+        let current = self.search_offset_for_view(visible_rows);
+        self.search_offset = if rows < 0 {
+            current.saturating_sub(rows.unsigned_abs())
+        } else {
+            current.saturating_add(rows as usize)
+        };
+        self.search_offset = self.search_offset_for_view(visible_rows);
+    }
+
+    pub fn search_row_index(&self, y: i32, height: i32) -> Option<usize> {
+        let row_y = y.checked_sub(176)?;
+        if row_y < 0 || row_y % 48 >= 44 {
+            return None;
+        }
+        let row = (row_y / 48) as usize;
+        let visible_rows = Self::search_visible_rows(height);
+        if row >= visible_rows {
+            return None;
+        }
+        let index = self
+            .search_offset_for_view(visible_rows)
+            .saturating_add(row);
+        (index < self.search_result_count()).then_some(index)
     }
 
     pub fn search_empty_state(&self) -> Option<String> {
@@ -2008,6 +2135,16 @@ impl AppState {
 
     pub fn toggle_play_pause(&mut self) -> PlaybackStatus {
         let has_remote_track = self.has_remote_track();
+        if !has_remote_track {
+            let _ = self.synchronize_local_playback();
+        }
+        let restart_ended_track = self
+            .local_playback
+            .as_ref()
+            .is_some_and(|backend| backend.snapshot().status == NativePlaybackStatus::Ended);
+        if restart_ended_track {
+            self.gapless_armed_index = None;
+        }
         if let Some(backend) = self.local_playback.as_mut() {
             let status = backend.snapshot().status;
             let remote_ended = has_remote_track && status == NativePlaybackStatus::Ended;
@@ -2029,8 +2166,10 @@ impl AppState {
                 self.player_session.pause();
                 return PlaybackStatus::Paused;
             }
-            let snapshot = backend.snapshot();
-            self.sync_local_snapshot(snapshot);
+            let _ = self.synchronize_local_playback();
+            if restart_ended_track {
+                self.arm_gapless_successor();
+            }
             return self.player_session.snapshot().status;
         }
 
@@ -2052,17 +2191,14 @@ impl AppState {
     }
 
     pub fn seek_to(&mut self, position_ms: u64) -> PlaybackSnapshot {
+        let _ = self.synchronize_local_playback();
+        self.gapless_armed_index = None;
         if let Some(backend) = self.local_playback.as_mut() {
             if let Err(error) = backend.seek(position_ms) {
                 self.playback_error = Some(error);
             }
-            if let Some(snapshot) = self
-                .local_playback
-                .as_ref()
-                .map(|backend| backend.snapshot())
-            {
-                self.sync_local_snapshot(snapshot);
-            }
+            let _ = self.synchronize_local_playback();
+            self.arm_gapless_successor();
             return self.player_session.snapshot();
         }
 
@@ -2072,12 +2208,7 @@ impl AppState {
     }
 
     pub fn tick(&mut self, elapsed_ms: u64) -> PlaybackSnapshot {
-        if let Some(snapshot) = self
-            .local_playback
-            .as_ref()
-            .map(|backend| backend.snapshot())
-        {
-            self.sync_local_snapshot(snapshot.clone());
+        if let Some(snapshot) = self.synchronize_local_playback() {
             if snapshot.status == NativePlaybackStatus::Ended
                 && self.auto_advance_failure_index != Some(self.queue_index)
             {
@@ -2162,6 +2293,8 @@ impl AppState {
 
     pub fn stop_playback(&mut self) -> Result<(), String> {
         self.invalidate_remote_playback_requests();
+        let _ = self.synchronize_local_playback();
+        self.gapless_armed_index = None;
         let has_remote_track = self.has_remote_track();
         if let Some(backend) = self.local_playback.as_mut() {
             backend.stop()?;
@@ -2203,6 +2336,7 @@ impl AppState {
 
     pub fn set_search_tab(&mut self, tab: crate::components::SearchSourceTab) {
         if self.search_source_tab != tab {
+            self.search_offset = 0;
             self.invalidate_kg_search();
             self.invalidate_kw_search();
             self.invalidate_qq_search();
@@ -2238,7 +2372,9 @@ impl AppState {
         self.library_offset = if rows < 0 {
             self.library_offset.saturating_sub(rows.unsigned_abs())
         } else {
-            self.library_offset.saturating_add(rows as usize).min(max_offset)
+            self.library_offset
+                .saturating_add(rows as usize)
+                .min(max_offset)
         };
     }
 
@@ -2261,27 +2397,71 @@ impl AppState {
     }
 
     fn sync_local_snapshot(&mut self, snapshot: NativePlaybackSnapshot) {
-        let duration = self.player_session.snapshot().duration_ms;
-        match snapshot.status {
+        let status = match snapshot.status {
             NativePlaybackStatus::Playing => {
-                self.player_session.seek(snapshot.position_ms.min(duration));
-                self.player_session.play();
                 self.playback_error = None;
+                PlaybackStatus::Playing
             }
-            NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => {
-                self.player_session.seek(snapshot.position_ms.min(duration));
-                self.player_session.pause();
-            }
-            NativePlaybackStatus::Ended => {
-                self.player_session.seek(duration);
-            }
+            NativePlaybackStatus::Paused | NativePlaybackStatus::Idle => PlaybackStatus::Paused,
+            NativePlaybackStatus::Ended => PlaybackStatus::Ended,
             NativePlaybackStatus::Error => {
-                self.player_session.seek(snapshot.position_ms.min(duration));
-                self.player_session.pause();
                 self.playback_error = snapshot.last_error;
+                PlaybackStatus::Paused
+            }
+        };
+        self.player_session
+            .synchronize(snapshot.position_ms, snapshot.duration_ms, status);
+        self.sync_lyric_position(self.player_session.snapshot().position_ms);
+    }
+
+    fn synchronize_local_playback(&mut self) -> Option<NativePlaybackSnapshot> {
+        let (snapshot, audible_index) = self.local_playback.as_ref()?.snapshot_with_track_id();
+        let mut changed_track = false;
+        if let Some(index) = audible_index.filter(|index| *index < self.queue.len()) {
+            if index != self.queue_index {
+                if let Some(track) = self.queue.get(index).cloned() {
+                    self.queue_index = index;
+                    self.current_track = Some(track.clone());
+                    self.player_session.load(
+                        format!("{}:{}", track.source, track.id),
+                        snapshot.duration_ms.unwrap_or(track.duration_ms),
+                    );
+                    self.auto_advance_failure_index = None;
+                    self.gapless_armed_index = None;
+                    self.set_lyric_lines(load_track_lyrics(&track));
+                    changed_track = true;
+                }
             }
         }
-        self.sync_lyric_position(self.player_session.snapshot().position_ms);
+        self.sync_local_snapshot(snapshot.clone());
+        if changed_track {
+            self.arm_gapless_successor();
+        }
+        Some(snapshot)
+    }
+
+    fn arm_gapless_successor(&mut self) {
+        let Some(next_index) = self.queue_index.checked_add(1) else {
+            return;
+        };
+        if self.gapless_armed_index == Some(next_index) {
+            return;
+        }
+        let Some(path) = self
+            .queue
+            .get(next_index)
+            .and_then(|track| track.file_path.as_deref())
+        else {
+            return;
+        };
+        let Some(backend) = self.local_playback.as_mut() else {
+            return;
+        };
+        if !backend.supports_gapless_queue() {
+            return;
+        }
+        self.gapless_armed_index = Some(next_index);
+        backend.queue_next(Path::new(path), next_index);
     }
 }
 
@@ -2390,10 +2570,16 @@ mod tests {
 
     struct FakeBackend {
         snapshot: Arc<Mutex<NativePlaybackSnapshot>>,
+        audible_track_index: Option<Arc<Mutex<Option<usize>>>>,
+        queued_track_indices: Option<Arc<Mutex<Vec<usize>>>>,
     }
 
+    type SnapshotCell = Arc<Mutex<NativePlaybackSnapshot>>;
+    type AudibleIndexCell = Arc<Mutex<Option<usize>>>;
+    type QueuedIndexCell = Arc<Mutex<Vec<usize>>>;
+
     impl FakeBackend {
-        fn new(duration_ms: u64) -> (Self, Arc<Mutex<NativePlaybackSnapshot>>) {
+        fn new(duration_ms: u64) -> (Self, SnapshotCell) {
             let snapshot = Arc::new(Mutex::new(NativePlaybackSnapshot {
                 status: NativePlaybackStatus::Idle,
                 last_error: None,
@@ -2407,7 +2593,25 @@ mod tests {
                 queued_frames: 0,
                 dropped_frames: 0,
             }));
-            (Self { snapshot: snapshot.clone() }, snapshot)
+            (
+                Self {
+                    snapshot: snapshot.clone(),
+                    audible_track_index: None,
+                    queued_track_indices: None,
+                },
+                snapshot,
+            )
+        }
+
+        fn new_gapless(
+            duration_ms: u64,
+        ) -> (Self, SnapshotCell, AudibleIndexCell, QueuedIndexCell) {
+            let (mut backend, snapshot) = Self::new(duration_ms);
+            let audible_track_index = Arc::new(Mutex::new(None));
+            let queued_track_indices = Arc::new(Mutex::new(Vec::new()));
+            backend.audible_track_index = Some(Arc::clone(&audible_track_index));
+            backend.queued_track_indices = Some(Arc::clone(&queued_track_indices));
+            (backend, snapshot, audible_track_index, queued_track_indices)
         }
     }
 
@@ -2434,6 +2638,25 @@ mod tests {
 
         fn snapshot(&self) -> NativePlaybackSnapshot {
             self.snapshot.lock().unwrap().clone()
+        }
+
+        fn snapshot_with_track_id(&self) -> (NativePlaybackSnapshot, Option<usize>) {
+            let snapshot = self.snapshot();
+            let audible_track_index = self
+                .audible_track_index
+                .as_ref()
+                .and_then(|index| *index.lock().unwrap());
+            (snapshot, audible_track_index)
+        }
+
+        fn supports_gapless_queue(&self) -> bool {
+            self.queued_track_indices.is_some()
+        }
+
+        fn queue_next(&mut self, _path: &Path, track_index: usize) {
+            if let Some(indices) = &self.queued_track_indices {
+                indices.lock().unwrap().push(track_index);
+            }
         }
 
         fn set_volume(&self, _volume: f32, _muted: bool) {}
@@ -2506,6 +2729,137 @@ mod tests {
             quality: "无损".to_string(),
             quality_ids: vec!["sq".to_string()],
         }
+    }
+
+    #[test]
+    fn rust_ui_native_timeline_adopts_late_duration_and_preserves_transport() {
+        let (backend, snapshot) = FakeBackend::new(0);
+        snapshot.lock().unwrap().duration_ms = None;
+        let mut state = AppState::new();
+        state
+            .start_local_playback(test_track(93, 0), Box::new(backend))
+            .unwrap();
+        {
+            let mut backend = snapshot.lock().unwrap();
+            backend.position_ms = 4_500;
+            backend.duration_ms = Some(90_000);
+        }
+        let playing = state.tick(100);
+        assert_eq!(playing.duration_ms, 90_000);
+        assert_eq!(playing.position_ms, 4_500);
+        assert_eq!(playing.status, PlaybackStatus::Playing);
+        assert_eq!(playing.track_id.as_deref(), Some("test:93"));
+        {
+            let mut backend = snapshot.lock().unwrap();
+            backend.status = NativePlaybackStatus::Paused;
+            backend.position_ms = 9_000;
+            backend.duration_ms = Some(100_000);
+        }
+        let paused = state.tick(100);
+        assert_eq!(paused.duration_ms, 100_000);
+        assert_eq!(paused.position_ms, 9_000);
+        assert_eq!(paused.status, PlaybackStatus::Paused);
+        {
+            let mut backend = snapshot.lock().unwrap();
+            backend.status = NativePlaybackStatus::Ended;
+            backend.position_ms = 100_000;
+        }
+        let ended = state.tick(100);
+        assert_eq!(ended.position_ms, 100_000);
+        assert_eq!(ended.status, PlaybackStatus::Ended);
+    }
+
+    #[test]
+    fn rust_ui_native_timeline_does_not_restart_at_stale_or_actual_duration() {
+        let (backend, snapshot) = FakeBackend::new(180_000);
+        let mut state = AppState::new();
+        state
+            .start_local_playback(test_track(94, 180_000), Box::new(backend))
+            .unwrap();
+        for position in [180_000, 240_000] {
+            {
+                let mut backend = snapshot.lock().unwrap();
+                backend.position_ms = position;
+                backend.duration_ms = Some(240_000);
+            }
+            let actual = state.tick(100);
+            assert_eq!(actual.position_ms, position);
+            assert_eq!(actual.duration_ms, 240_000);
+            assert_eq!(actual.status, PlaybackStatus::Playing);
+        }
+        snapshot.lock().unwrap().duration_ms = Some(0);
+        assert_eq!(state.tick(100).duration_ms, 240_000);
+    }
+
+    #[test]
+    fn rust_ui_search_scroll_reaches_every_source_and_maps_clicks() {
+        use crate::components::SearchSourceTab;
+        for tab in [
+            SearchSourceTab::All,
+            SearchSourceTab::Local,
+            SearchSourceTab::Kg,
+            SearchSourceTab::Kw,
+            SearchSourceTab::Qq,
+            SearchSourceTab::Wy,
+        ] {
+            let mut state = AppState::new();
+            state.set_search_tab(tab);
+            state.search_results = (0..30)
+                .map(|id| {
+                    let mut track = test_track(id, 1_000);
+                    track.source = "local".to_string();
+                    track
+                })
+                .collect();
+            state.kg_search_results = (0..30).map(|id| test_kg_track(&id.to_string())).collect();
+            state.kw_search_results = (0..30).map(|id| test_kw_track(&id.to_string())).collect();
+            state.qq_search_results = (0..30).map(|id| test_qq_track(&id.to_string())).collect();
+            state.wy_search_results = (0..30).map(|id| test_wy_track(&id.to_string())).collect();
+            let visible = AppState::search_visible_rows(660);
+            assert_eq!(visible, 8);
+            state.scroll_search(isize::MAX, visible);
+            assert_eq!(state.search_offset, 22, "{tab:?}");
+            assert_eq!(state.search_row_index(176, 660), Some(22), "{tab:?}");
+            assert_eq!(
+                state.search_row_index(176 + 7 * 48, 660),
+                Some(29),
+                "{tab:?}"
+            );
+            assert_eq!(state.search_row_index(175, 660), None);
+            assert_eq!(state.search_row_index(176 + 44, 660), None);
+            assert_eq!(state.search_row_index(176 + 8 * 48, 660), None);
+            state.scroll_search(isize::MIN, visible);
+            assert_eq!(state.search_offset, 0);
+        }
+    }
+
+    #[test]
+    fn rust_ui_search_scroll_resets_and_clamps_after_resize_or_result_changes() {
+        let mut state = AppState::new();
+        state.search_results = (0..30).map(|id| test_track(id, 1_000)).collect();
+        state.scroll_search(isize::MAX, AppState::search_visible_rows(660));
+        assert_eq!(state.search_offset, 22);
+        state.scroll_search(0, AppState::search_visible_rows(1000));
+        assert_eq!(state.search_offset, 15);
+        state.scroll_search(isize::MAX, AppState::search_visible_rows(480));
+        assert_eq!(state.search_offset, 26);
+        assert_eq!(state.search_row_index(176 + 3 * 48, 480), Some(29));
+        assert_eq!(state.search_row_index(176 + 4 * 48, 480), None);
+        assert_eq!(AppState::search_visible_rows(200), 0);
+        assert_eq!(state.search_row_index(176, 200), None);
+        state.search_results.truncate(2);
+        assert_eq!(state.search_row_index(176, 660), Some(0));
+        assert_eq!(state.search_row_index(224, 660), Some(1));
+        assert_eq!(state.search_row_index(272, 660), None);
+        state.search("changed query");
+        assert_eq!(state.search_offset, 0);
+        state.search_offset = 25;
+        state.set_search_tab(crate::components::SearchSourceTab::Kg);
+        assert_eq!(state.search_offset, 0);
+        state.search_offset = 25;
+        state.search_query = "refresh".to_string();
+        state.begin_kg_search();
+        assert_eq!(state.search_offset, 0);
     }
 
     #[test]
@@ -2681,11 +3035,7 @@ mod tests {
         assert!(state.filtered_search_results().is_empty());
 
         state.set_search_tab(crate::components::SearchSourceTab::Kg);
-        assert!(!state.apply_kw_search_result(
-            generation,
-            &query,
-            Err("旧标签结果".to_string())
-        ));
+        assert!(!state.apply_kw_search_result(generation, &query, Err("旧标签结果".to_string())));
         assert!(state.kw_search_results.is_empty());
     }
 
@@ -2979,7 +3329,11 @@ mod tests {
 
         assert!(state.begin_kw_playback(0).is_none());
         assert!(!state.kw_playback_loading);
-        assert!(state.kw_playback_error.as_deref().unwrap().contains("数字 ID"));
+        assert!(state
+            .kw_playback_error
+            .as_deref()
+            .unwrap()
+            .contains("数字 ID"));
     }
 
     #[test]
@@ -2993,7 +3347,11 @@ mod tests {
         assert!(old_cancel.load(Ordering::Acquire));
         assert!(!cancel.load(Ordering::Acquire));
         assert_ne!(old_generation, generation);
-        assert!(!state.finish_qq_playback(old_generation, "0039MnYb0qxYhV", Err("stale".to_string())));
+        assert!(!state.finish_qq_playback(
+            old_generation,
+            "0039MnYb0qxYhV",
+            Err("stale".to_string())
+        ));
         assert!(state.qq_playback_loading);
 
         assert!(state.finish_qq_playback(generation, &track.id, Err("解析失败".to_string())));
@@ -3133,7 +3491,9 @@ mod tests {
             state.append_authst_utf16_unit(unit);
         }
 
-        let candidate = state.begin_authst_validation().expect("credential submitted");
+        let candidate = state
+            .begin_authst_validation()
+            .expect("credential submitted");
         assert_eq!(candidate, "KUNYIN-SECRET-123");
         assert!(state.authst_input.is_empty());
         assert!(state.authst_validating);
@@ -3207,6 +3567,7 @@ mod tests {
                 channels: 2,
             },
             queued_frames: 128,
+            consumed_frames: 96,
             dropped_frames: 3,
             device_name: Some("virtual".to_string()),
             dsp: aurora_audio::DspPipelineSnapshot {
@@ -3223,6 +3584,13 @@ mod tests {
             underflow_count: 0,
             is_virtual: true,
             is_exclusive: false,
+            audible_track_id: None,
+            next_armed: false,
+            transition: None,
+            limited_peak_db: None,
+            transitions_completed: 0,
+            transitions_cancelled: 0,
+            mix_active: false,
             last_error: None,
         });
         assert_eq!(snapshot.status, NativePlaybackStatus::Playing);
@@ -3241,7 +3609,12 @@ mod tests {
         assert!(state.previous_track().unwrap());
         assert!(state.queue.is_empty());
         assert_eq!(
-            state.local_playback.as_ref().unwrap().snapshot().position_ms,
+            state
+                .local_playback
+                .as_ref()
+                .unwrap()
+                .snapshot()
+                .position_ms,
             0
         );
         assert_eq!(
@@ -3272,7 +3645,10 @@ mod tests {
         }
 
         state.append_search_clipboard_utf16(
-            " 🌤\r\n夜曲\t\0忽略".encode_utf16().collect::<Vec<_>>().as_slice(),
+            " 🌤\r\n夜曲\t\0忽略"
+                .encode_utf16()
+                .collect::<Vec<_>>()
+                .as_slice(),
         );
 
         assert_eq!(state.search_query, "晴天 🌤  夜曲 ");
@@ -3301,18 +3677,28 @@ mod tests {
 
     #[test]
     fn queue_navigation_and_previous_replay_are_deterministic() {
-        let queue = vec![test_track(1, 10_000), test_track(2, 10_000), test_track(3, 10_000)];
+        let queue = vec![
+            test_track(1, 10_000),
+            test_track(2, 10_000),
+            test_track(3, 10_000),
+        ];
         let mut state = AppState::new();
-        state.play_queue_at(queue, 1).expect("queue item should play");
+        state
+            .play_queue_at(queue, 1)
+            .expect("queue item should play");
         assert_eq!(state.queue_index, 1);
         assert_eq!(state.current_track.as_ref().unwrap().id, 2);
 
         assert!(state.previous_track().expect("previous should play"));
         assert_eq!(state.queue_index, 0);
 
-        state.play_queue_at(state.queue.clone(), 1).expect("queue item should play");
+        state
+            .play_queue_at(state.queue.clone(), 1)
+            .expect("queue item should play");
         state.seek_to(4_000);
-        assert!(state.previous_track().expect("previous should replay current"));
+        assert!(state
+            .previous_track()
+            .expect("previous should replay current"));
         assert_eq!(state.queue_index, 1);
         assert_eq!(state.snapshot().position_ms, 0);
 
@@ -3325,7 +3711,9 @@ mod tests {
     fn simulated_end_advances_once_to_next_queue_item() {
         let queue = vec![test_track(11, 1_000), test_track(12, 2_000)];
         let mut state = AppState::new();
-        state.play_queue_at(queue, 0).expect("first queue item should play");
+        state
+            .play_queue_at(queue, 0)
+            .expect("first queue item should play");
         state.tick(1_000);
         assert_eq!(state.queue_index, 1);
         assert_eq!(state.current_track.as_ref().unwrap().id, 12);
@@ -3345,6 +3733,57 @@ mod tests {
         assert_eq!(state.queue_index, 1);
         assert_eq!(state.current_track.as_ref().unwrap().id, 22);
         assert_eq!(state.snapshot().status, PlaybackStatus::Playing);
+    }
+
+    #[test]
+    fn gapless_consumed_boundary_updates_queue_identity_and_rearms_once() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock should be after Unix epoch")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "kunyin-gapless-state-test-{}-{unique}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("create gapless fixture directory");
+        let mut queue = vec![
+            test_track(31, 1_000),
+            test_track(31, 1_000),
+            test_track(33, 1_000),
+        ];
+        for (index, track) in queue.iter_mut().enumerate() {
+            let path = root.join(format!("track-{index}.wav"));
+            std::fs::write(&path, b"fixture").expect("create gapless path fixture");
+            track.source = "local".to_string();
+            track.title = format!("Track {index}");
+            track.file_path = Some(path.to_string_lossy().into_owned());
+        }
+        let (backend, snapshot, audible_index, queued_indices) = FakeBackend::new_gapless(1_000);
+        let mut state = AppState::new();
+        state
+            .start_local_playback_in_queue(queue, 0, Box::new(backend))
+            .expect("gapless fake backend should start");
+        assert_eq!(*queued_indices.lock().unwrap(), vec![1]);
+
+        *audible_index.lock().unwrap() = Some(1);
+        {
+            let mut current = snapshot.lock().unwrap();
+            current.position_ms = 245;
+            current.status = NativePlaybackStatus::Playing;
+        }
+        let audible = state.tick(0);
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.current_track.as_ref().unwrap().title, "Track 1");
+        assert_eq!(audible.track_id.as_deref(), Some("local:31"));
+        assert_eq!(audible.position_ms, 245);
+        assert_eq!(*queued_indices.lock().unwrap(), vec![1, 2]);
+
+        state.seek_to(500);
+        assert_eq!(state.queue_index, 1);
+        assert_eq!(state.snapshot().position_ms, 500);
+        assert_eq!(*queued_indices.lock().unwrap(), vec![1, 2, 2]);
+
+        std::fs::remove_dir_all(root).expect("remove gapless path fixtures");
     }
 
     #[test]
@@ -3391,8 +3830,8 @@ mod tests {
         assert_eq!(state.library_model.tracks.len(), 1);
 
         drop(state);
-        let mut reopened = AppState::with_library_path(&database_path)
-            .expect("reopen test library after scan");
+        let mut reopened =
+            AppState::with_library_path(&database_path).expect("reopen test library after scan");
         reopened.navigate_to(AppRoute::Library);
         assert_eq!(reopened.library_model.tracks.len(), 1);
         assert_eq!(reopened.library_model.tracks[0].title, "测试曲目");
@@ -3449,7 +3888,10 @@ mod tests {
         state.player_session.play();
         state.tick(6000); // at 6s
 
-        let active = state.active_lyric.as_ref().expect("active lyric must exist at 6s");
+        let active = state
+            .active_lyric
+            .as_ref()
+            .expect("active lyric must exist at 6s");
         assert_eq!(active.text, "第一句主歌");
         assert_eq!(active.index, 1);
         assert_eq!(state.mini_player.current_lyric, "第一句主歌");
@@ -3459,8 +3901,7 @@ mod tests {
     fn local_lyrics_prefer_nonempty_sidecar_over_embedded_tags() {
         let root = temporary_lyrics_directory("sidecar-precedence");
         let audio_path = root.join("track.flac");
-        std::fs::write(root.join("track.lrc"), "[00:01.00]侧车歌词")
-            .expect("write sidecar lyrics");
+        std::fs::write(root.join("track.lrc"), "[00:01.00]侧车歌词").expect("write sidecar lyrics");
 
         let lines = select_local_lyrics(&audio_path, Some("[00:01.00]内嵌歌词"));
         assert_eq!(lines.len(), 1);
@@ -3567,9 +4008,15 @@ mod tests {
         assert_eq!(state.eq_visualizer.bands[0], state.dsp.bands[0]);
 
         // Search tab
-        assert_eq!(state.search_source_tab, crate::components::SearchSourceTab::All);
+        assert_eq!(
+            state.search_source_tab,
+            crate::components::SearchSourceTab::All
+        );
         state.set_search_tab(crate::components::SearchSourceTab::Qq);
-        assert_eq!(state.search_source_tab, crate::components::SearchSourceTab::Qq);
+        assert_eq!(
+            state.search_source_tab,
+            crate::components::SearchSourceTab::Qq
+        );
 
         // Playlist detail opening
         let pl_vm = crate::components::PlaylistDetailViewModel::new(
@@ -3585,9 +4032,15 @@ mod tests {
         assert!(state.selected_playlist.is_some());
 
         // Library tab and search
-        assert_eq!(state.library_model.current_tab, crate::components::LibraryCategoryTab::Tracks);
+        assert_eq!(
+            state.library_model.current_tab,
+            crate::components::LibraryCategoryTab::Tracks
+        );
         state.switch_library_tab(crate::components::LibraryCategoryTab::Albums);
-        assert_eq!(state.library_model.current_tab, crate::components::LibraryCategoryTab::Albums);
+        assert_eq!(
+            state.library_model.current_tab,
+            crate::components::LibraryCategoryTab::Albums
+        );
         state.set_library_search("七里香");
         assert_eq!(state.library_model.search_query, "七里香");
 

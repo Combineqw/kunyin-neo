@@ -4,7 +4,7 @@ import {
   createAbortError,
   onAbortSignal,
   throwIfAborted,
-  watchBody
+  watchResponseBody
 } from './abortable'
 
 /**
@@ -17,6 +17,8 @@ import {
 
 export interface RequestOptions {
   method?: string
+  /** Bulk Range requests stay on their original host. Normal calls default to follow. */
+  redirect?: RequestRedirect
   headers?: Record<string, string>
   query?: Record<string, string | number | boolean | undefined>
   /** 对象 → JSON；字符串/URLSearchParams 原样发送 */
@@ -82,6 +84,7 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
       method: options.method ?? 'GET',
       headers,
       body,
+      redirect: options.redirect,
       signal: controller.signal
     })
     // 响应头已到，整体超时到此为止：下载动辄几分钟，继续用 timeout 会把正常下载掐断
@@ -91,16 +94,11 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
       return response
     }
     // body 交给调用方流式消费；空闲超时与外部取消都在流这一层生效，正常结束/取消/出错都会解绑
-    const bodyStream = watchBody(response.body, {
+    return watchResponseBody(response, {
       idleTimeout: options.idleTimeout ?? 0,
-      onIdle: () => controller.abort(),
+      onInterrupt: () => controller.abort(),
       signal: options.signal,
       onSettled: detach
-    })
-    return new Response(bodyStream, {
-      status: response.status,
-      statusText: response.statusText,
-      headers: response.headers
     })
   } catch (error) {
     clearTimeout(timer)
@@ -125,7 +123,7 @@ export interface RawNodeResponse {
  */
 export async function requestRawWithHeaders(
   url: string,
-  options: RequestOptions = {}
+  options: RequestOptions & { maxBytes?: number } = {}
 ): Promise<RawNodeResponse> {
   const headers: Record<string, string> = { 'User-Agent': DEFAULT_UA, ...options.headers }
   if (options.cookie) headers['Cookie'] = options.cookie
@@ -147,7 +145,8 @@ export async function requestRawWithHeaders(
   return await new Promise<RawNodeResponse>((resolve, reject) => {
     const req = net.request({
       method: options.method ?? 'GET',
-      url: buildUrl(url, options.query)
+      url: buildUrl(url, options.query),
+      redirect: options.redirect
     })
     for (const [k, v] of Object.entries(headers)) req.setHeader(k, v)
 
@@ -170,8 +169,15 @@ export async function requestRawWithHeaders(
 
     req.on('response', (res) => {
       const chunks: Buffer[] = []
+      let bytes = 0
       idle.touch()
       res.on('data', (c: Buffer) => {
+        bytes += c.length
+        if (options.maxBytes !== undefined && bytes > options.maxBytes) {
+          finish(() => reject(new Error('Response body exceeds its size limit')))
+          req.abort()
+          return
+        }
         chunks.push(c)
         idle.touch()
       })
@@ -182,6 +188,7 @@ export async function requestRawWithHeaders(
       })
       res.on('error', (e: Error) => finish(() => reject(toError(e))))
     })
+    req.on('abort', () => finish(() => reject(createAbortError())))
     req.on('error', (e: Error) => finish(() => reject(toError(e))))
     if (body != null) req.write(body)
     req.end()

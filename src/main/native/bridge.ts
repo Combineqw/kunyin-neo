@@ -4,6 +4,52 @@ import { fileURLToPath } from 'node:url'
 import { join, sep } from 'node:path'
 
 type NativeBinding = {
+  providerParseQsTrackBatch?(rowsJson: string): Promise<string>
+  providerParseQsCatalogBatch?(kind: string, rowsJson: string): Promise<string>
+  providerParseCatalogBatch?(source: string, kind: string, rowsJson: string): Promise<string>
+  audioCencClassicSessionCreate?(
+    moov: Uint8Array,
+    fileSize: number,
+    mdatPayloadRangesJson: string,
+    expectedKid: Uint8Array | null,
+    key: Uint8Array
+  ): Promise<string>
+  audioCencClassicSessionInfo?(sessionId: string): string
+  audioCencClassicSamplesForRange?(sessionId: string, start: number, length: number): string
+  audioCencClassicMoovClear?(sessionId: string, moov: Uint8Array): Uint8Array
+  audioCencClassicRangeDecrypt?(sessionId: string, rangeStart: number, bytes: Uint8Array): Promise<Uint8Array>
+  audioCencClassicFileClear?(inputPath: string, outputPath: string, keyHex: string, expectedKidHex?: string | null): Promise<string>
+  audioCencSessionCreate?(initSegment: Uint8Array, keyId: Uint8Array, key: Uint8Array): Promise<string>
+  audioCencDecryptRange?(sessionId: string, rangeStart: number, bytes: Uint8Array): Promise<Uint8Array>
+  audioCencSessionClose?(sessionId: string): boolean
+  lxSourceInspect?(script: string): Promise<string>
+  prepareLibraryIndex?(path: string): Promise<number[]>
+  readLibraryPage?(path: string, playlist: number, query: string, limit: number, offset: number, id?: number, source?: string): Promise<string>
+  readRecentPlayHistory?(path: string, beforeId: number | null, limit: number): Promise<string>
+  readLiveLibraryPlaylists?(path: string): Promise<string>
+  replaceLivePlaylistSongs?(path: string, playlist: number, songsJson: string, addedAt: number): Promise<void>
+  addLivePlaylistSongs?(path: string, playlist: number, songsJson: string, addedAt: number, atTop: boolean): Promise<number[]>
+  readLiveLibrarySongKeys?(path: string, playlist: number): Promise<string>
+  readLiveLibrarySongs?(path: string, playlist: number, limit?: number, offset?: number): Promise<string>
+  readLiveLibraryPage?(
+    path: string,
+    playlist: number,
+    query: string,
+    limit: number,
+    offset: number,
+    id?: number,
+    source?: string
+  ): Promise<string>
+  lxSourceResolve?(
+    script: string,
+    source: string,
+    musicInfoJson: string,
+    quality: string
+  ): Promise<string>
+  providerParseJooxTrack?(itemJson: string): string
+  providerParseJooxSearchPage?(responseJson: string, page: number, size: number): Promise<string>
+  customSourceBuildHttpRequest?(itemJson: string, quality: string): string
+  customSourceParseHttpResponse?(bytes: Uint8Array, nowMs: number): Promise<string>
   scanDirectory(dir: string): string
   parseTrack(path: string): string
   scanLyrics(dir: string): string
@@ -135,6 +181,17 @@ type NativeBinding = {
   audioSinkSetVolume?(sinkId: string, volume: number, muted: boolean): boolean
   audioSinkConfigureDsp?(sinkId: string, dspConfigJson: string): string
   audioSinkSnapshot?(sinkId: string): string | null
+  audioSinkQueueNext?(sinkId: string, nextCacheId: string, nextTrackId: number): boolean
+  audioSinkQueueNextWithMeta?(
+    sinkId: string,
+    nextCacheId: string,
+    nextTrackId: number,
+    metaJson: string
+  ): boolean
+  audioSinkSetMixOptions?(sinkId: string, optionsJson: string): boolean
+  audioSinkCancelTransition?(sinkId: string): boolean
+  audioSinkTransitionLog?(sinkId: string): string
+  audioSinkClearQueueNext?(sinkId: string): boolean
   audioSinkClose?(sinkId: string): boolean
   audioDevicesEnumerate?(): string
   audioSinkSwitchDevice?(
@@ -182,11 +239,8 @@ type NativeBinding = {
     rangeStart?: number | null,
     rangeEnd?: number | null
   ): string
-  networkPlanStreamRange?(
-    startByte: number,
-    totalBytes: number,
-    chunkSize: number
-  ): string
+  networkPlanStreamRange?(startByte: number, totalBytes: number, chunkSize: number): string
+  networkParseContentRange?(header: string): NativeContentRange | null | undefined
   networkValidateProxy?(enable: boolean, host: string, port: number): string
   lyricsParseSyllables?(lrcText: string): string
   lyricsComputeSyllableProgress?(lineJson: string, timeMs: number): string
@@ -219,18 +273,11 @@ type NativeBinding = {
     candidateArtist: string,
     candidateDurationMs: number
   ): number
-  matcherRankCandidates?(
-    tagsJson: string,
-    durationMs: number,
-    candidatesJson: string
-  ): string
+  matcherRankCandidates?(tagsJson: string, durationMs: number, candidatesJson: string): string
   downloadSniffAudioExtension?(filePath: string): string | null
   downloadParseFlacQualityTag?(filePath: string): string | null
   downloadNormalizeTitle?(title: string): string
-  downloadSelectAlternativeCandidate?(
-    targetTitle: string,
-    candidatesJson: string
-  ): string | null
+  downloadSelectAlternativeCandidate?(targetTitle: string, candidatesJson: string): string | null
 }
 
 export type NativeAudioDeviceInfo = {
@@ -252,12 +299,26 @@ export type NativeSinkSnapshot = {
   sourceFormat: { sampleRate: number; channels: number } | null
   outputFormat: { sampleRate: number; channels: number }
   queuedFrames: number
+  consumedFrames?: number
   droppedFrames: number
   deviceName: string | null
   dsp: NativeDspPipelineSnapshot
   underflowCount: number
   isVirtual: boolean
   isExclusive: boolean
+  audibleTrackId?: number | null
+  nextArmed?: boolean
+  transition?: {
+    strategy: string
+    progress: number
+    state: string
+    fromTrack: number
+    toTrack: number
+  } | null
+  limitedPeakDb?: number
+  transitionsCompleted?: number
+  transitionsCancelled?: number
+  lastError?: string | null
 }
 
 export type NativeDspPipelineConfig = {
@@ -467,6 +528,186 @@ function dirnameOfImportMeta(url: string): string {
   return cut > 0 ? path.slice(0, cut) : path
 }
 
+export function getNativeLibraryIndex(): Required<Pick<NativeBinding, 'prepareLibraryIndex' | 'readLibraryPage'>> | null {
+  const binding = loadBinding()
+  if (!binding?.prepareLibraryIndex || !binding.readLibraryPage) return null
+  return { prepareLibraryIndex: binding.prepareLibraryIndex, readLibraryPage: binding.readLibraryPage }
+}
+
+export function getNativePlayHistory():
+  | Required<Pick<NativeBinding, 'readRecentPlayHistory'>>
+  | null {
+  const binding = loadBinding()
+  if (typeof binding?.readRecentPlayHistory !== 'function') return null
+  return { readRecentPlayHistory: binding.readRecentPlayHistory }
+}
+
+export async function nativeParseQsTrackBatch<T extends object>(rows: unknown[]): Promise<T[] | null> {
+  const payload = JSON.stringify(rows)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) {
+    throw new Error('汽水音乐歌曲页超过 8 MiB 限制')
+  }
+  const call = loadBinding()?.providerParseQsTrackBatch
+  if (typeof call !== 'function') return null
+  const parsed: unknown = JSON.parse(await call(payload))
+  if (!Array.isArray(parsed) || parsed.length !== rows.length) {
+    throw new Error('Rust 汽水音乐歌曲页映射结果无效')
+  }
+  return parsed.filter((item): item is T =>
+    !!item && typeof item === 'object' && !Array.isArray(item)
+  )
+}
+
+export async function nativeParseQsCatalogBatch<T extends object>(
+  kind: 'album' | 'artist' | 'playlist',
+  rows: unknown[]
+): Promise<T[] | null> {
+  const payload = JSON.stringify(rows)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) {
+    throw new Error('汽水音乐目录页超过 8 MiB 限制')
+  }
+  const call = loadBinding()?.providerParseQsCatalogBatch
+  if (typeof call !== 'function') return null
+  const parsed: unknown = JSON.parse(await call(kind, payload))
+  if (!Array.isArray(parsed) || parsed.some((item) => !item || typeof item !== 'object' || Array.isArray(item))) {
+    throw new Error('Rust 汽水音乐目录页映射结果无效')
+  }
+  return parsed as T[]
+}
+
+export async function nativeParseProviderCatalog<T extends object>(
+  source: 'qq' | 'wy',
+  kind: 'album' | 'artist' | 'playlist',
+  rows: readonly unknown[]
+): Promise<(T | null)[] | null> {
+  const call = loadBinding()?.providerParseCatalogBatch
+  if (!call) return null
+  try {
+    const payload = JSON.stringify(rows)
+    if (Buffer.byteLength(payload) > 8 * 1024 * 1024) return null
+    const parsed: unknown = JSON.parse(await call(source, kind, payload))
+    if (
+      !Array.isArray(parsed) ||
+      parsed.length !== rows.length ||
+      parsed.some((row) => row !== null && (typeof row !== 'object' || Array.isArray(row)))
+    )
+      return null
+    return parsed as (T | null)[]
+  } catch {
+    return null
+  }
+}
+
+export async function nativeAudioCencClassicSessionCreate(
+  moov: Uint8Array,
+  fileSize: number,
+  mdatPayloadRangesJson: string,
+  expectedKid: Uint8Array | null,
+  key: Uint8Array
+): Promise<string | null> {
+  const call = loadBinding()?.audioCencClassicSessionCreate
+  if (typeof call !== 'function') return null
+  return await call(Buffer.from(moov), fileSize, mdatPayloadRangesJson,
+    expectedKid ? Buffer.from(expectedKid) : null, Buffer.from(key))
+}
+
+export function nativeAudioCencClassicSessionInfo(sessionId: string): string | null {
+  const call = loadBinding()?.audioCencClassicSessionInfo
+  return typeof call === 'function' ? call(sessionId) : null
+}
+
+export function nativeAudioCencClassicSamplesForRange(
+  sessionId: string,
+  start: number,
+  length: number
+): string | null {
+  const call = loadBinding()?.audioCencClassicSamplesForRange
+  return typeof call === 'function' ? call(sessionId, start, length) : null
+}
+
+export function nativeAudioCencClassicMoovClear(sessionId: string, moov: Uint8Array): Uint8Array | null {
+  const call = loadBinding()?.audioCencClassicMoovClear
+  return typeof call === 'function' ? Buffer.from(call(sessionId, Buffer.from(moov))) : null
+}
+
+export async function nativeAudioCencClassicRangeDecrypt(
+  sessionId: string,
+  rangeStart: number,
+  bytes: Uint8Array
+): Promise<Uint8Array | null> {
+  const call = loadBinding()?.audioCencClassicRangeDecrypt
+  if (typeof call !== 'function') return null
+  return Buffer.from(await call(sessionId, rangeStart, Buffer.from(bytes)))
+}
+
+export function nativeAudioCencClassicFileClearAvailable(): boolean {
+  return typeof loadBinding()?.audioCencClassicFileClear === 'function'
+}
+
+export function nativeAudioCencClassicAvailable(): boolean {
+  const binding = loadBinding()
+  return !!(
+    binding?.audioCencClassicSessionCreate &&
+    binding.audioCencClassicSessionInfo &&
+    binding.audioCencClassicSamplesForRange &&
+    binding.audioCencClassicMoovClear &&
+    binding.audioCencClassicRangeDecrypt
+  )
+}
+
+export async function nativeAudioCencClassicFileClear(
+  inputPath: string,
+  outputPath: string,
+  keyHex: string,
+  expectedKidHex?: string
+): Promise<string | null> {
+  const call = loadBinding()?.audioCencClassicFileClear
+  if (typeof call !== 'function') return null
+  return await call(inputPath, outputPath, keyHex, expectedKidHex ?? null)
+}
+
+export async function nativeAudioCencSessionCreate(
+  initSegment: Uint8Array,
+  keyId: Uint8Array,
+  key: Uint8Array
+): Promise<string | null> {
+  const call = loadBinding()?.audioCencSessionCreate
+  if (typeof call !== 'function') return null
+  return await call(Buffer.from(initSegment), Buffer.from(keyId), Buffer.from(key))
+}
+
+export async function nativeAudioCencDecryptRange(
+  sessionId: string,
+  rangeStart: number,
+  bytes: Uint8Array
+): Promise<Uint8Array | null> {
+  const call = loadBinding()?.audioCencDecryptRange
+  if (typeof call !== 'function') return null
+  return Buffer.from(await call(sessionId, rangeStart, Buffer.from(bytes)))
+}
+
+export function nativeAudioCencSessionClose(sessionId: string): boolean {
+  try {
+    return loadBinding()?.audioCencSessionClose?.(sessionId) === true
+  } catch {
+    return false
+  }
+}
+
+export function getNativeLiveLibrary():
+  | Pick<
+      NativeBinding,
+      | 'readLiveLibraryPlaylists'
+      | 'readLiveLibrarySongKeys'
+      | 'readLiveLibrarySongs'
+      | 'readLiveLibraryPage'
+      | 'replaceLivePlaylistSongs'
+      | 'addLivePlaylistSongs'
+    >
+  | null {
+  return loadBinding()
+}
+
 function loadBinding(): NativeBinding | null {
   if (binding !== undefined) return binding
   for (const candidate of nativeCandidates()) {
@@ -480,6 +721,24 @@ function loadBinding(): NativeBinding | null {
   }
   binding = null
   return null
+}
+
+/** LX scripts have no JavaScript/Node fallback: an absent bounded runtime is explicit. */
+export async function nativeLxSourceInspect(script: string): Promise<string> {
+  const call = loadBinding()?.lxSourceInspect
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script)
+}
+
+export async function nativeLxSourceResolve(
+  script: string,
+  source: string,
+  musicInfo: unknown,
+  quality: string
+): Promise<string> {
+  const call = loadBinding()?.lxSourceResolve
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script, source, JSON.stringify(musicInfo), quality)
 }
 
 export function nativeReadSettings(path: string): string | null {
@@ -884,6 +1143,66 @@ export function nativeParseKwTrack<T extends object>(item: unknown): T | null {
   }
 }
 
+/** Optional Rust JOOX item mapping. */
+export function nativeParseJooxTrack<T extends object>(item: unknown): T | null {
+  const payload = JSON.stringify(item ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  try {
+    const call = loadBinding()?.providerParseJooxTrack
+    if (typeof call !== 'function') return null
+    const raw = call(payload)
+    return raw ? (JSON.parse(raw) as T | null) : null
+  } catch {
+    return null
+  }
+}
+
+/** Batch mapping errors propagate; only unavailable native support returns null. */
+export async function nativeParseJooxSearchPage<T extends object>(
+  response: unknown,
+  page: number,
+  size: number
+): Promise<T | null> {
+  const payload = JSON.stringify(response ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  const call = loadBinding()?.providerParseJooxSearchPage
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(payload, page, size)) as T
+}
+
+/** Custom HTTP codecs never receive application credentials or own transport. */
+export function nativeBuildCustomHttpRequest<T extends object>(
+  item: { type: string; id: number; mid?: string; hash?: string },
+  quality: string
+): T | null {
+  const call = loadBinding()?.customSourceBuildHttpRequest
+  if (typeof call !== 'function') return null
+  const { type, id, mid, hash } = item
+  return JSON.parse(call(JSON.stringify({ type, id, mid, hash }), quality)) as T
+}
+
+export async function nativeParseCustomHttpResponse<T extends object>(
+  bytes: Uint8Array,
+  nowMs: number
+): Promise<T | null> {
+  const call = loadBinding()?.customSourceParseHttpResponse
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(Buffer.from(bytes), nowMs)) as T
+}
+
+export interface NativeContentRange {
+  start: number
+  end: number
+  total: number
+}
+
+/** An absent binding is distinct from an invalid response header. */
+export function nativeParseContentRange(header: string): NativeContentRange | null | undefined {
+  const call = loadBinding()?.networkParseContentRange
+  if (typeof call !== 'function') return undefined
+  return call(header) ?? null
+}
+
 /** Optional Rust KuGou MD5 request signature calculation. */
 export function nativeKgSign(params: Record<string, string>, body = ''): string | null {
   try {
@@ -1029,7 +1348,10 @@ export interface NativeArtistEntry {
   musicSize: number
 }
 
-export function nativeParsePlaylistEntry(source: string, entry: unknown): NativePlaylistEntry | null {
+export function nativeParsePlaylistEntry(
+  source: string,
+  entry: unknown
+): NativePlaylistEntry | null {
   try {
     const call = loadBinding()?.providerParsePlaylistEntry
     if (typeof call !== 'function') return null
@@ -1061,7 +1383,6 @@ export function nativeParseArtistEntry(source: string, entry: unknown): NativeAr
     return null
   }
 }
-
 
 /** Optional native remote stream format negotiation. */
 export function nativeRemoteStreamNegotiateFormat(
@@ -1475,10 +1796,7 @@ export function nativeDspPipelineConfigure(
 }
 
 /** Optional in-place DSP processing for interleaved PCM f32 buffer. */
-export function nativeDspPipelineProcess(
-  pipelineId: string,
-  chunk: Uint8Array
-): Uint8Array | null {
+export function nativeDspPipelineProcess(pipelineId: string, chunk: Uint8Array): Uint8Array | null {
   try {
     const call = loadBinding()?.dspPipelineProcess
     if (typeof call !== 'function') return null
@@ -1581,7 +1899,9 @@ export function nativeAudioSinkStop(sinkId: string): boolean {
 export function nativeAudioSinkSeek(sinkId: string, targetMs: number): boolean {
   try {
     const call = loadBinding()?.audioSinkSeek
-    return typeof call === 'function' ? call(sinkId, Math.max(0, Math.round(targetMs))) === true : false
+    return typeof call === 'function'
+      ? call(sinkId, Math.max(0, Math.round(targetMs))) === true
+      : false
   } catch {
     return false
   }
@@ -1621,6 +1941,91 @@ export function nativeAudioSinkSnapshot(sinkId: string): NativeSinkSnapshot | nu
     return raw ? (JSON.parse(raw) as NativeSinkSnapshot) : null
   } catch {
     return null
+  }
+}
+
+/** Optional gapless hand-off: arm the next track's cache for the current sink's EOF. */
+export function nativeAudioSinkQueueNext(
+  sinkId: string,
+  nextCacheId: string,
+  nextTrackId: number
+): boolean {
+  try {
+    const call = loadBinding()?.audioSinkQueueNext
+    return typeof call === 'function'
+      ? call(sinkId, nextCacheId, Math.max(0, Math.round(nextTrackId))) === true
+      : false
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Optional meta-aware gapless/AutoMix hand-off. Same contract as nativeAudioSinkQueueNext
+ * plus a JSON metadata string; returns false when an older addon lacks the export so
+ * callers can fall back to nativeAudioSinkQueueNext.
+ */
+export function nativeAudioSinkQueueNextWithMeta(
+  sinkId: string,
+  nextCacheId: string,
+  nextTrackId: number,
+  metaJson: string
+): boolean {
+  try {
+    const call = loadBinding()?.audioSinkQueueNextWithMeta
+    if (typeof call !== 'function') return false
+    return (
+      call(
+        sinkId,
+        nextCacheId,
+        Math.max(0, Math.round(Number(nextTrackId) || 0)),
+        typeof metaJson === 'string' ? metaJson : '{}'
+      ) === true
+    )
+  } catch {
+    return false
+  }
+}
+
+/** Optional gapless/AutoMix options for an existing native audio sink. */
+export function nativeAudioSinkSetMixOptions(sinkId: string, optionsJson: string): boolean {
+  try {
+    const call = loadBinding()?.audioSinkSetMixOptions
+    return typeof call === 'function' ? call(sinkId, optionsJson) === true : false
+  } catch {
+    return false
+  }
+}
+
+/** Optional cancel of an armed successor / in-flight transition without stopping deck A. */
+export function nativeAudioSinkCancelTransition(sinkId: string): boolean {
+  try {
+    const call = loadBinding()?.audioSinkCancelTransition
+    return typeof call === 'function' ? call(sinkId) === true : false
+  } catch {
+    return false
+  }
+}
+
+/** Optional structured transition decision log (JSON array string); '[]' when unsupported. */
+export function nativeAudioSinkTransitionLog(sinkId: string): string {
+  try {
+    const call = loadBinding()?.audioSinkTransitionLog
+    if (typeof call !== 'function') return '[]'
+    const raw = call(sinkId)
+    return typeof raw === 'string' && raw.length > 0 ? raw : '[]'
+  } catch {
+    return '[]'
+  }
+}
+
+/** Optional gapless cancel: drop any armed successor without touching playback. */
+export function nativeAudioSinkClearQueueNext(sinkId: string): boolean {
+  try {
+    const call = loadBinding()?.audioSinkClearQueueNext
+    return typeof call === 'function' ? call(sinkId) === true : false
+  } catch {
+    return false
   }
 }
 
@@ -1843,7 +2248,9 @@ export function nativeNetworkBuildHeaders(
               : key === 'bilibili'
                 ? 'bili'
                 : key
-  const providerId = ['qq', 'wy', 'kg', 'kw', 'mg', 'bili'].includes(canonical) ? canonical : 'general'
+  const providerId = ['qq', 'wy', 'kg', 'kw', 'mg', 'bili'].includes(canonical)
+    ? canonical
+    : 'general'
   const headers: Record<string, string> = {
     Accept: '*/*',
     'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
@@ -1872,11 +2279,13 @@ export function nativeNetworkBuildHeaders(
       headers['csrf'] = 'KUWO_DESKTOP_AURORA'
       break
     case 'mg':
-      headers['User-Agent'] = 'Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)'
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Linux; U; Android 11.0.0) AppleWebKit/537.36 (KHTML, like Gecko)'
       headers['Referer'] = 'https://music.migu.cn/'
       break
     case 'bili':
-      headers['User-Agent'] = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
+      headers['User-Agent'] =
+        'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36'
       headers['Referer'] = 'https://www.bilibili.com/'
       break
     default:
@@ -2223,7 +2632,8 @@ export function nativeMatcherScoreMusicMatch(
     score += 0.6
   } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
     const ratio =
-      Math.min(utf8Length(tNorm), utf8Length(cNorm)) / Math.max(utf8Length(tNorm), utf8Length(cNorm))
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) /
+      Math.max(utf8Length(tNorm), utf8Length(cNorm))
     score += 0.3 + 0.25 * ratio
   } else {
     score += 0.5 * levenshteinSimilarity(tNorm, cNorm)

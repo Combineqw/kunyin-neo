@@ -332,11 +332,9 @@ fn decode_lyric_bytes(path: &Path, bytes: &[u8]) -> Result<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
         return decode_utf16(path, rest, false);
     }
-    std::str::from_utf8(bytes)
-        .map(str::to_string)
-        .map_err(|_| {
-            AuroraError::encoding(path, "既不是 UTF-8 也没有 UTF-16 BOM；GBK 歌词请先转码")
-        })
+    std::str::from_utf8(bytes).map(str::to_string).map_err(|_| {
+        AuroraError::encoding(path, "既不是 UTF-8 也没有 UTF-16 BOM；GBK 歌词请先转码")
+    })
 }
 
 /// 解 UTF-16（按字节序）。孤立的代理项用 U+FFFD 顶替，不让一条坏序列毁掉整篇歌词。
@@ -816,7 +814,8 @@ pub fn compute_syllable_progress(line: &SyllableLine, time_ms: u64) -> SyllableP
     }
 
     let line_dur = (line.end_ms.saturating_sub(line.start_ms)).max(1);
-    let line_prog = ((time_ms.saturating_sub(line.start_ms)) as f64 / line_dur as f64).clamp(0.0, 1.0);
+    let line_prog =
+        ((time_ms.saturating_sub(line.start_ms)) as f64 / line_dur as f64).clamp(0.0, 1.0);
 
     if time_ms < line.start_ms {
         return SyllableProgress {
@@ -977,7 +976,11 @@ mod tests {
         let report = scan_lyrics_report(&dir).expect("scan");
         assert_eq!(report.files.len(), 1, "一条坏文件不该毁掉整次扫描");
         assert_eq!(report.failed_count, 1);
-        assert!(report.failed_samples[0].contains("bad.lrc"), "{:?}", report.failed_samples);
+        assert!(
+            report.failed_samples[0].contains("bad.lrc"),
+            "{:?}",
+            report.failed_samples
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

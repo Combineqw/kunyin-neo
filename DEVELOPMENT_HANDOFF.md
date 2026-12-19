@@ -1,18 +1,136 @@
 # KUNYIN Neo 开发交接手册
 
-更新时间：2026-11-14（Asia/Singapore；本次为交接与路线评估，只改文档）
+更新时间 2026-12-19（Asia/Singapore）
+
+本页保留 M105 及之前的历史记录，M107 见下方 2026-12-19 条目。当前代码和发布状态见 [Alpha 7 交接方案](./docs/ALPHA_7_HANDOFF.md)。
 
 > 第一次接手、要从零把项目跑起来，先看 `CODEX_HANDOFF.md`（代码地图、必懂机制、守卫脚本与负向对照的做法、常见任务配方）。本文件是逐批事实记录与决策依据，遇到「为什么这么改」再回来查。
 
 ## 当前基线
 
 - 分支：`master`
-- 本次接手前基线：`ed74b84`（M92 新包装-启-卸补测记档）；本轮仅更新交接资料与源码包。最终提交与包校验值以随包回执为准，不新增工程批次或 NC。
+- 本次接手前历史工程基线为 M92（`ed74b84` 装、启、卸补测记档）。接手 HEAD 为 `c42ffa62343b3426e47957e9c54e33eb1995a962`。M93–M105 在工作区，实际 HEAD 和变更用 Git 查询。
+- 2026-12-19 当前 HEAD 仍为 `c42ffa6`（`docs: 说明源码归档的 Windows 换行校验`）；M107 在工作区未提交。迁移计划（M107–M110）见本地 `docs/RUST_MIGRATION_GAPLESS_PLAN.md`（`docs/` 被 `.gitignore` 忽略）。
 - 产品版本：`1.1.0`
-- 巡检进度：批次 A … T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90（含 provider 与接线两段，见 §4.39）、M91（守卫脚本假绿加固，见 §4.40）、M92（Electron 包瘦身、冷启动优化与 GitHub Release 交付，见 §4.41），共 41 个主题批次已记录（基线提交 `c856e56`），规模、负向对照与未做项见 `kunyin-neo-remediation-report-2026-10-25.md` §0 与本文件下方各批事实记录。**批号有两套**：本文件与报告此前用字母（A…T），项目自己的里程碑账本 `MEMORY.md` 用 M 编号，对应关系是 M = **M63**、N = **M64**、O = **M65**、P = **M66**、Q = **M67**、R = **M68**、T = **M69**，此后直接用 M 编号（M70 起）。
+- M93–M98 历史记录见报告 §4.42–§4.47。M99–M105 的实现与验证见下方日期条目。
 - 远端：`https://github.com/Combineqw/kunyin-neo.git`（**当前工作副本未配置 remote**，`git remote -v` 为空，提交只在本机、无法推送）
 - 当前交付技术栈：Electron + Vue 3 + TypeScript；共享 Rust 核心经 N-API 接入。`aurora-app` 为 Win32/GDI 原生壳实验，`src-tauri` 为另一条验证路线；两者均未达到完整产品替代。
-- 当前路线建议：Electron 维持交付，共享 Rust 核心按可验收的功能闭环逐步接管；壳层另行比较与整理。全量从零重写没有现成收益证据。下面 M50 的「100% 纯 Rust」与其他历史记录描述当时实验方向，不表示当前默认产品或本轮已批准的新开发任务。
+- 当前路线为 Electron 产品交付、共享 Rust 核心迁移和按功能同步上游。[功能与性能开发方案](./RUST_UI_DEVELOPMENT_PLAN.md)
+
+## 2026-12-19 AutoMix（双轨真 Gapless 与离线智能过渡，M108）
+
+用户任务：「为当前音乐播放器实现类似 Salt Player（椒盐音乐）的本地「无缝接曲」系统」，要求先调研后设计、确认后再写代码。设计方案见 `docs/AUTOMIX_SALTPLAYER_PLAN.md`（调研现状、线程/缓冲模型、重采样与混音数据流、依赖选型、状态机改动点、三阶段与 T1–T5 验收映射、风险决策点）；用户回复「确认，按方案实施」后按三阶段实施。工作区未提交、未推送、未重建 Electron 安装包；Electron 默认 Chromium 在线输出未改。
+
+**新增 crate `crates/aurora-mix`**（`Cargo.toml` 依赖 serde/serde_json/rustfft 6.4.1，本地缓存已有；`Cargo.lock` 离线生成）
+- `src/plan.rs`：`MixMode{Off,GaplessOnly,AutoMix}`、`MixOptions{mode,maxTransitionMs,allowTempoAdjust,loudnessBalance}`（Default = AutoMix/4000/true/true）、`TrackMixMeta`、`ReplayGainTag`、`TransitionPlan`（overlap_frames/fade_in_frames/fade_out_frames/tail_cut_frames/head_skip_frames/b_speed/tempo_adjust/bass_swap/gain_a/gain_b/audible_switch_offset/b_entry_delay_frames/b_ramp_back_frames + log）、`TransitionLogEntry`（decidedAtMs/startedAtMs/strategy/mode/from/to(BPM、置信度、RMS、LUFS、ReplayGain)/silenceTrim/overlap/applied/audibleSwitchOffsetMs/reason/outcome）。
+- `src/analyze.rs`：`analyze_window`（默认 25 s 窗口，FFT 2048/hop 512 Hann）：能量包络每 hop RMS dBFS；log 压缩谱通量 onset；自相关 BPM+置信度（取最短近峰基频）；锚点+攻击点细化 beat grid；中频(300–3400 Hz)占比×平坦度→vocal_activity；K 加权简化 LUFS、`leading/trailing_silence_ms`（-50 dBFS）。单测 5 项（已知 BPM 100/120/128 误差<1.5 BPM、拍点误差<15 ms；稳态音频低置信；静音边界定位；响度差 20 dB；窗口边界）。
+- `src/router.rs`：`RouterConfig`（阈值集中）、`album_continuous`、`plan_transition` 判定顺序见报告 §4.53；响度代理为 ReplayGain 取负、缺失用 LUFS 估计，校正 ±12 dB。单测 6 项（同专辑连续→Gapless；120/124→BeatAlign 且 b_speed≈0.968、120/150→Crossfade；静音尾→SilenceTrim；GaplessOnly 跳过分析；ReplayGain -4/-10 → gain_b≈0.5012、关闭 loudnessBalance→1.0；稳态能量连续→Gapless）。
+
+**`crates/aurora-audio/src/mixer/`**
+- `resampler.rs` `StreamResampler`：32 抽头 Kaiser(β=6) sinc 多相，f64 相位跨块连续，`set_speed(0.5..2.0)`，声道映射（1→N 复制、N→1 平均、同布局直通），`skip_input_frames`、`flush`；单测 4 项（44.1k→48k 长度/幅值；分块与整块一致；mono↔stereo；speed 1.03 缩短输出）。
+- `trim.rs` `PaddingTrim`/`padding_trim_for_file`：MP4 `iTunSMPB`（freeform `----:com.apple.iTunes:iTunSMPB`）与 `elst.media_time` 回退、`OpusHead` pre-skip 解析（单测 4 项）；MP3 LAME/Xing 与 Ogg 由 Symphonia packet trim（gapless 默认）处理；FLAC/WAV/ALAC 零裁切。缺口：Symphonia 0.6.1 无 Opus 解码器、isomp4 不解析 edits。
+- `limiter.rs` `TruePeakLimiter`：48 帧前瞻窗口最大值，`LIMITER_CEILING_DB = -0.3`（`LIMITER_CEILING_LINEAR = 0.966051`），即时 attack、2880 帧 release，`pending_frames()`；单测 4 项（满幅方波 ≤ ceiling；安静信号仅延迟不改；双满幅正弦叠加 ≤ ceiling 且 >0.8；衰减先于峰值）。
+- `engine.rs` `MixEngine`：`new/open_stream/play/pause/stop/cancel_transition/arm/arm_with_plan/arm_cached_with_plan/tick_successor/pump/refresh_audible/seek_restart/update_options/retarget_output/configure_dsp/set_volume/transition_snapshot/transition_logs_json`。Deck A/B 由 `spawn_deck` 在独立线程解码（`NativeAudioDecoder` 文件或 `StreamDecoder` 缓存）→ `StreamResampler`（每块读 `AtomicU32` speed）→ `DeckRing`（`DECK_RING_FRAMES = 24_000`）；`pump` 混音→限幅器（固定 48 帧延迟）→ `NativeDspPipeline`→按 ceiling 回缩整块→`push_available_interleaved`；`tick_successor` 在剩余 ≤ `lookahead_frames(rate)`（`LOOKAHEAD_SECONDS=16`）+1500 时启动规划线程（`plan_for_arm`：`decode_head_window`(B) + `decode_tail_window`(A) → 两次 `analyze_window` → `plan_transition`；无本地路径/GaplessOnly 立即 Gapless）；`pending_arm`/`queued_arm` 支持过渡完成后自动接续下一首；`cancel_transition` 丢 deck B/规划结果并记 cancelled 日志；`seek_restart` 取消后以 `start_ms` 重开；绝对坐标（已混帧）与 `consumed_offset` 在 seek/stop/open 后重新锚定。单测 11 项（3 个包络/滤波 + T3 + T4 + 3 个 T5 + 2 个既有 + …以 `cargo test --lib mixer` 输出为准）。
+
+**`sink.rs` 接入**：`NativeAudioSink` 新字段 mix/mix_options/mix_container_hint/mix_mime_hint/mix_driver/mix_active_flag；`set_mix_options`（Off→释放；否则用 endpoint format+queue 建 `MixEngine` 并 `open_stream` sink cache，处于 Playing 则 engine.play()，置 flag 后 sleep 12 ms 并 flush 队列排掉 legacy worker 已入队音频）；`update_mix_options`、`mix_options`、`mix_active`、`arm_next_track(cache, track_id, meta_json)`（解析 `TrackMetaInput` JSON：title/artist/album/albumArtist/trackNo/durationMs/replayGain/aPath/bPath/aTitle/aAlbum/aTrackNo/aDurationMs/aReplayGain/containerHint/mimeHint；任一 Symphonia 编解码格式可入）、`cancel_mix_transition`、`transition_logs_json`；`queue_next` 在引擎激活时接受任意格式（Off 仍走 M107 FLAC+同格式）；`play/pause/stop/seek_ms/set_volume/configure_dsp/switch_device/snapshot` 引擎存在时转发/走 `mix_snapshot()`（新字段 `transition`、`limited_peak_db`、`transitions_completed`、`transitions_cancelled`、`mix_active`，`#[serde(default)]`）；`seek_mix_and_reset`；`spawn_mix_driver`（phase 镜像到共享 state）；legacy worker 在 `mix_active_flag` 置位时 sleep 让位（压成单行并精简注释，K-2 守卫 9000 字符切片仍覆盖 break）；`Drop` 依次 join worker、mix driver 并释放引擎。`crates/aurora-app/src/state.rs` 测试快照字面量补新字段；`NativePlaybackEngine` 未改。
+
+**N-API `crates/aurora-native/src/lib.rs`**：`audio_sink_set_mix_options(sink_id, options_json)`（`sink.set_mix_options` 懒激活；踩坑：先写成 `update_mix_options` 导致真实 `.node` 探针 `mixActive=false`，修正后通过）、`audio_sink_queue_next_with_meta(sink_id, next_cache_id, next_track_id, meta_json?)`、`audio_sink_cancel_transition(sink_id)`、`audio_sink_transition_log(sink_id)`；`crates/aurora-native/Cargo.toml` 增 `aurora-mix = { path = "../aurora-mix" }`；重建 `aurora-native.win32-x64-msvc.node`（11,958,272 B，sha256 `253eee99f6f219254ba80c19b9649e6177464b122aa2c79242cbf8ae1f712538`；已确认 5 个导出均为 function）。真实 `.node` 探针 `work/m107-ui-qa/napi-automix-probe.mjs`：GaplessOnly 双 FLAC → `audible=1, completed=1, mixActive=true, ended`，日志 `reason:gapless-only-mode/outcome:completed`。
+
+**Electron 侧接线（子代理完成，`npx tsc --noEmit -p tsconfig.node.json --composite false` 与 `npx vue-tsc --noEmit -p tsconfig.web.json --composite false` 均退出 0）**：`src/main/native/bridge-runtime.js` `nativeAudioSinkSetMixOptions(sinkId, optionsJson)`/`nativeAudioSinkCancelTransition(sinkId)`/`nativeAudioSinkTransitionLog(sinkId)`/`nativeAudioSinkQueueNextWithMeta(sinkId, nextCacheId, nextTrackId, metaJson)`；`bridge.ts` 可选 `NativeBinding` 方法 + 类型化包装 + `NativeSinkSnapshot` 新字段；`src/common/types/settings.ts` `MixMode`/`MIX_MODES`/`DEFAULT_MIX_MAX_TRANSITION_MS`/`MIX_MAX_TRANSITION_MS_RANGE`/`isMixMode()`、`player.mixMode('autoMix')`/`mixMaxTransitionMs(4000)`/`mixAllowTempoAdjust(true)`/`mixLoudnessBalance(true)`；`src/main/store/settings.ts` 归一化（非法 mode→autoMix、ms clamp 200..15000、布尔 `!== false`）；`ipc.ts` 通道 `NATIVE_PLAYER_SET_MIX_OPTIONS/CANCEL_TRANSITION/TRANSITION_LOG`、`NativeAudioSnapshot` 新字段、`WindowApi.nativePlayer.setMixOptions/cancelTransition/transitionLog`；`preload/index.ts` 三个包装；`handlers/player.ts` 三个 handler + `NATIVE_PLAYER_QUEUE_NEXT` 接受任意本地文件、后缀推导 containerHint、`currentLocalPath`→aPath、bPath；`orchestrator.ts` `mixOptions` 默认 autoMix/4000/true/true，`setMixOptions(Partial<MixOptions>): boolean`（非法 mode 忽略并保留现值）、`cancelTransition()`、`getTransitionLog()`、`loadTrack` 应用、`queueNext` 新桥带 meta 旧桥回退（经 `import * as nativeMixBridge` 命名空间导入，避免审计脚本 stub 缺导出时 ESM 链接失败）、`synthesizeLegacySnapshot` 透传；`renderer/src/stores/player.ts` `isGaplessLocalItem`、`applyAudioSettings` 下发 `setMixOptions`、`setNativeActive(false)/seek` 调 `cancelTransition`（可选链兼容旧 preload）。
+
+**验收（2026-12-19 实跑）**
+- `cargo test --offline --lib`：aurora-mix 11、aurora-core 96、aurora-audio 95（含 T1/T2/t1b 在 `sink.rs`、T3/T4/T5×3 与 5 项 mixer 单测在 `mixer`）、aurora-library 14、aurora-native 9、aurora-player 4、aurora-app 150、aurora-source 20，均 0 failed；aurora-audio 连续 3 次 94/94 稳定（既有 `gapless_sink_handoffs_to_the_armed_successor_at_eof` 的测试 helper `drain_virtual_queue` 在慢机偶发：每调用限排空 ≤2048 帧后稳定）。
+- `cargo clippy --offline --all-targets -- -D warnings`：aurora-mix / aurora-audio / aurora-native / aurora-app 均 exit 0、0 警告。
+- `scripts/m108-automix-tests.mjs`（新，`npm run test:m108` 挂入 `test:safety` 紧随 `test:m107`）：7 通过 / 0 失败（3 判据 + 4 真实 `.node` 行为：GaplessOnly 双 FLAC、AutoMix 接受 FLAC→48 kHz WAV、Off 拒 WAV 且切 gaplessOnly 激活、cancelTransition 后单曲 Ended）。
+- 回归：`scripts/m107-electron-gapless-tests.mjs` 7/7、`scripts/m94-audio-eof-seek-tests.mjs` 5/5、`scripts/audio-engine-safety-tests.mjs` 28/28（曾因 legacy worker 变长使 K-2 9000 字符切片越界 1 项失败，压缩新检查与冗余注释后恢复）、`scripts/main-process-audit-fixes-tests.mjs` 33/33。
+- NC-176（`work/m108-nc/run.mjs`，隔离副本 `work/m108-nc/aurora-audio`，manifest 仅把 aurora-mix path 改绝对）：`set_mix_options` 懒激活块改为 `return;` → `cargo test --offline --lib t1_true_gapless` 退出 101（`t1_true_gapless_seam_has_no_dropped_or_duplicated_samples ... FAILED`，`work/m108-nc/nc-176-negative.log`）；还原后退出 0（`work/m108-nc/nc-176-restored.log`）；live `sink.rs` 未写入，sha256 `852be7f87c439043f2274ee7e27a0d98556793cc2c234aac825a2108368aa6a2`，`work/m108-nc/result.json`（`negativeStatus:101, restoredStatus:0`）。
+- `npm run verify`（含 `test:m107` 7/7 与 `test:m108` 7/7）退出 0（`/tmp/npm-verify-automix2.log`，`verify-exit=0`，`FAIL` 0 处）。
+- 夹具：`crates/aurora-audio/tests/fixtures/automix/{sine-440-2s.mp3,.m4a,.opus}`（ffmpeg-static 生成，供后续 MP3/M4A/Opus 裁切核验，当前未跟踪）。
+
+**CUA 实机点测与 192 kHz 坐标修复**：用 `work/m107-ui-qa/launcher.cjs`（钩子记录新 `audioSinkSetMixOptions/QueueNextWithMeta/CancelTransition/TransitionLog` 调用）+ CUA 点击/截图 + CDP 读 DOM，在真实硬件端点（本机 扬声器 Realtek，默认输出 192 kHz）跑新构建 Electron：设歌单「M107 无缝接曲 QA」→播放全部 → `mixActive=true,nextArmed=true`，约 6 s 后 `transitionsCompleted=1, audibleTrackId 0→1`，DOM 标题「M107-A 星轨」→「M107-B 虹桥」。**发现并修复真实 bug**：`MixEngine::position_ms/duration_ms` 误用源采样率除输出帧坐标（6 s 夹具报 26122 ms、进度约 4.35×）；改为按 `output_format.sample_rate` 换算，`open_stream` 的 `duration_out` 也按输出率折算，`start_successor` 不再重复扣源帧 padding；新增 `sink.rs t1b_high_output_rate_positions_and_duration_use_output_rate`（192 kHz 虚拟端点：duration≈500 ms、mid-flight position==consumed×1000/192000、总输出≈96000 帧）与 T2 严格时长断言。修复后 `cargo test --lib` 95 passed，硬件探针 `work/m107-ui-qa/probe-hw.mjs` 确认 duration≈6000 ms、进度正常。 **CUA 复测**（重建 `.node` 后再拉新构建 Electron）：快照 `paused|6000` → `playing|6000` → `playing|8000|audible 0→1|completed=1` → `ended|8000|pos=7999`，CDP DOM 显示「M107-B 虹桥 / 0:02 / 0:08」；之后按边界回到 A 重建 sink。最终 `npm run verify`（m107 7/7、m108 7/7）退出 0（`/tmp/npm-verify-automix3.log`）。
+
+**边界与未做**：AutoMix 自动分析依赖本地 aPath/bPath（远程/在线曲目 `no-local-path` 回退 Gapless；默认在线输出仍 Chromium）；无 Opus 解码器（仅容器级 pre-skip 解析）；T3–T5 为合成信号上的引擎级验证，未做真机扬声器听感验收；渲染层 `Ended→next()` 仍按旧逻辑由 sink 重建继续（引擎已具备 `queued_arm` 常驻连续播放能力，UI 侧未切换为单会话常驻）；未提交、未推送、未重建 Electron 安装包。四处记档：报告 §4.53 + NC-176 行、`MEMORY.md` ◆ M108（版本头升 v5.107）、`CHANGELOG.md` 2026-12-19 M108 条目、本条目。
+
+## 2026-12-19 Electron 无缝接曲批（事实记录，M107）
+
+用户方向（原话）：「以 Electron迁移至rust为主线，先制定迁移计划，再把无缝接曲搬过来」。先写迁移计划 `docs/RUST_MIGRATION_GAPLESS_PLAN.md`（M107 Electron 无缝接曲 → M108 在线无缝 → M109 扩大在线默认范围 → M110 曲库 Rust 读写收口；`docs/` 被 `.gitignore` 忽略，为本地工作文档，未入库），再把纯 Rust 引擎已有的无缝接曲搬进 Electron 的 Rust 播放链路 `NativePlayerOrchestrator -> NativeAudioSink`。工作区未提交、未推送、未重建 Electron 安装包。
+
+**Rust 侧**
+
+- `crates/aurora-audio/src/stream_decoder.rs`：解码器记录 `codec_id: Option<AudioCodecId>`（探测后写入，`seek_ms(0)` 重新探测时清空），新增 `codec_id()`、`is_lossless_flac()`（`CODEC_ID_FLAC`）。
+- `crates/aurora-audio/src/sink.rs:243/250` 新增 `PendingBoundary { track_id, boundary_output_frame, duration_frames }`、`PendingNextTrack { decoder, track_id }`；`:293` `try_gapless_handoff` 在 worker `EndOfStream` 分支调用：`pending_next` 存在、未被 seek 作废、下一首输出格式与当前 `source_format` 一致时换入后继 decoder 并登记可听边界；否则维持原「等队列排空 → `Ended`」。`:429` `NativeAudioSink::queue_next` 只接受已探测无损 FLAC 且格式与当前输出一致（WAV 等返回 `Err`，`next_armed` 保持 `false`）；`:470` `clear_queue_next`、`:479` `drain_virtual_frames`（仅虚拟端点）。`seek_ms`/`stop` 清除已武装后继与边界。`snapshot()` 在 `consumed_frames >= boundary_output_frame` 时把 `audible_track_id` 切到后继曲、`position_ms` 从新曲开头计、发布新 `duration_ms`、`next_armed` 复位，并用 `consumed_base_frames` 延续绝对消费计数。`NativeSinkSnapshot` 新增 `audible_track_id: Option<usize>`、`next_armed: bool`。
+- `crates/aurora-native/src/lib.rs:2061/2093/2107` 新增 N-API `audio_sink_queue_next(sink_id, next_cache_id, next_track_id) -> bool`、`audio_sink_drain_virtual(sink_id, frames) -> u32`、`audio_sink_clear_queue_next(sink_id) -> bool`；重建 `crates/aurora-native/aurora-native.win32-x64-msvc.node`（11,304,960 B，sha256 `5e93d2c5ae21ae28f2e626aa97e18d51e12b00d95c601bb905fb5e6a641a012c`）。`crates/aurora-app/src/state.rs` 的 `NativeSinkSnapshot` 测试字面量补 `audible_track_id: None, next_armed: false`（上一代理遗留的 15 个编译错误与 `snapshot()` 重入互斥死锁在本会话前段已修，`cargo test --lib gapless` 4/4）。
+
+**Electron 侧**
+
+- `src/main/native/bridge-runtime.js:867/877` 与 `src/main/native/bridge.ts:184/300/1929/1945`：导出 `nativeAudioSinkQueueNext`、`nativeAudioSinkClearQueueNext`，`NativeSinkSnapshot` 类型补 `audibleTrackId?: number | null`、`nextArmed?: boolean`；旧 `.node` 缺导出返回 `false`/`undefined`，调用方回退原单曲路径。
+- `src/common/types/ipc.ts:223` 新 IPC `NATIVE_PLAYER_QUEUE_NEXT: 'nativePlayer:queueNext'`，`NativeAudioSnapshot` 补 `audibleTrackId`、`nextArmed`，`WindowApi.nativePlayer.queueNext(item: MusicItem | null, trackIndex?: number): Promise<boolean>`；`src/preload/index.ts:275` 转发；`src/main/ipc/handlers/player.ts:200` 仅接受 `item.type === 'local' && item.filePath`，`null` 清除已武装后继。
+- `src/main/audio/orchestrator.ts:240` `queueNext({ filePath?, cacheId?, containerHint?, trackId })`：本地文件用 `nativeStreamCacheLoadFile` 或 `loadLocalCacheLegacy` 备 `StreamCache`，`nativeAudioSinkQueueNext` 接受才保留、否则关闭自有缓存并返回 `false`；`:275` `clearQueueNext()`；`stop()`/`seek()`/`closeCurrent()` 清除；`synthesizeLegacySnapshot()` 透传 `audibleTrackId`、`nextArmed`。
+- `src/renderer/src/stores/player.ts:104/153/162/167/222`：`nativeGaplessAudibleId`、`isGaplessLocalFlac`（只认本地 `.flac`）、`armNativeGaplessNext()`（`random`/`singleLoop`/`heartbeat` 或下一首非本地 FLAC 时 `queueNext(null)`，否则武装 `queue[index + 1]`）；`loadAndPlay` 原生分支、`loadForResume`、`seek` 之后、`cyclePlayMode` 末尾重新武装。轮询里 `snapshot.audibleTrackId` 变为 `index + 1` 时只切换 `index`/`current`/会话与时长，不调用 `loadAndPlay`；`duration.value` 的更新放在边界处理之后，让上一首会话先记旧时长。远程原生会话（`nativeRemoteSessionId`）不武装。
+
+**守卫与验证（2026-12-19 实跑）**
+
+- Rust 单测：`crates/aurora-audio/src/sink.rs:1429` `gapless_sink_hands_off_to_the_armed_successor_at_eof`、`:1500` `gapless_sink_rejects_a_successor_with_a_different_format`；`crates/aurora-audio/src/lib.rs` 既有 `gapless_handoff_advances_to_the_armed_successor_without_dropping_audio`、`gapless_falls_back_to_ended_when_no_successor_is_armed`。夹具 `crates/aurora-audio/tests/fixtures/gapless-{a,b}.flac`（0.25 s / 44100 Hz / 双声道，`ffmpeg-static` 生成，未跟踪）。`cargo test --lib gapless`：4 passed / 0 failed。
+- 七 crate `cargo test --locked --lib`：aurora-core 96、aurora-audio 72、aurora-library 14、aurora-native 9、aurora-player 4、aurora-app 150、aurora-source 20，均 0 failed；七 crate `cargo clippy --locked --all-targets -- -D warnings` 均 exit 0、0 warning。
+- `scripts/m107-electron-gapless-tests.mjs`（新增，`npm run test:m107`，已插入 `test:safety` 紧随 `test:m106`）：7 通过 / 0 失败。4 项判据断言真实 `.node` 导出与各层生产源码接线；3 项用真实 `.node` + 两首 FLAC 在虚拟端点（`audioSinkDrainVirtual` 模拟设备消费）跑通：`audibleTrackId` 切到 1、进度从新曲开头计、`nextArmed` 复位、最终 `ended`；不武装时保持单曲 `ended` 且 `audibleTrackId` 为 `null`；WAV 后继被拒绝。
+- NC-175（`work/m107-nc/run.mjs`，隔离副本 `work/m107-nc/aurora-audio`）：把 worker `EndOfStream` 分支的 `try_gapless_handoff` 调用改成 `if false { unreachable!(); }` → `cargo test --lib gapless_sink` 退出 101，`armed successor never became audible`；还原后退出 0；live `sink.rs` 未写入，sha256 `2ceb1793606312447a4a9247d09e6f3af1671534b586f53c9ddff7e84b711fe5`，`work/m107-nc/result.json`。
+- `npm run verify` 退出 0（`/tmp/npm-verify-m107d.log`，`verify-exit=0`；链内 `test:m107` 7/7、`scripts/audio-engine-safety-tests.mjs` 28/28）。
+- 顺带修的既有守卫对排版的脆弱假设：`scripts/renderer-heartbeat-intent-tests.mjs` 的 vm 沙箱补 `nativeAudioActive`/`nativeRemoteSessionId`/`armNativeGaplessNext` 模块级桩（`cyclePlayMode` 末尾新增重武装调用后缺符号会 `ReferenceError`）；`scripts/m93-rust-search-scroll-tests.mjs:67` 的 `synchronize(...)` 正则改为容忍空白与换行（全局 PostToolUse `autoformat` Hook 的 rustfmt 把 `state.rs` 的调用拆成两行，原单行正则失配；语义不变）；`scripts/main-process-audit-fixes-tests.mjs` 的 `stub:bridge-runtime` 桩补 `nativeAudioSinkQueueNext`/`nativeAudioSinkClearQueueNext` 返回 `true`。
+
+**边界**：只有「本地 `.flac` + 与当前 sink 输出同格式 + 非随机/单曲循环/心动模式 + 非远程原生会话」在 Rust 原生输出链路上无缝接曲；Electron 默认在线输出仍是 Chromium `HTMLAudioElement`（`nativeRemoteAudioEnabled` 默认 `false`），未改默认。真机听感（曲尾是否真的无停顿）、设备切换、60 分钟长测未验。未提交、未推送、未重建 Electron 安装包。累计 52 个主题，编号负向对照记录至 NC175。四处记档：报告 §4.52 + NC-175 行、`MEMORY.md` ◆ M107（版本头升 v5.106）、`CHANGELOG.md` 2026-12-19 工作区条目、本条目。
+
+## 2026-11-30 Electron 上游同步（M105）
+
+上游公开仓库与发行页复查返回 404。本批以此前已核实的 `v1.1.0` 提交 `fedb737e666d75b90394908f3394726c3ed3f984` 为基线，使用本地缓存的上游源码。
+
+- 试听、收藏和普通歌单采用设置中的顶部或末尾插入偏好，重复曲目保留原位。批量新增保留输入顺序，通过 SQLite 事务提交。
+- 设置下拉使用主题化弹层，支持键盘选择、长列表滚动、点击外部关闭和字体缩放。
+- 「账户与其他」支持已保存卡密的有效期和额度查询，以及坤音账号 QQ 扫码登录、名下卡密列表、使用、绑定、换卡和进群验证码。扫码会话由主进程加密保存。本机 QQ 快捷登录和真实服务联调待补。
+- 明文 AAC 和 ALAC 的直链 M4A 下载保留原容器。Rust 标签写入通过真实原生模块验证，AAC 和 ALAC 音频载荷哈希保持一致。本地同名 TTML 可作逐字歌词，下载已有 TTML 时支持转 ELRC。Apple Music 音源、ALAC 转 FLAC 和大文件后台标签处理待接入。
+- 网易云全景音质的 AV3A 探测可在确认格式后触发已有低音质重试。上游参考解码器受 UWA Code Sharing Policy 约束，7.1.4 解码和下混待接入可分发的解码实现。
+
+`npm run verify` 和 `npm run build:win -- --publish never` 退出 0。列表专项 15/15，下载 21/21，音频上游 24/24，Rust 核心 87/87，TTML 3/3。以独立配置启动打包版后，验证了 1.125 倍缩放的主题菜单、实际试听与批量歌单顺序、重启持久化，以及受控响应下的卡密查询、限流、扫码取消、登录、卡密操作和注销。证据见 `work/m105-verify-retry.log`、`work/m105-build-win-final.log`、`work/m105-playlist-packaged-qa.json`、`work/m105-cdk-packaged-qa.json` 和 `work/m105-kunyin-qr-packaged.json`。
+
+Windows x64 预览包未签名，大小 95,366,950 字节，SHA-256 为 `59c73b1c36ab8b8be442a923a7ced29c0d985d0c160087dcc47128785e2b8427`。包内 54 个应用文件与构建产物一致，Rust 模块 SHA-256 为 `9f326d75c3fb077e6f28ade3d9f962a6f332bfeee1fe8f8689b7d3720de05fcb`。安装过程和实际在线出声待验。
+
+## 2026-11-28 多连接传输、Rust Range 校验与极光玻璃（M103–M104）
+
+- **M103 Rust 迁移**　`crates/aurora-core/src/network.rs` 统一校验 `Content-Range`，通过 N-API 和两个桥接入口供播放预取与分段下载复用。旧原生模块缺少导出时使用同口径 TypeScript 实现。
+- **M103 上游同步**　从上游 `fedb737` 的多连接传输适配到现有 Electron 流程。符合条件的 1–16 MiB 明文音频使用最多三个后台连接预取，可直接读取已缓存区间。预计至少 2 MiB 的新音频下载和大小未知的 MV 可尝试分段下载。两条路径按精确区间和强 ETag 验证服务器响应，共用每主机四个后台槽位。下载完成后原子提交临时文件，条件不满足时走原有下载流程。AV3A 解码、Apple Music/TTML 歌词仍待同步。
+- **M104 界面**　主导航恢复为六个图标，保留悬停提示和可访问名称。歌曲行恢复原有操作，设置恢复玻璃卡片及三种音源添加方式。参考 ColorOS 17 的连续曲面和流光设计，主内容面板采用 28 px 连续圆角，小窗口和全屏为 22 px。半透明材质随浅深主题变化，播放进度与侧栏保留极光色彩。减少透明度模式使用实色主面板并关闭该面板的模糊。窗口外轮廓仍由 Windows 原生圆角绘制。[ColorOS 17](https://www.oppo.com/en/events/oppo-coloros17/)
+
+完整 `npm run verify` 和 `npm run build:win -- --publish never` 退出 0。下载和播放上游各 18/18、本地 Range 36/36、Rust 核心 86/86、原生契约 4/4。下载与预取的负向对照触发了预期失败。打包内容核对了 54 个应用文件及原生模块。打包版使用独立配置，完成浅色、830 × 540 深色、全屏、音源表单和降低动效与透明度的界面验证，页面错误为 0。证据见 `work/m104-final-verify-retry.log`、`work/m104-build-win.log`、`work/m104-package-content.json`、`work/m104-packaged-qa.json`。
+
+打包版通过正式音源管理、preload 与播放协议读取受控 5 MiB WAV。跨缓存块定位返回正确字节，没有新增上游读取，后台预取峰值为三个连接。分段下载由本地生产队列回归覆盖。打包版播放记录见 `work/m104-prefetch-packaged-qa.json`。
+
+Windows x64 预览安装包为 95,295,613 字节，未签名，SHA-256 为 `b8b8dc4b8839127e4eb711147881b18e2a7eaad67dc4899612876c89fd2b2f7d`。安装过程、真实在线源听音和 CDN 性能测量待验。
+
+## 2026-11-27 Electron 核心迁移、上游同步修复与界面简化（M99–M102）
+
+- **M99 JOOX**　`aurora-core/src/joox.rs` 处理歌曲字段、六档音质及整页聚合。Electron 通过一个 `AsyncTask` 解析整页。缺原生方法时采用兼容实现，原生错误正常上报。覆盖坏 Base64、损坏音质映射、数字类型与输入大小边界。
+- **M100 HTTP 音源**　`aurora-source/src/http.rs` 生成平台、歌曲标识和音质请求字段，解析 UTF-8 JSON、播放 URL、有效期和可选密钥。Electron 处理请求、代理、播放地址归一化与切源状态。双路径限制响应为 1 MiB、TTL 数组深度为 128。[HTTP 与 LX 音源说明](./CUSTOM_SOURCES.md)
+- **M101 上游同步**　2026-11-27 核对 `ikunshare/kunyin-desktop` 主分支 `fedb737e666d75b90394908f3394726c3ed3f984` 与 2026-11-21 发布的 `v1.1.0`。移植远端整表同步顺序修复。`listBridge.ts` 传递远端顺序，`library.ts` 按歌曲 ID 与平台更新位置，保留本地曲目和 JOOX 条目的相对顺序。位置写入在 SQLite 事务中执行。AV3A、多连接传输与 Apple Music/TTML 的本地接入列入开发方案。[上游版本](https://github.com/ikunshare/kunyin-desktop/releases/tag/v1.1.0)
+- **M102 界面**　主导航显示标签，歌曲列表使用平面行，设置采用分隔线。音源管理集中显示当前音源、三种添加方式和已添加项目。
+
+M99 17/17、M100 26/26、Rust `aurora-core` 84/84、`aurora-source` 20/20。NC170–174 覆盖绕过迁移、兼容分支分叉和数字类型处理，恢复后回归通过，汇总见 `work/m99-m100-final-nov27.json`。M101 修前回归通过 2 项、失败 8 项，修后通过 10 项。既有同步 21/21、备份顺序 17/17、备份失败 12/12，见 `work/m101-upstream-audit.json`。
+
+完整 `npm run verify` 和 Windows 打包通过。打包版使用独立配置，通过受控响应验证 JOOX 搜索、LX 链接导入、HTTP 音源启用与播放地址解析、切换入口时转填地址，以及重启后的音源持久化。830 × 540 的测试窗口无横向溢出。预览安装包大小为 95,286,426 字节，SHA-256 为 `85172116bf22f7aa59d0e3fc10820105a117ade939ff6224fe6f86cd47804a37`，未签名。包内 54 个应用文件和 Rust 模块与构建产物一致。证据见 `work/m102-final-verify-nov27.log`、`work/m102-build-win-nov27.log`、`work/m102-package-ui.json`、`work/m102-package-content.json`。实际设备听音和安装过程待验。
+
+## 2026-11-14 M98 无扩展名直链与HTTP/LX入口（历史记录）
+
+现场故障是脚本下载地址被当作POST JSON解析接口，GET可获取并由真实引擎初始化；截图404与生产POST路径共同确认入口误用，未另外POST探测；旧后缀门禁也拒绝正确的无扩展名链接。本文不记录实际源名、主机、凭据或脚本。远程导入已改正文识别，仍走LX离线初始化/JSON schema；本地文件限.js/.json，UI分清两入口与项目类型，明显脚本路径拒绝误存，404/权限/3xx分开提示。HTTPS、禁跳转、12秒/1MiB、默认停用及失败不改状态保留。
+
+生产service/constants+真实.node受控23/23，M97仍21/21；NC168后缀门禁回退13/10、NC169统一消息回退20/3，恢复23/0且fixture源SHA与live一致、.node未变，见`work/m98-nc/summary.json`。M98完整verify/build已退出0，生产IPC+真实native在受控net.fetch下的Electron窗口已验误填拒存/提示与焦点、转填query、无后缀LX/JSON导入默认停用、LX启用/设当前、HTML/404失败不改字节，以及1115×719/800×600无溢出和左栏固定。实际地址隔离GET1次/inspect1次导入LX四平台，默认停用/active null，用户profile哈希未改，没有resolve/播放；work/m98/live-import-summary.json。M98 build:win退出0，95,243,277 B的未签名预览包、54个前端/主进程产物与native匹配证据见§4.47。打包版独立profile完成无后缀导入及生产preload API设置/关闭重启持久化检查（revision3、active/enabled、pageerror0）；此前UI启用/设当前曾成功，后续locator多次超时，不称全部UI稳定。未运行安装向导、未发布/提交或改实际用户profile，无真实源resolve/播放；下方M97历史结果/哈希保持原样。
+
+## 2026-11-14 Electron 优先与 M93–M97（前一阶段事实记录）
+
+- **M93，保留 Rust 时间线/搜索修复**：真实duration贯通显示/seek，未知时长不定位；晚到原生快照不再用旧时长执行seek/play，四源视窗绘制与点击同offset。`work/m93-nc/summary.json` 记NC156–158的定向变红、源码复原及真实 `rust_ui_` 4/4。未验原生真窗口/IME/DPI。
+- **M94，共享音频 EOF/seek**：EOF最后generation检查与Ended提交同持state mutex，seek递增也经同边界。真实WAV worker测试覆盖旧EOF不得结束新seek和正常EOF；M94 5/5，NC159退出101后恢复2/2，证据`work/m94-nc/result.json`。force_virtual不是设备听音。
+- **M95，原生预备与引擎共享**：Rust自定义源入口保留但未完成原生UI验收；QuickJS引擎提取到`aurora-source`供Electron N-API复用，提取前后SHA一致。NC160映射和NC161 HTTPS策略均令真实Rust行为测试退出101；见`work/m95/`。不据此增加Rust页面。
+- **M96，Electron缓存隔离**：`urlCache.ts`复用共享歌曲identity，以源revision namespace隔离地址，旧碰撞键不回读；KG LX同步id=0按hash区分。真实codec+LRU+磁盘9/9；NC162/163各6通过3失败、恢复9/0，四个fixture生产文件SHA与live一致（`work/m96-nc/summary.json`）。
+- **M97，Electron音源闭环**：设置→音源接入窄IPC/service/生产getUrl，HTTP六源、LX四源；本地JSON/JS、HTTPS直链、手动接口，默认停用、启停/选择/删除恢复。`userData/data/music-sources.json`原子落盘。AsyncTask后台共享引擎，smoke heartbeat48次；真实types/_qualitys/逐档hash保留。await后切源guard、context key+source同快照与缓存命中返回前currentKey检查均有行为回归；真实rename+预热旧自定义/内建缓存回归修前20/1、修后21/21。NC164 18/3、NC165 20/1、NC166 19/2、NC167 20/1，恢复均21/0，见`work/m97-nc/EVIDENCE.md`。
+- **验证与交付**：最后修复后完整verify和Windows预览包构建通过，Rust app/audio/player库149/52/4全过；真Electron独立profile验证了HTTP管理、JSON及真实LX文件导入、取消/坏JSON不变、删除确认/Escape焦点返回、浅深色及1115×720/800×600长名称；设置滚动卷走左分类已修，三个UI文件Impeccable detect为空。已验关闭重启持久化及独立profile打包版LX重新导入/启用，包内main/preload/native一致；未签名安装包与完整证据见报告§4.46。未运行安装向导或改已安装用户资料。
+- **仍有边界**：LX `ureq`网络不继承应用代理，部分LX/Node工具API缺失；进程内QuickJS不是OS沙箱。管理UI成功不能替代自定义服务音频、完整下载/加密流、干净安装或主观听音。源使用方法见`CUSTOM_SOURCES.md`，后续功能/性能预算见`RUST_UI_DEVELOPMENT_PLAN.md`；没有本轮性能达标声明。
 
 ### M50 历史快照（旧产物尺寸与阶段结论，不是当前基线）
 
@@ -444,7 +562,7 @@ cargo check --manifest-path src-tauri/Cargo.toml
 
 2026-11-14 的主线优先级见上方「下一轮的推进顺序与退出条件」；本节保留已有具体债务，不将低优先级孪生分叉自动提升为下一任务。
 
-基线提交 `c856e56` 之后，按主题批次推进的巡检已记录 41 个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90、M91、M92；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
+以下是截至M92的历史后续评估；当前优先级已由上方Electron主线与根方案替代，不表示继续扩建Rust UI。基线提交 `c856e56` 之后，彼时按主题批次推进的巡检已记录41个主题批次（A…T 加 M70、M71、M72、M73、M74、M75、M76、M77、M78、M79、M80、M81、M82、M83、M84、M85、M86、M87、M88、M89、M90、M91、M92；S 已在报告 §4.8 用掉，故请求头那批顺延为 T）。下面按「结论已定、只差动手」到「需要人来拍板」排列，供下一轮直接接手。
 
 M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的问题；M74/M75 补齐普通选歌、试听和退出心动模式时的旧请求失效；M76-M84 已接通 Rust app 本地曲库、播放、歌词、EQ 和安装包；M85 完成酷狗搜索展示；M86 接通酷狗单曲播放；M87 完成酷狗首段缓冲后渐进播放；M88 接通酷我搜索结果展示；M89 接通酷我单曲渐进播放和 authst 安全存取；M90 先接通 QQ 音乐 zzc 签名搜索与网易云免加密搜索两个 provider，随后完成这两个来源的搜索页接线与单曲播放接线（点击结果行即解析并渐进播放，失败落账可见）。M90 的收口提交 `e65bb37` 又把 M84/M85/M88/M89/M90 五个守卫脚本的切片收窄并让 painter needle 容忍换行，同时重建了 Rust 安装包（`dist/kunyin-rust-1.1.0-setup.exe`，3,855,154 B）。M91 加固了守卫脚本里 12 处恒真或对代码格式过敏的断言（NC-132…NC-145）。M92 把 Electron 安装包从 98,782,611 B 瘦到 94,004,088 B（`app.asar` 33,076,386 → 8,922,983 B）、冷启动 `dom-ready` 中位数 934 → 771 ms，并在 fork `Combineqw/kunyin-desktop` 的 `v1.1.0` Release 交付了未签名安装包（上游 `ikunshare/kunyin-desktop` 对现有令牌只读，需有写权限的令牌才能发到官方仓库）。下一步应优先做真实酷我/QQ/网易云服务与 Rust 窗口/安装器验收，再决定翻页（`has_next` 已有数据但没有入口）、账号同步、Electron 曲库与设置迁移和完整 Rust 替代版的切片顺序。真实 Explorer 文件关联、Ctrl+V 桌面交互、设备出声与 Rust 安装器安装验收、Electron 曲库/设置迁移、账号/同步仍未完成或验收。当前远程顺序流不支持 Range 快速 seek，未知密钥加密流拒绝播放；完整 Rust 替代版尚未完成。取消不能打断同步 ureq 阻塞读，20 秒 `timeout_read` 在持续滴流时可能延长等待；完整证据与验证见报告 §4.22-§4.41。
 

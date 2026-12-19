@@ -12,6 +12,7 @@ use std::fs::File;
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
+    mpsc::{sync_channel, Receiver, RecvTimeoutError},
     Arc, Condvar, Mutex,
 };
 use std::thread::{self, JoinHandle};
@@ -29,6 +30,15 @@ use symphonia::core::meta::MetadataOptions;
 mod qmc2;
 pub use qmc2::{decrypt_qmc2_chunk, Qmc2Decryptor};
 
+mod cenc;
+pub use cenc::{
+    decrypt_sample_in_place, decrypt_sample_range_in_place, parse_cenc_classic_moov,
+    parse_cenc_classic_mp4, parse_cenc_classic_mp4_with_optional_kid, parse_cenc_fragment,
+    parse_cenc_mp4, parse_cenc_track, parse_cenc_track_with_optional_kid,
+    sanitize_cenc_moov_in_place, CencByteRange, CencClassicMp4, CencError, CencFragment, CencKey,
+    CencMp4, CencSample, CencSubsample, CencTrack,
+};
+
 mod remote;
 pub use remote::{
     negotiate_remote_format, normalize_upstream_url, AudioContainer, BufferWatermark,
@@ -39,6 +49,9 @@ pub use remote::{
 
 mod cache;
 pub use cache::{CacheStats, StreamCache};
+
+mod prefetch_cache;
+pub use prefetch_cache::{PlaybackPrefetchCache, PrefetchedRange};
 
 mod stream_decoder;
 pub use stream_decoder::{
@@ -52,9 +65,14 @@ pub use dsp::{
     NativeDspPipeline, EQ_BAND_COUNT, EQ_FREQUENCIES,
 };
 
+mod mixer;
+pub use mixer::engine::{MixEngine, MixerTransitionSnapshot};
+pub use mixer::limiter::{LimiterSnapshot, TruePeakLimiter};
+pub use mixer::resampler::StreamResampler;
+pub use mixer::trim::{padding_trim_for_file, PaddingTrim};
+
 mod sink;
 pub use sink::{AudioOutputEndpoint, NativeAudioSink, NativeSinkSnapshot, NativeSinkStatus};
-
 
 /// ReplayGain DSP boundary shared by native output adapters.
 ///
@@ -337,6 +355,21 @@ impl PcmRingBuffer {
         complete_frames
     }
 
+    /// Append complete frames without evicting audio already queued for the
+    /// current track. The local gapless mixer retries the unaccepted suffix as
+    /// the output callback frees space.
+    pub fn push_available_interleaved(&mut self, input: &[f32]) -> usize {
+        let channels = self.format.frame_samples();
+        if channels == 0 {
+            return 0;
+        }
+        let available = self.capacity_frames.saturating_sub(self.queued_frames());
+        let frames = available.min(input.len() / channels);
+        self.samples
+            .extend(input[..frames * channels].iter().copied());
+        frames
+    }
+
     pub fn pop_interleaved(&mut self, output: &mut [f32]) -> usize {
         let channels = self.format.frame_samples();
         if channels == 0 {
@@ -421,6 +454,10 @@ impl SharedPcmQueue {
         self.with_queue_mut(|queue| queue.push_interleaved(input))
     }
 
+    pub fn push_available_interleaved(&self, input: &[f32]) -> usize {
+        self.with_queue_mut(|queue| queue.push_available_interleaved(input))
+    }
+
     pub fn pop_interleaved(&self, output: &mut [f32]) -> usize {
         let frames = self.with_queue_mut(|queue| queue.pop_interleaved(output));
         self.consumed_frames
@@ -481,7 +518,8 @@ impl SharedPcmQueue {
         }
         let channels = queue.format().frame_samples();
         let frames = consumed_samples.checked_div(channels).unwrap_or(0);
-        self.consumed_frames.fetch_add(frames as u64, Ordering::Relaxed);
+        self.consumed_frames
+            .fetch_add(frames as u64, Ordering::Relaxed);
     }
 }
 
@@ -893,6 +931,7 @@ pub struct NativeAudioDecoder {
     decoder: Box<dyn AudioDecoder>,
     track_id: u32,
     info: AudioStreamInfo,
+    codec_id: symphonia::core::codecs::audio::AudioCodecId,
     finished: bool,
 }
 
@@ -965,6 +1004,7 @@ impl NativeAudioDecoder {
                 codec,
                 duration_frames,
             },
+            codec_id: codec_params.codec,
             finished: false,
         })
     }
@@ -1017,6 +1057,34 @@ impl NativeAudioDecoder {
                 Err(error) => return Err(AudioDecodeError::Decoder(error.to_string())),
             }
         }
+    }
+
+    /// Seek the decoder to `target_ms` (best effort, accurate when the format
+    /// supports it). The next decoded packet starts at or just before the target.
+    pub fn seek_ms(&mut self, target_ms: u64) -> Result<(), AudioDecodeError> {
+        use symphonia::core::units::Time;
+        let secs = (target_ms as f64) / 1000.0;
+        let time = Time::try_from_secs_f64(secs)
+            .unwrap_or_else(|| Time::from((target_ms / 1000) as u32));
+        let seek_to = symphonia::core::formats::SeekTo::Time {
+            time,
+            track_id: Some(self.track_id),
+        };
+        self.format
+            .seek(symphonia::core::formats::SeekMode::Accurate, seek_to)
+            .or_else(|_| {
+                self.format.seek(
+                    symphonia::core::formats::SeekMode::Coarse,
+                    symphonia::core::formats::SeekTo::Time {
+                        time,
+                        track_id: Some(self.track_id),
+                    },
+                )
+            })
+            .map_err(|error| AudioDecodeError::Decoder(error.to_string()))?;
+        self.decoder.reset();
+        self.finished = false;
+        Ok(())
     }
 
     /// Local-file twin of `StreamDecoder`'s inline packet conversion in
@@ -1116,6 +1184,12 @@ impl From<NativeOutputError> for NativePlaybackError {
     }
 }
 
+impl From<String> for NativePlaybackError {
+    fn from(message: String) -> Self {
+        Self::Worker(message)
+    }
+}
+
 /// Convert decoder PCM to the system shared-mode format with bounded linear
 /// interpolation and deterministic channel mapping. Decoder packets are
 /// already bounded, so the temporary buffer remains proportional to one
@@ -1182,7 +1256,297 @@ struct NativeWorkerState {
     status: NativePlaybackStatus,
     position_frames: u64,
     skip_frames: u64,
+    duration_frames: Option<u64>,
     last_error: Option<String>,
+}
+
+struct PendingAudibleTrack {
+    track_id: usize,
+    start_output_frame: u64,
+    duration_frames: Option<u64>,
+    path: std::path::PathBuf,
+}
+
+struct GaplessPlaybackState {
+    next: Option<GaplessTrackFeed>,
+    track_start_output_frame: u64,
+    pending_audible_track: Option<PendingAudibleTrack>,
+    audible_track_id: Option<usize>,
+    current_path: std::path::PathBuf,
+}
+
+enum GaplessTrackMessage {
+    Ready(Option<u64>),
+    Pcm(DecodedPcmChunk),
+    End,
+    Error(String),
+}
+
+struct GaplessTrackFeed {
+    track_id: usize,
+    path: std::path::PathBuf,
+    messages: Receiver<GaplessTrackMessage>,
+    cancel: Arc<AtomicBool>,
+}
+
+impl Drop for GaplessTrackFeed {
+    fn drop(&mut self) {
+        self.cancel.store(true, Ordering::Release);
+    }
+}
+
+/// Prepare the successor's decoder ahead of time. Gapless hand-off is limited
+/// to lossless FLAC tracks matching the current source format, so the worker
+/// can keep feeding the same bounded queue without a gap.
+fn start_gapless_track_feed(
+    path: std::path::PathBuf,
+    track_id: usize,
+    expected_format: PcmFormat,
+) -> Result<GaplessTrackFeed, String> {
+    let (sender, messages) = sync_channel(4);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let worker_cancel = Arc::clone(&cancel);
+    let worker_path = path.clone();
+    thread::spawn(move || {
+        let mut decoder = match NativeAudioDecoder::open(&worker_path) {
+            Ok(decoder) => decoder,
+            Err(error) => {
+                let _ = sender.send(GaplessTrackMessage::Error(error.to_string()));
+                return;
+            }
+        };
+        if decoder.codec_id != symphonia::core::codecs::audio::well_known::CODEC_ID_FLAC
+            || decoder.info.format != expected_format
+        {
+            let _ = sender.send(GaplessTrackMessage::Error(
+                "无缝接曲仅支持与当前输出格式一致的 FLAC 曲目".to_string(),
+            ));
+            return;
+        }
+        if sender
+            .send(GaplessTrackMessage::Ready(decoder.info.duration_frames))
+            .is_err()
+        {
+            return;
+        }
+        loop {
+            if worker_cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let next = match decoder.next_chunk() {
+                Ok(Some(chunk)) if chunk.end_of_stream => GaplessTrackMessage::End,
+                Ok(Some(chunk)) => GaplessTrackMessage::Pcm(chunk),
+                Ok(None) => GaplessTrackMessage::End,
+                Err(error) => GaplessTrackMessage::Error(error.to_string()),
+            };
+            if matches!(next, GaplessTrackMessage::Error(_)) {
+                let _ = sender.send(next);
+                return;
+            }
+            if sender.send(next).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(GaplessTrackFeed {
+        track_id,
+        path,
+        messages,
+        cancel,
+    })
+}
+
+enum GaplessStart {
+    Ready(GaplessTrackFeed, Option<u64>),
+    Failed,
+    Stopped,
+}
+
+/// Wait for the armed successor to finish probing. `Failed` lets the worker
+/// fall back to the regular end-of-stream path.
+fn await_gapless_ready(feed: GaplessTrackFeed, stop: &AtomicBool) -> GaplessStart {
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return GaplessStart::Stopped;
+        }
+        match feed.messages.recv_timeout(Duration::from_millis(25)) {
+            Ok(GaplessTrackMessage::Ready(duration)) => return GaplessStart::Ready(feed, duration),
+            Ok(GaplessTrackMessage::Pcm(_))
+            | Ok(GaplessTrackMessage::End)
+            | Err(RecvTimeoutError::Disconnected) => return GaplessStart::Failed,
+            Ok(GaplessTrackMessage::Error(message)) => {
+                eprintln!("gapless successor probe failed: {message}");
+                return GaplessStart::Failed;
+            }
+            Err(RecvTimeoutError::Timeout) => continue,
+        }
+    }
+}
+
+fn publish_gapless_boundary(
+    gapless: &Mutex<GaplessPlaybackState>,
+    feed: &GaplessTrackFeed,
+    duration_frames: Option<u64>,
+    boundary_output_frame: u64,
+) {
+    let mut state = gapless
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.pending_audible_track = Some(PendingAudibleTrack {
+        track_id: feed.track_id,
+        start_output_frame: boundary_output_frame,
+        duration_frames,
+        path: feed.path.clone(),
+    });
+}
+
+/// Push every frame of `samples`, retrying the unaccepted suffix while the
+/// device drains the queue, so an armed successor never evicts the tail of the
+/// track that is still audible.
+fn push_all_available(queue: &SharedPcmQueue, samples: &[f32], stop: &AtomicBool) {
+    let channels = queue.format().frame_samples().max(1);
+    let usable = samples.len() - samples.len() % channels;
+    let mut offset = 0usize;
+    while offset < usable && !stop.load(Ordering::Acquire) {
+        let pushed = queue.push_available_interleaved(&samples[offset..usable]);
+        offset += pushed * channels;
+        if pushed == 0 {
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+/// Block until the worker is allowed to produce audio again. Returns false
+/// when the session is stopping, so callers can bail out without touching the
+/// decoder or the queue.
+fn wait_until_playing_or_stop(
+    state: &Arc<(Mutex<NativeWorkerState>, Condvar)>,
+    stop: &AtomicBool,
+) -> bool {
+    let (lock, wake) = &**state;
+    let mut guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    while guard.status != NativePlaybackStatus::Playing && !stop.load(Ordering::Acquire) {
+        guard = wake
+            .wait(guard)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+    }
+    !stop.load(Ordering::Acquire)
+}
+
+/// Feed armed successors into the same bounded queue after the current track's
+/// tail. Each successor is decoded into the queue before the previous track's
+/// tail drains, so consecutive FLAC tracks join without a silent gap.
+///
+/// `state.rs` arms the next successor through `queue_next` as soon as the
+/// previous boundary is consumed, so this loops until no successor is armed
+/// and the queue has drained (or the session stops).
+fn feed_gapless_successors(
+    gapless: &Arc<Mutex<GaplessPlaybackState>>,
+    queue: &SharedPcmQueue,
+    equalizer: &Arc<Mutex<EqualizerDsp>>,
+    format: PcmFormat,
+    output_format: PcmFormat,
+    stop: &AtomicBool,
+    state: &Arc<(Mutex<NativeWorkerState>, Condvar)>,
+) -> bool {
+    let mut played_any = false;
+    loop {
+        if stop.load(Ordering::Acquire) {
+            return played_any;
+        }
+        let feed = {
+            let mut gapless_state = gapless
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gapless_state.next.take()
+        };
+        let Some(feed) = feed else {
+            if !played_any {
+                return false;
+            }
+            loop {
+                if stop.load(Ordering::Acquire) || queue.queued_frames() == 0 {
+                    return true;
+                }
+                let armed = {
+                    let gapless_state = gapless
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    gapless_state.next.is_some()
+                };
+                if armed {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(10));
+            }
+            continue;
+        };
+        let (feed, duration_frames) = match await_gapless_ready(feed, stop) {
+            GaplessStart::Ready(feed, duration) => (feed, duration),
+            GaplessStart::Failed => {
+                if !played_any {
+                    return false;
+                }
+                continue;
+            }
+            GaplessStart::Stopped => return played_any,
+        };
+        let boundary = queue
+            .consumed_frames()
+            .saturating_add(queue.queued_frames() as u64);
+        publish_gapless_boundary(gapless, &feed, duration_frames, boundary);
+        played_any = true;
+        loop {
+            if stop.load(Ordering::Acquire) {
+                return played_any;
+            }
+            if !wait_until_playing_or_stop(state, stop) {
+                return played_any;
+            }
+            if queue.queued_frames() >= queue.capacity_frames().saturating_mul(3) / 4 {
+                thread::sleep(Duration::from_millis(5));
+                continue;
+            }
+            match feed.messages.recv_timeout(Duration::from_millis(20)) {
+                Ok(GaplessTrackMessage::Pcm(chunk)) => {
+                    if chunk.frames == 0 || chunk.samples.is_empty() {
+                        continue;
+                    }
+                    if let Some(reason) = chunk_format_mismatch(format, chunk.format) {
+                        let mut worker_state = state
+                            .0
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        worker_state.status = NativePlaybackStatus::Error;
+                        worker_state.last_error = Some(reason);
+                        state.1.notify_all();
+                        return played_any;
+                    }
+                    let mut samples = chunk.samples;
+                    {
+                        let mut equalizer_guard = equalizer
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        equalizer_guard.process_interleaved(&mut samples);
+                    }
+                    let converted =
+                        resample_interleaved(&samples, chunk.frames, format, output_format);
+                    push_all_available(queue, &converted, stop);
+                }
+                Ok(GaplessTrackMessage::End) => break,
+                Ok(GaplessTrackMessage::Error(message)) => {
+                    // A broken successor must not poison the current track;
+                    // the regular end-of-stream path takes over.
+                    eprintln!("gapless successor could not be decoded: {message}");
+                    break;
+                }
+                Ok(GaplessTrackMessage::Ready(_)) | Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        }
+    }
 }
 
 /// A complete local-file playback session for native adapters.
@@ -1192,11 +1556,12 @@ struct NativeWorkerState {
 /// the worker and join it before a session is replaced.
 pub struct NativePlaybackEngine {
     path: std::path::PathBuf,
-    output: NativeOutputController,
+    output: AudioOutputEndpoint,
     source_format: PcmFormat,
+    source_codec_id: symphonia::core::codecs::audio::AudioCodecId,
     equalizer: Arc<Mutex<EqualizerDsp>>,
-    duration_frames: Option<u64>,
     state: Arc<(Mutex<NativeWorkerState>, Condvar)>,
+    gapless: Arc<Mutex<GaplessPlaybackState>>,
     stop: Arc<AtomicBool>,
     decoder: Option<NativeAudioDecoder>,
     worker: Option<JoinHandle<()>>,
@@ -1204,11 +1569,13 @@ pub struct NativePlaybackEngine {
 
 impl std::fmt::Debug for NativePlaybackEngine {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let snapshot = self.snapshot();
         f.debug_struct("NativePlaybackEngine")
             .field("path", &self.path)
             .field("source_format", &self.source_format)
-            .field("duration_frames", &self.duration_frames)
-            .field("snapshot", &self.snapshot())
+            .field("codec", &format!("{:?}", self.source_codec_id))
+            .field("duration_ms", &snapshot.duration_ms)
+            .field("snapshot", &snapshot)
             .finish()
     }
 }
@@ -1236,41 +1603,106 @@ impl NativePlaybackEngine {
         let path = path.as_ref().to_path_buf();
         let decoder = NativeAudioDecoder::open(&path)?;
         let source_format = decoder.info().format;
+        let source_codec_id = decoder.codec_id;
         let duration_frames = decoder.info().duration_frames;
         let capacity_frames = source_format.sample_rate.saturating_mul(2) as usize;
-        let output = NativeOutputController::open(capacity_frames.max(1))?;
+        let output = AudioOutputEndpoint::Hardware(NativeOutputController::open(
+            capacity_frames.max(1),
+        )?);
+        Self::from_decoder(path, decoder, source_codec_id, duration_frames, output)
+    }
+
+    fn from_decoder(
+        path: std::path::PathBuf,
+        decoder: NativeAudioDecoder,
+        source_codec_id: symphonia::core::codecs::audio::AudioCodecId,
+        duration_frames: Option<u64>,
+        output: AudioOutputEndpoint,
+    ) -> Result<Self, NativePlaybackError> {
+        let source_format = decoder.info().format;
         Ok(Self {
-            path,
+            path: path.clone(),
             output,
+            source_codec_id,
             source_format,
             equalizer: Arc::new(Mutex::new(EqualizerDsp::new(
                 source_format.sample_rate,
                 source_format.channels,
             ))),
-            duration_frames,
             state: Arc::new((
                 Mutex::new(NativeWorkerState {
                     status: NativePlaybackStatus::Paused,
                     position_frames: 0,
                     skip_frames: 0,
+                    duration_frames,
                     last_error: None,
                 }),
                 Condvar::new(),
             )),
+            gapless: Arc::new(Mutex::new(GaplessPlaybackState {
+                next: None,
+                track_start_output_frame: 0,
+                pending_audible_track: None,
+                audible_track_id: None,
+                current_path: path,
+            })),
             stop: Arc::new(AtomicBool::new(false)),
             decoder: Some(decoder),
             worker: None,
         })
     }
 
+    #[cfg(test)]
+    fn open_virtual(path: impl AsRef<Path>) -> Result<Self, NativePlaybackError> {
+        let path = path.as_ref().to_path_buf();
+        let decoder = NativeAudioDecoder::open(&path)?;
+        let source_codec_id = decoder.codec_id;
+        let duration_frames = decoder.info().duration_frames;
+        let output_format = decoder.info().format;
+        let queue = SharedPcmQueue::new(
+            output_format,
+            output_format.sample_rate.saturating_mul(2) as usize,
+        );
+        let endpoint = AudioOutputEndpoint::Virtual {
+            queue,
+            format: output_format,
+            running: false,
+            device_name: "virtual-gapless-test".to_string(),
+            is_exclusive: false,
+        };
+        Self::from_decoder(path, decoder, source_codec_id, duration_frames, endpoint)
+    }
+
     pub fn snapshot(&self) -> NativePlaybackSnapshot {
         let (lock, _) = &*self.state;
-        let state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let output_format = self.output.format();
-        let consumed_source_frames = (self.output.queue().consumed_frames() as u128)
+        let consumed_output_frames = self.output.consumed_frames();
+        let mut gapless = self
+            .gapless
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(pending) = gapless.pending_audible_track.as_ref() {
+            if consumed_output_frames >= pending.start_output_frame {
+                let pending = gapless
+                    .pending_audible_track
+                    .take()
+                    .expect("pending boundary was just observed");
+                gapless.audible_track_id = Some(pending.track_id);
+                gapless.track_start_output_frame = pending.start_output_frame;
+                gapless.current_path = pending.path;
+                state.position_frames = 0;
+                state.skip_frames = 0;
+                state.duration_frames = pending.duration_frames;
+            }
+        }
+        let consumed_since_track_start =
+            consumed_output_frames.saturating_sub(gapless.track_start_output_frame);
+        let consumed_source_frames = (consumed_since_track_start as u128)
             .saturating_mul(u128::from(self.source_format.sample_rate))
             .saturating_div(u128::from(output_format.sample_rate.max(1)))
             as u64;
+        drop(gapless);
         let position_frames = state.position_frames.saturating_add(consumed_source_frames);
         NativePlaybackSnapshot {
             status: state.status,
@@ -1278,16 +1710,39 @@ impl NativePlaybackEngine {
             position_ms: position_frames
                 .saturating_mul(1_000)
                 .saturating_div(u64::from(self.source_format.sample_rate)),
-            duration_ms: self.duration_frames.map(|frames| {
+            duration_ms: state.duration_frames.map(|frames| {
                 frames
                     .saturating_mul(1_000)
                     .saturating_div(u64::from(self.source_format.sample_rate))
             }),
             format: self.source_format,
-            device_name: self.output.device_name().map(str::to_string),
+            device_name: self.output.device_name(),
             queued_frames: self.output.queued_frames(),
             dropped_frames: self.output.dropped_frames(),
         }
+    }
+
+    pub fn snapshot_with_track_id(&self) -> (NativePlaybackSnapshot, Option<usize>) {
+        let snapshot = self.snapshot();
+        let audible_track_id = self
+            .gapless
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .audible_track_id;
+        (snapshot, audible_track_id)
+    }
+
+    pub fn queue_next(&mut self, path: &Path, track_index: usize) {
+        let feed = match start_gapless_track_feed(path.to_path_buf(), track_index, self.source_format)
+        {
+            Ok(feed) => feed,
+            Err(_) => return,
+        };
+        let mut gapless = self
+            .gapless
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        gapless.next = Some(feed);
     }
 
     pub fn play(&mut self) -> Result<(), NativePlaybackError> {
@@ -1331,11 +1786,22 @@ impl NativePlaybackEngine {
         self.output.stop()?;
         let (lock, _) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current_path = {
+            let mut gapless = self
+                .gapless
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gapless.next = None;
+            gapless.pending_audible_track = None;
+            gapless.track_start_output_frame = 0;
+            gapless.audible_track_id = None;
+            gapless.current_path.clone()
+        };
         state.status = NativePlaybackStatus::Idle;
         state.position_frames = 0;
         state.skip_frames = 0;
         state.last_error = None;
-        self.decoder = Some(NativeAudioDecoder::open(&self.path)?);
+        self.decoder = Some(NativeAudioDecoder::open(&current_path)?);
         drop(state);
         self.reset_equalizer();
         Ok(())
@@ -1352,13 +1818,23 @@ impl NativePlaybackEngine {
         self.stop_worker();
         self.output.pause()?;
         self.output.queue().clear();
-        let decoder = NativeAudioDecoder::open(&self.path)?;
+        let current_path = {
+            let mut gapless = self
+                .gapless
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            gapless.next = None;
+            gapless.pending_audible_track = None;
+            gapless.track_start_output_frame = 0;
+            gapless.current_path.clone()
+        };
+        let decoder = NativeAudioDecoder::open(&current_path)?;
         let target = position_ms
             .saturating_mul(u64::from(self.source_format.sample_rate))
             .saturating_div(1_000);
         let (lock, _) = &*self.state;
         let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        state.position_frames = self
+        state.position_frames = state
             .duration_frames
             .map_or(target, |duration| target.min(duration));
         state.skip_frames = state.position_frames;
@@ -1400,6 +1876,7 @@ impl NativePlaybackEngine {
         let format = self.source_format;
         let output_format = self.output.format();
         let equalizer = Arc::clone(&self.equalizer);
+        let gapless = Arc::clone(&self.gapless);
         self.worker = Some(thread::spawn(move || loop {
             if stop.load(Ordering::Acquire) {
                 break;
@@ -1423,6 +1900,21 @@ impl NativePlaybackEngine {
             }
             match decoder.next_chunk() {
                 Ok(Some(chunk)) if chunk.end_of_stream => {
+                    // Feed any armed successors into the same queue before the
+                    // tail drains, so consecutive FLAC tracks join without a
+                    // silent gap.
+                    let _ = feed_gapless_successors(
+                        &gapless,
+                        &queue,
+                        &equalizer,
+                        format,
+                        output_format,
+                        &stop,
+                        &state,
+                    );
+                    if stop.load(Ordering::Acquire) {
+                        break;
+                    }
                     // The decoder can reach EOF while the device still has a
                     // bounded tail queued. Wait for that tail to drain before
                     // exposing `Ended`, otherwise the renderer advances early
@@ -1540,9 +2032,11 @@ mod tests {
     #[cfg(not(windows))]
     use super::NativeOutputController;
     use super::{
-        decode_frames, probe_capabilities, resample_interleaved, AudioOutputMode, PcmFormat,
-        PcmRingBuffer, ReplayGainDsp, SharedPcmQueue,
+        decode_frames, probe_capabilities, resample_interleaved, AudioOutputEndpoint,
+        AudioOutputMode, NativePlaybackEngine, NativePlaybackStatus, PcmFormat, PcmRingBuffer,
+        ReplayGainDsp, SharedPcmQueue,
     };
+    use std::path::Path;
 
     #[test]
     fn replay_gain_dsp_clamps_non_finite_and_extreme_values() {
@@ -1805,6 +2299,127 @@ mod tests {
         assert!(decoded.iter().all(|sample| (-1.0..=1.0).contains(sample)));
 
         fs::remove_file(path).expect("remove test wav");
+    }
+
+    fn fixture_path(name: &str) -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join(name)
+    }
+
+    fn drain_virtual_queue(queue: &SharedPcmQueue, frames: usize) {
+        let channels = queue.format().frame_samples().max(1);
+        let mut buffer = vec![0.0f32; frames.saturating_mul(channels)];
+        while queue.queued_frames() > 0 {
+            queue.pop_interleaved(&mut buffer);
+        }
+    }
+
+    #[test]
+    fn gapless_handoff_advances_to_the_armed_successor_without_dropping_audio() {
+        let first = fixture_path("gapless-a.flac");
+        let second = fixture_path("gapless-b.flac");
+        assert!(first.exists(), "fixture missing: {}", first.display());
+        assert!(second.exists(), "fixture missing: {}", second.display());
+
+        let mut engine = NativePlaybackEngine::open_virtual(&first).expect("open first fixture");
+        let first_duration = engine.snapshot().duration_ms.expect("first duration");
+        engine.queue_next(&second, 1);
+        engine.play().expect("start playback");
+
+        let queue = match &engine.output {
+            AudioOutputEndpoint::Virtual { queue, .. } => queue.clone(),
+            _ => panic!("open_virtual must use the virtual endpoint"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut advanced = false;
+        while std::time::Instant::now() < deadline {
+            drain_virtual_queue(&queue, 4096);
+            let (snapshot, track_id) = engine.snapshot_with_track_id();
+            if track_id == Some(1) {
+                assert_eq!(
+                    snapshot.status,
+                    NativePlaybackStatus::Playing,
+                    "successor must keep playing after the hand-off"
+                );
+                assert!(
+                    snapshot.duration_ms.is_some(),
+                    "successor duration must be published"
+                );
+                advanced = true;
+                break;
+            }
+            if snapshot.status == NativePlaybackStatus::Ended {
+                break;
+            }
+            assert_ne!(
+                snapshot.status,
+                NativePlaybackStatus::Error,
+                "{:?}",
+                snapshot.last_error
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert!(
+            advanced,
+            "armed successor was never reported as audibly playing (first {first_duration} ms)"
+        );
+
+        // Drain to the natural end and confirm the session settles on Ended.
+        let end_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            drain_virtual_queue(&queue, 8192);
+            let snapshot = engine.snapshot();
+            if snapshot.status == NativePlaybackStatus::Ended {
+                break;
+            }
+            assert_ne!(
+                snapshot.status,
+                NativePlaybackStatus::Error,
+                "{:?}",
+                snapshot.last_error
+            );
+            assert!(
+                std::time::Instant::now() < end_deadline,
+                "gapless playback never reached Ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(engine.snapshot().queued_frames, 0);
+    }
+
+    #[test]
+    fn gapless_falls_back_to_ended_when_no_successor_is_armed() {
+        let first = fixture_path("gapless-a.flac");
+        assert!(first.exists(), "fixture missing: {}", first.display());
+
+        let mut engine = NativePlaybackEngine::open_virtual(&first).expect("open first fixture");
+        engine.play().expect("start playback");
+        let queue = match &engine.output {
+            AudioOutputEndpoint::Virtual { queue, .. } => queue.clone(),
+            _ => panic!("open_virtual must use the virtual endpoint"),
+        };
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        loop {
+            drain_virtual_queue(&queue, 4096);
+            let snapshot = engine.snapshot();
+            if snapshot.status == NativePlaybackStatus::Ended {
+                break;
+            }
+            assert_ne!(
+                snapshot.status,
+                NativePlaybackStatus::Error,
+                "{:?}",
+                snapshot.last_error
+            );
+            assert!(
+                std::time::Instant::now() < deadline,
+                "plain playback never reached Ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        assert_eq!(engine.snapshot_with_track_id().1, None);
     }
 }
 /// Guards the worker branch that used to report a mid-stream format switch as

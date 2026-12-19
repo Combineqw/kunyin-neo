@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../../stores/settings'
 import {
@@ -11,6 +11,8 @@ import {
   THEMES,
   type ThemeDef
 } from '../../../theme/themes'
+import { applyComfort } from '../../../theme/comfort'
+import { seasonalSceneStyles } from '../../../theme/seasonalScenes'
 import AutoThemeDialog from './AutoThemeDialog.vue'
 import ThemeEditDialog from './ThemeEditDialog.vue'
 import ContextMenu, { type MenuItem } from '../../../components/ContextMenu.vue'
@@ -38,11 +40,28 @@ const customDefs = computed<ThemeDef[]>(() =>
 )
 
 function themePreviewStyles(theme: ThemeDef): Record<string, string> {
+  const colors = applyComfort(
+    buildThemeColors(theme),
+    settings.value.appearance.comfortLevel,
+    theme.isDark
+  )
+  const field = colors['--aurora-field']
   return {
-    '--color-primary-theme': buildThemeColors(theme)['--color-theme'] ?? theme.primary,
+    '--color-primary-theme': colors['--color-fill-primary'] ?? colors['--color-theme'],
     '--aurora-c1-theme': theme.ext['--aurora-c1'] ?? theme.primary,
     '--aurora-c3-theme': theme.ext['--aurora-c3'] ?? theme.primary,
-    '--background-image-theme': theme.ext['--background-image'] ?? 'none'
+    '--background-image-theme': theme.ext['--background-image'] ?? 'none',
+    ...(theme.isCustom ? undefined : seasonalSceneStyles(theme.id)),
+    ...(field && {
+      '--aurora-field-theme': field,
+      '--color-theme-scene': colors['--color-app-background'],
+      '--color-theme-label': colors['--color-main-background'],
+      '--color-theme-title': colors['--color-850'],
+      '--color-theme-detail': colors[theme.isDark ? '--color-550' : '--color-650'],
+      '--color-theme-selected': colors['--color-button-background-selected'],
+      '--color-theme-on-selected': colors['--color-button-font-selected'],
+      '--color-theme-edge': colors['--color-control-outline']
+    })
   }
 }
 
@@ -74,11 +93,20 @@ const autoStyles = computed<Record<string, string>>(() => {
   }
 })
 
-const themeId = computed(() => settings.value.appearance.themeId)
+const pendingTheme = shallowRef<{ id: string }>()
+const themeId = computed(() => pendingTheme.value?.id ?? settings.value.appearance.themeId)
 
-function toggleTheme(id: string): void {
+async function toggleTheme(id: string): Promise<void> {
   if (themeId.value === id) return
-  void store.update({ appearance: { themeId: id } })
+  const selection = { id }
+  pendingTheme.value = selection
+  try {
+    await store.update({ appearance: { themeId: id } })
+  } catch {
+    if (pendingTheme.value === selection) showToast('无法更换主题，请重试')
+  } finally {
+    if (pendingTheme.value === selection) pendingTheme.value = undefined
+  }
 }
 
 function themeKind(theme: ThemeDef): string {
@@ -184,9 +212,11 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
     <button
       v-for="item in themeItems"
       :key="item.def.id"
-      class="theme-item pressable"
+      class="theme-item pressable pressable-immediate"
       :class="{ active: themeId === item.def.id }"
       :style="item.styles"
+      :data-theme-id="item.def.id"
+      :data-aurora="Boolean(item.styles['--aurora-field-theme']) || undefined"
       :aria-label="item.def.name"
       :aria-pressed="themeId === item.def.id"
       @click="toggleTheme(item.def.id)"
@@ -194,6 +224,7 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
     >
       <span class="preview">
         <span class="preview-image" />
+        <span v-if="item.styles['--seasonal-light']" class="preview-scene" aria-hidden="true" />
         <span class="swatch" />
         <span v-if="themeId === item.def.id" class="check">✓</span>
       </span>
@@ -204,7 +235,7 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
     </button>
 
     <button
-      class="theme-item seasonal pressable"
+      class="theme-item seasonal pressable pressable-immediate"
       :class="{ active: themeId === SEASONAL_AURORA_AUTO_ID }"
       :style="seasonalStyles"
       aria-label="四季极光自动"
@@ -213,6 +244,7 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
     >
       <span class="preview">
         <span class="preview-image" />
+        <span v-if="seasonalStyles['--seasonal-light']" class="preview-scene" aria-hidden="true" />
         <span class="swatch" />
         <span v-if="themeId === SEASONAL_AURORA_AUTO_ID" class="check">✓</span>
       </span>
@@ -223,7 +255,7 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
     </button>
 
     <button
-      class="theme-item auto pressable"
+      class="theme-item auto pressable pressable-immediate"
       :class="{ active: themeId === 'auto' }"
       :style="autoStyles"
       aria-label="跟随系统"
@@ -242,7 +274,11 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
       </span>
     </button>
 
-    <button class="theme-item add pressable" aria-label="添加主题" @click="handleEditTheme()">
+    <button
+      class="theme-item add pressable pressable-immediate"
+      aria-label="添加主题"
+      @click="handleEditTheme()"
+    >
       <span class="preview add-preview">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 5v14M5 12h14" />
@@ -254,7 +290,11 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
       </span>
     </button>
 
-    <button class="theme-item add pressable" aria-label="导入主题" @click="importTheme()">
+    <button
+      class="theme-item add pressable pressable-immediate"
+      aria-label="导入主题"
+      @click="importTheme()"
+    >
       <span class="preview add-preview">
         <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 3v12M7 10l5 5 5-5M4 19h16" />
@@ -297,23 +337,36 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
   background: color-mix(in srgb, var(--color-main-background) 94%, transparent);
   text-align: left;
   cursor: pointer;
-  /* transform/filter 归全局 .pressable；这里只留边框与投影 */
-  transition:
-    border-color var(--anim-dur-fast) var(--anim-ease-standard),
-    box-shadow var(--anim-dur-fast) var(--anim-ease-standard);
 }
 .theme-item:hover {
   border-color: var(--color-primary-alpha-600);
-  box-shadow: 0 7px 18px rgba(0, 0, 0, 0.07);
-  --press-lift: -2px;
+}
+.theme-item:focus-visible {
+  outline: 2px solid var(--color-focus-ring, var(--color-primary));
+  outline-offset: 2px;
 }
 .theme-item.active {
   border-color: var(--color-primary);
   box-shadow: 0 0 0 2px var(--color-primary-alpha-800);
 }
-/* 当前主题不再上浮（仍保留按下缩放） */
-.theme-item.active:hover {
-  --press-lift: 0px;
+.theme-item.auto:not(.active) {
+  background: var(--color-content-background);
+  border-color: color-mix(in srgb, var(--color-font) 20%, transparent);
+}
+.theme-item.auto:not(.active):hover {
+  border-color: var(--color-primary);
+}
+.theme-item[data-aurora] {
+  color: var(--color-theme-title);
+  background: var(--color-theme-label);
+  border-color: color-mix(in srgb, var(--color-theme-edge) 38%, var(--color-theme-label));
+}
+.theme-item[data-aurora]:hover {
+  border-color: var(--color-theme-edge);
+}
+.theme-item[data-aurora].active {
+  border-color: var(--color-primary-theme);
+  box-shadow: 0 0 0 1px var(--color-primary-theme);
 }
 .preview {
   position: relative;
@@ -332,11 +385,23 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
   background-size: cover;
   background-repeat: no-repeat;
 }
+.preview-scene {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  background: var(--seasonal-landscape), var(--seasonal-light);
+}
 .preview::after {
   position: absolute;
   inset: 0;
   content: '';
   background: linear-gradient(180deg, transparent 45%, rgba(0, 0, 0, 0.12));
+}
+.theme-item[data-aurora] .preview {
+  background: var(--aurora-field-theme), var(--color-theme-scene);
+}
+.theme-item[data-aurora] .preview::after {
+  content: none;
 }
 .swatch {
   position: absolute;
@@ -365,6 +430,17 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
   font-weight: 800;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.14);
 }
+.theme-item[data-aurora] .swatch {
+  width: 24px;
+  height: 4px;
+  box-shadow: 0 0 0 1px var(--color-theme-label);
+}
+.theme-item[data-aurora] .check {
+  color: var(--color-theme-on-selected);
+  background: var(--color-theme-selected);
+  border: 1px solid var(--color-primary-theme);
+  box-shadow: none;
+}
 .label {
   display: grid;
   gap: 3px;
@@ -384,6 +460,9 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
 .label small {
   color: var(--color-font-label);
   font-size: 9px;
+}
+.theme-item[data-aurora] .label small {
+  color: var(--color-theme-detail);
 }
 .auto .light,
 .auto .dark {
@@ -434,9 +513,12 @@ async function removeTheme(theme: ThemeDef): Promise<void> {
   pointer-events: none;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .theme-item {
-    transition: none;
+@media (forced-colors: active) {
+  .theme-item.active {
+    border-color: Highlight;
+  }
+  .theme-item.active .check {
+    border: 1px solid ButtonText;
   }
 }
 </style>

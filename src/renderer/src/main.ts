@@ -5,10 +5,6 @@
 // 必须最先注册：Vue 与路由模块初始化前即可将首屏异常写入 fallback，且不放宽 CSP。
 import './startupDiagnostics'
 import './assets/main.css'
-import { initTauriBridge } from './tauri-bridge'
-
-// 若在 Tauri 2 运行时启动，立即挂载 Rust 原生桥接层（在 Electron 运行时为无操作透传）
-initTauriBridge()
 
 import { createApp } from 'vue'
 import { createPinia } from 'pinia'
@@ -53,13 +49,13 @@ if (initialAppearance) {
   applyAnimationPack('ios', { ...DEFAULT_CUSTOM_ANIMATION_PACK })
 }
 
-// 按压弹回的全局委托监听（3 个 window 监听器，不随元件数量增长）
+// 全局委托按压状态，监听器数量与控件数量无关。
 installPressFeedback()
 
 const app = createApp(App).use(createPinia()).use(router)
 
 // 恢复上次停留的页面（在挂载前排队导航，router.isReady 会以它为准）
 const lastRoute = getLastRoute()
-if (lastRoute) void router.replace(lastRoute)
+if (lastRoute && (!location.hash || location.hash === '#/')) void router.replace(lastRoute)
 app.mount('#app')
 document.getElementById('app')?.setAttribute('data-mounted', 'true')

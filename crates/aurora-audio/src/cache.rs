@@ -320,6 +320,19 @@ impl StreamCache {
         self.read_cursor
     }
 
+    /// Admit at most one sequential network block while the decoder has space ahead.
+    pub fn next_online_read_size(&self, offset: u64, requested: u32) -> u32 {
+        const MAX_READ_AHEAD: u64 = 2 * 1024 * 1024;
+        let ahead = offset.saturating_sub(self.read_cursor);
+        let remaining = self.total_length.unwrap_or(u64::MAX).saturating_sub(offset);
+        let length = remaining.min(u64::from(requested));
+        if ahead.saturating_add(length) <= MAX_READ_AHEAD {
+            length as u32
+        } else {
+            0
+        }
+    }
+
     /// Return known total stream length.
     pub fn total_length(&self) -> Option<u64> {
         self.total_length
@@ -374,10 +387,7 @@ impl Read for StreamCache {
                 // none: still not EOF, so keep the retryable contract.
                 return Err(io::Error::new(
                     io::ErrorKind::WouldBlock,
-                    format!(
-                        "spill file holds no data at offset {}",
-                        self.read_cursor
-                    ),
+                    format!("spill file holds no data at offset {}", self.read_cursor),
                 ));
             }
             self.read_cursor = self.read_cursor.saturating_add(n as u64);

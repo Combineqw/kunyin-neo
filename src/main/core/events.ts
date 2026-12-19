@@ -13,6 +13,7 @@ export type AppEventMap = {
   'app-inited': []
   'main-window-created': [BrowserWindow]
   'settings-updated': [AppSettings]
+  'custom-sources-updated': []
 }
 
 class TypedEmitter<M extends Record<string, unknown[]>> {

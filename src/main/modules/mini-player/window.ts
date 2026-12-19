@@ -17,8 +17,8 @@ let miniPlayerWindow: BrowserWindow | null = null
 let lastState: MiniPlayerState | null = null
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null
 
-const COLLAPSED_SIZE = { width: 72, height: 72 }
-const EXPANDED_SIZE = { width: 348, height: 92 }
+const MINI_PLAYER_SIZE = { width: 336, height: 72 }
+const SNAP_DISTANCE = 14
 
 function keepInDisplay(bounds: Rectangle): Rectangle {
   const area = screen.getDisplayMatching(bounds).workArea
@@ -35,20 +35,42 @@ function keepInDisplay(bounds: Rectangle): Rectangle {
 function initialBounds(settings: AppSettings): Rectangle {
   const area = screen.getPrimaryDisplay().workArea
   const { miniPlayerX, miniPlayerY } = settings.player
-  const x = miniPlayerX ?? area.x + area.width - EXPANDED_SIZE.width - 28
-  const y = miniPlayerY ?? area.y + area.height - EXPANDED_SIZE.height - 104
-  return keepInDisplay({ x, y, ...EXPANDED_SIZE })
+  const x = miniPlayerX ?? area.x + area.width - MINI_PLAYER_SIZE.width - 28
+  const y = miniPlayerY ?? area.y + area.height - MINI_PLAYER_SIZE.height - 104
+  return keepInDisplay({ x, y, ...MINI_PLAYER_SIZE })
 }
 
 function persistPosition(): void {
   const win = miniPlayerWindow
   if (!win || win.isDestroyed()) return
   if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
-  saveBoundsTimer = setTimeout(() => {
-    if (!miniPlayerWindow || miniPlayerWindow.isDestroyed()) return
-    const { x, y } = miniPlayerWindow.getBounds()
+  saveBoundsTimer = setTimeout(savePosition, 350)
+}
+
+function savePosition(): void {
+  if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
+  saveBoundsTimer = null
+  if (!miniPlayerWindow || miniPlayerWindow.isDestroyed()) return
+  const { x, y } = miniPlayerWindow.getBounds()
+  const { miniPlayerX, miniPlayerY } = getSettings().player
+  if (miniPlayerX !== x || miniPlayerY !== y) {
     updateSettings({ player: { miniPlayerX: x, miniPlayerY: y } })
-  }, 350)
+  }
+}
+
+function snapToDisplayEdge(win: BrowserWindow): void {
+  const bounds = win.getBounds()
+  const { workArea } = screen.getDisplayMatching(bounds)
+  const right = workArea.x + workArea.width - bounds.width
+  const bottom = workArea.y + workArea.height - bounds.height
+  const snap = (value: number, start: number, end: number): number => {
+    if (Math.abs(value - start) <= SNAP_DISTANCE) return start
+    if (Math.abs(value - end) <= SNAP_DISTANCE) return end
+    return value
+  }
+  const x = snap(bounds.x, workArea.x, right)
+  const y = snap(bounds.y, workArea.y, bottom)
+  if (x !== bounds.x || y !== bounds.y) win.setPosition(x, y)
 }
 
 function createMiniPlayerWindow(): BrowserWindow {
@@ -57,10 +79,6 @@ function createMiniPlayerWindow(): BrowserWindow {
   const bounds = initialBounds(getSettings())
   const win = new BrowserWindow({
     ...bounds,
-    minWidth: COLLAPSED_SIZE.width,
-    minHeight: COLLAPSED_SIZE.height,
-    maxWidth: EXPANDED_SIZE.width,
-    maxHeight: EXPANDED_SIZE.height,
     useContentSize: true,
     frame: false,
     // Linux 缺少合成器时透明窗口不可靠，维持悬浮控制但使用不透明深色底降级。
@@ -77,8 +95,7 @@ function createMiniPlayerWindow(): BrowserWindow {
     show: false,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      backgroundThrottling: false
+      sandbox: false
     }
   })
 
@@ -111,11 +128,36 @@ function createMiniPlayerWindow(): BrowserWindow {
     win.showInactive()
     if (lastState) win.webContents.send(IpcChannels.MINI_PLAYER_STATE, lastState)
   })
+  const onVisibility = (): void => {
+    const visible = isMiniPlayerVisible(win)
+    if (!visible) lastState = null
+    sendVisibilityToMain(visible)
+  }
+  win.on('show', onVisibility)
+  win.on('hide', onVisibility)
+  win.on('minimize', onVisibility)
+  win.on('restore', onVisibility)
   win.on('move', persistPosition)
+  if (process.platform === 'win32') {
+    // Windows emits "moved" after the native move gesture has finished.
+    let userMoved = false
+    win.on('will-move', () => { userMoved = true })
+    win.on('moved', () => {
+      if (!userMoved) return
+      userMoved = false
+      snapToDisplayEdge(win)
+      savePosition()
+    })
+  }
+  win.on('close', () => {
+    if (saveBoundsTimer) savePosition()
+  })
   win.on('closed', () => {
     if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
     saveBoundsTimer = null
     miniPlayerWindow = null
+    lastState = null
+    sendVisibilityToMain(false)
   })
 
   miniPlayerWindow = win
@@ -123,9 +165,12 @@ function createMiniPlayerWindow(): BrowserWindow {
 }
 
 function showMiniPlayer(): void {
-  const win = createMiniPlayerWindow()
+  const win = miniPlayerWindow
+  if (!win || win.isDestroyed()) {
+    createMiniPlayerWindow()
+    return
+  }
   if (win.isMinimized()) win.restore()
-  if (!win.isVisible()) win.showInactive()
 }
 
 function hideMiniPlayer(): void {
@@ -134,12 +179,17 @@ function hideMiniPlayer(): void {
 }
 
 function syncMiniPlayerWindow(settings = getSettings()): void {
-  if (settings.lyrics.desktopMode === 'combined') {
-    hideMiniPlayer()
-    return
-  }
   if (settings.player.miniPlayerEnabled) showMiniPlayer()
   else hideMiniPlayer()
+}
+
+function isMiniPlayerVisible(win = miniPlayerWindow): boolean {
+  return !!win && !win.isDestroyed() && win.isVisible() && !win.isMinimized()
+}
+
+function sendVisibilityToMain(visible: boolean): void {
+  const win = getMainWindow()
+  if (win && !win.isDestroyed()) win.webContents.send(IpcChannels.MINI_PLAYER_VISIBILITY, visible)
 }
 
 function sendCommand(command: MiniPlayerCommand): void {
@@ -149,12 +199,9 @@ function sendCommand(command: MiniPlayerCommand): void {
   }
 }
 
-function setExpanded(expanded: boolean): void {
-  const win = miniPlayerWindow
-  if (!win || win.isDestroyed()) return
-  const bounds = win.getBounds()
-  const size = expanded ? EXPANDED_SIZE : COLLAPSED_SIZE
-  win.setBounds(keepInDisplay({ x: bounds.x, y: bounds.y, ...size }))
+function notifySettings(settings: AppSettings): void {
+  sendToAllRenderers(IpcChannels.SETTINGS_CHANGED, settings)
+  appEvent.emit('settings-updated', settings)
 }
 
 /**
@@ -163,30 +210,45 @@ function setExpanded(expanded: boolean): void {
  * @returns 无返回值。
  */
 export function registerMiniPlayerModule(): void {
-  ipcMain.handle(IpcChannels.MINI_PLAYER_TOGGLE, (_event, enabled: boolean) => {
-    const next = updateSettings({
-      player: { miniPlayerEnabled: false },
-      lyrics: enabled
-        ? { desktopEnabled: true, desktopMode: 'combined' }
-        : { desktopEnabled: false }
-    })
-    sendToAllRenderers(IpcChannels.SETTINGS_CHANGED, next)
-    appEvent.emit('settings-updated', next)
+  ipcMain.handle(IpcChannels.MINI_PLAYER_TOGGLE, (_event, enabled: unknown) => {
+    if (typeof enabled === 'boolean')
+      notifySettings(updateSettings({ player: { miniPlayerEnabled: enabled } }))
   })
 
-  ipcMain.on(IpcChannels.MINI_PLAYER_PUSH, (_event, state: MiniPlayerState) => {
-    lastState = state
-    if (miniPlayerWindow && !miniPlayerWindow.isDestroyed()) {
-      miniPlayerWindow.webContents.send(IpcChannels.MINI_PLAYER_STATE, state)
+  ipcMain.handle(IpcChannels.MINI_PLAYER_RESET_POSITION, (event) => {
+    if (event.sender !== getMainWindow()?.webContents) return
+    if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
+    saveBoundsTimer = null
+    const next = updateSettings({ player: { miniPlayerX: null, miniPlayerY: null } })
+    const win = miniPlayerWindow
+    if (win && !win.isDestroyed()) {
+      const { x, y } = initialBounds(next)
+      win.setPosition(x, y)
     }
+    notifySettings(next)
   })
 
-  ipcMain.on(IpcChannels.MINI_PLAYER_COMMAND, (_event, command: MiniPlayerCommand) => {
-    sendCommand(command)
+  ipcMain.on(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, (event, value: unknown) => {
+    const win = miniPlayerWindow
+    if (event.sender !== getMainWindow()?.webContents || !win || win.isDestroyed()) return
+    if (value !== null && (typeof value !== 'number' || !Number.isFinite(value))) return
+    win.webContents.send(
+      IpcChannels.MINI_PLAYER_PREVIEW_OPACITY,
+      value === null ? null : Math.max(10, Math.min(100, value))
+    )
   })
 
-  ipcMain.on(IpcChannels.MINI_PLAYER_SET_EXPANDED, (_event, expanded: boolean) => {
-    setExpanded(!!expanded)
+  ipcMain.handle(IpcChannels.MINI_PLAYER_VISIBILITY, () => isMiniPlayerVisible())
+  ipcMain.on(IpcChannels.MINI_PLAYER_PUSH, (event, state: MiniPlayerState) => {
+    if (event.sender !== getMainWindow()?.webContents || !miniPlayerWindow || !isMiniPlayerVisible())
+      return
+    lastState = state
+    miniPlayerWindow.webContents.send(IpcChannels.MINI_PLAYER_STATE, state)
+  })
+
+  ipcMain.on(IpcChannels.MINI_PLAYER_COMMAND, (event, command: MiniPlayerCommand) => {
+    if (event.sender !== miniPlayerWindow?.webContents) return
+    if (command === 'playpause' || command === 'prev' || command === 'next') sendCommand(command)
   })
 
   appEvent.on('settings-updated', syncMiniPlayerWindow)

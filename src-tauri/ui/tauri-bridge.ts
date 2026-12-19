@@ -1,9 +1,7 @@
 /**
- * Tauri 2 原生 Rust 桥接适配器。
- * 当在 Tauri 运行时（如 Edge WebView2 原生宿主）下执行时，将 window.api 代理至 Rust 命令通道；
- * 在 Electron 运行时下自动无操作透传，零性能损耗与零回归破坏。
+ * 旧 Tauri 2 实验对 Vue 渲染层的桥接适配器。保留供历史查阅。
  */
-import type { WindowApi } from '@common'
+import type { WindowApi } from '../../src/common'
 
 export function isTauriEnvironment(): boolean {
   if (typeof window === 'undefined') return false
@@ -46,6 +44,7 @@ export function createTauriApi(): WindowApi {
         {
           get(_subTarget, method: string | symbol) {
             if (typeof method !== 'string') return undefined
+            if (prop === 'library' && method === 'favoriteKeys') return undefined
 
             // 事件监听与订阅函数返回统一的取消订阅闭包
             if (method.startsWith('on') || method === 'onChange') {

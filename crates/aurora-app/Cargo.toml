@@ -10,6 +10,7 @@ aurora-core = { path = "../aurora-core" }
 aurora-player = { path = "../aurora-player" }
 aurora-library = { path = "../aurora-library" }
 aurora-audio = { path = "../aurora-audio" }
+aurora-source = { path = "../aurora-source" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rusqlite = { version = "0.32", features = ["bundled"] }

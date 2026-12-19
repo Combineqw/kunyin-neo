@@ -4,6 +4,7 @@
  *
  * - taskKey = `source_id_qualityId`；状态机 waiting/downloading/paused/completed/failed。
  * - 并发上限用信号量（settings.download.maxConcurrent）；进度节流 500ms。
+ * - 新的大文件优先用多连接 Range，失败后回到单连接与断点续传。
  * - 加密流（QQ ekey）：先下原始密文到 .tmp，完成后用 crypto/mflac 原地解密，再嗅探真实容器修正扩展名。
  * - 命名规则、采样率标记、整专封面 first-write-wins 对齐 Android。
  * - 完成后用 tag/（自 Android utils/tag 移植）内嵌写 title/artist/album/cover/lyric 标签，
@@ -11,6 +12,7 @@
  * - 任务持久化到 userData/download_tasks.json（含整条 MusicItem 以便重启恢复）。
  */
 import { app } from 'electron'
+import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import {
   existsSync,
@@ -27,7 +29,10 @@ import {
 } from 'node:fs'
 import { pipeline } from 'node:stream/promises'
 import { Readable } from 'node:stream'
+import { parseFile } from 'music-metadata'
 import {
+  nativeAudioCencClassicFileClear,
+  nativeAudioCencClassicFileClearAvailable,
   nativeDownloadAbort,
   nativeDownloadCommit,
   nativeDownloadCreate,
@@ -59,11 +64,13 @@ import { getProvider } from '../../providers'
 import { decryptAudioFile } from '../../crypto/decryptor'
 import { nativeAudioDecryptQmc2File } from '../../native/bridge'
 import { fillAudioTags, sniffImageMime } from '../../tag'
+import { onAbortSignal, throwIfAborted } from '../../net/abortable'
 import { requestBuffer, requestRaw } from '../../net/request'
 import { appDataPath } from '../../core/paths'
 import { buildLyrics, encodeLyric } from './lyric'
 import { reservePath, resolveDownloadDir, sanitize } from './paths'
 import type { ReservedPath } from './paths'
+import { MIN_SEGMENTED_BYTES, trySegmentedDownload } from './segmented'
 
 const MP3_QUALITY_IDS = new Set(['128', '320', '128k', '320k', 'mp3'])
 const PROGRESS_INTERVAL_MS = 500
@@ -108,6 +115,32 @@ function defaultDownloadDir(): string {
 
 function extFor(qualityId: string): string {
   return MP3_QUALITY_IDS.has(qualityId) ? '.mp3' : '.flac'
+}
+
+function isDirectM4a(url: string): boolean {
+  try {
+    return new URL(url).pathname.toLowerCase().endsWith('.m4a')
+  } catch {
+    return false
+  }
+}
+
+async function assertClearM4a(path: string): Promise<void> {
+  const { format } = await parseFile(path, { skipCovers: true })
+  const tracks = format.trackInfo ?? []
+  if (
+    !format.duration ||
+    format.hasVideo ||
+    !tracks.some(
+      (track) =>
+        track.codecName === 'ALAC' ||
+        track.codecName === 'FLAC' ||
+        track.codecName === 'MPEG-4/AAC'
+    ) ||
+    tracks.some((track) => /enca|encv/i.test(track.codecName ?? ''))
+  ) {
+    throw new Error('M4A 下载需要未加密的 AAC、ALAC 或 FLAC 音频')
+  }
 }
 
 function buildFileName(task: DownloadTask): string {
@@ -480,12 +513,18 @@ async function executeDownload(taskKey: string): Promise<void> {
 
   // 预留名在整次下载期间有效，成功/失败/暂停都由 finally 放开
   let reservation: ReservedPath | null = null
-  let tmpPath = ''
+  let stagingPath = ''
 
   try {
     const { qualityId: actualQuality, info } = await resolveWithFallback(song, task.qualityId)
+    throwIfAborted(controller.signal)
     if (!info.isSuccess || !info.playUrl) {
       throw new Error(info.rejectReason ?? '获取播放链接失败')
+    }
+    if (info.encryptionInfo?.cenc) {
+      if (!nativeAudioCencClassicFileClearAvailable()) {
+        throw new Error('汽水 CENC 下载需要更新原生模块')
+      }
     }
     // 自动降级成功：把展示档位与预估大小切到实际下载档。
     // task.qualityId 保留用户原始选择（taskKey 稳定），重试时仍从原档重新降级。
@@ -495,8 +534,10 @@ async function executeDownload(taskKey: string): Promise<void> {
       totalBytes = q?.filesize ?? 0
       patchTask(taskKey, { qualityName: q?.name ?? actualQuality, totalBytes })
     }
-    const ekey =
-      info.encryptionInfo?.isEncrypt && info.encryptionInfo.ekey ? info.encryptionInfo.ekey : null
+    const appleAudio = info.kind === 'apple-hls' ? await import('../../audio/appleMusic') : null
+    const apple = appleAudio?.appleAudioSpec(info, song.id)
+    const ekey = !apple && info.encryptionInfo?.isEncrypt ? info.encryptionInfo.ekey : undefined
+    const cenc = info.encryptionInfo?.cenc
 
     const s = getSettings().download
     // 整专下载存到「下载目录/专辑名/」，否则按歌单分组。子目录先过滤再校验没跑出下载根目录：
@@ -510,7 +551,15 @@ async function executeDownload(taskKey: string): Promise<void> {
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
     let baseName = buildFileName(task)
-    const ext = extFor(actualQuality)
+    const appleFlac =
+      !!apple &&
+      s.appleAlacToFlac &&
+      (info.codec ? info.codec.toLowerCase() === 'alac' : ['flac', 'hires'].includes(actualQuality))
+    const directM4a =
+      (!!apple && !appleFlac) ||
+      !!cenc ||
+      (!apple && !ekey && isDirectM4a(info.playUrl))
+    const ext = appleFlac ? '.flac' : directM4a ? '.m4a' : extFor(actualQuality)
 
     // 跳过已存在文件（对齐 lx download.skipExistFile：>100 字节视为有效文件，直接视为完成）
     if (s.skipExistFile) {
@@ -521,8 +570,11 @@ async function executeDownload(taskKey: string): Promise<void> {
           statSync(existing).size > 100 &&
           // 加密任务的残留密文同样 >100 字节。只按大小判定，会把上一次解密失败的密文
           // 当成「已下载完成」直接报成功，用户拿到一个打不开的文件却显示下载成功。
-          (!ekey || sniffAudioExtension(existing) !== null)
+          (!ekey || sniffAudioExtension(existing) !== null) &&
+          (!appleFlac || sniffAudioExtension(existing) === '.flac')
         ) {
+          if (directM4a) await assertClearM4a(existing)
+          throwIfAborted(controller.signal)
           patchTask(taskKey, {
             status: 'completed',
             progress: 1,
@@ -538,40 +590,129 @@ async function executeDownload(taskKey: string): Promise<void> {
       }
     }
 
-    // 挑名与占用合成一步：只看磁盘的话，并发任务会挑到同一个名字（谁都还没落盘），
-    // 于是共用一个 .tmp 互相覆盖。
-    reservation = reservePath(dir, baseName, ext, { allowExisting: s.overwriteExisting })
-    let finalPath = reservation.path
-    baseName = reservation.baseName
-    // tmp 名必须在最终名定下来之后再算：旧实现先算 tmp 再改 finalPath，rename 的源和目标错位
-    tmpPath = `${finalPath}.tmp`
-
-    // 断点续传：上次中断留下的 tmp 接着写，进度不回零
-    const resumeFrom = existingFileSize(tmpPath)
-    if (resumeFrom > 0) {
-      patchTask(taskKey, {
-        downloadedBytes: resumeFrom,
-        progress: totalBytes > 0 ? Math.min(1, resumeFrom / totalBytes) : 0
+    throwIfAborted(controller.signal)
+    let finalPath = ''
+    if (appleAudio && apple) {
+      stagingPath = join(dir, `.kunyin-audio-${randomUUID()}${ext}`)
+      let lastUpdate = 0
+      let lastBytes = 0
+      await appleAudio.downloadAppleAudio(apple, stagingPath, {
+        signal: controller.signal,
+        format: appleFlac ? 'flac' : 'm4a',
+        onProgress: (downloadedBytes, total) => {
+          if (controller.signal.aborted) return
+          const now = Date.now()
+          if (downloadedBytes && downloadedBytes < total && now - lastUpdate < PROGRESS_INTERVAL_MS)
+            return
+          patchTask(taskKey, {
+            downloadedBytes,
+            totalBytes: total,
+            progress: total > 0 ? Math.min(0.95, (downloadedBytes / total) * 0.95) : 0,
+            speedBytesPerSec:
+              lastUpdate && downloadedBytes >= lastBytes
+                ? Math.round(((downloadedBytes - lastBytes) * 1000) / Math.max(1, now - lastUpdate))
+                : 0
+          })
+          lastUpdate = now
+          lastBytes = downloadedBytes
+          notify()
+        }
       })
-      notify()
+      if (directM4a) await assertClearM4a(stagingPath)
+      else if (sniffAudioExtension(stagingPath) !== '.flac')
+        throw new Error('Apple Music 无损转换失败')
+      throwIfAborted(controller.signal)
+      const tag = s.appendQualityTag && appleFlac ? flacQualityTag(stagingPath) : null
+      if (tag && !baseName.endsWith(tag)) baseName = `${baseName} ${tag}`
+      const existing = join(dir, `${baseName}${ext}`)
+      if (s.skipExistFile && appleFlac && sniffAudioExtension(existing) === '.flac') {
+        patchTask(taskKey, {
+          status: 'completed',
+          progress: 1,
+          speedBytesPerSec: 0,
+          filePath: existing
+        })
+        saveTasks()
+        notify()
+        return
+      }
+    } else {
+      // Check and reserve the name together so simultaneous downloads cannot share a .tmp file.
+      reservation = reservePath(dir, baseName, ext, { allowExisting: s.overwriteExisting })
+      finalPath = reservation.path
+      baseName = reservation.baseName
+      const tmpPath = `${finalPath}.tmp`
+      if (directM4a) stagingPath = tmpPath + '.container'
+
+      // 断点续传：上次中断留下的 tmp 接着写，进度不回零。
+      const resumeFrom = existingFileSize(tmpPath)
+      if (resumeFrom > 0) {
+        patchTask(taskKey, {
+          downloadedBytes: resumeFrom,
+          progress: totalBytes > 0 ? Math.min(1, resumeFrom / totalBytes) : 0
+        })
+        notify()
+      }
+      const nativeCommitted = await downloadToFile(
+        taskKey,
+        info.playUrl,
+        tmpPath,
+        stagingPath || finalPath,
+        totalBytes,
+        controller.signal,
+        () => resolveMediaInfo(song, actualQuality),
+        resumeFrom
+      )
+      throwIfAborted(controller.signal)
+      if (!nativeCommitted) renameSync(tmpPath, stagingPath || finalPath)
+      if (stagingPath) {
+        if (cenc) {
+          const clearPath = `${stagingPath}.clear`
+          try {
+            const metadataJson = await nativeAudioCencClassicFileClear(
+              stagingPath,
+              clearPath,
+              cenc.keyHex,
+              cenc.kidHex
+            )
+            if (!metadataJson) throw new Error('Rust 汽水 CENC 文件解密器不可用')
+            const clearMetadata = JSON.parse(metadataJson) as {
+              sampleFormat?: unknown
+              sampleCount?: unknown
+              timeScale?: unknown
+            }
+            if (
+              !['mp4a', 'fLaC'].includes(String(clearMetadata.sampleFormat)) ||
+              !Number.isSafeInteger(clearMetadata.sampleCount) ||
+              Number(clearMetadata.sampleCount) < 1 ||
+              !Number.isSafeInteger(clearMetadata.timeScale) ||
+              Number(clearMetadata.timeScale) < 1
+            ) {
+              throw new Error('Rust 返回了无效的汽水 CENC 解密结果')
+            }
+            await assertClearM4a(clearPath)
+            throwIfAborted(controller.signal)
+            unlinkSync(stagingPath)
+            renameSync(clearPath, stagingPath)
+          } catch (error) {
+            quarantineCiphertext(stagingPath)
+            stagingPath = ''
+            throw error
+          } finally {
+            try {
+              unlinkSync(clearPath)
+            } catch {
+              /* Ignore a missing or already-renamed clear staging file. */
+            }
+          }
+        } else {
+          await assertClearM4a(stagingPath)
+        }
+        throwIfAborted(controller.signal)
+        renameSync(stagingPath, finalPath)
+        stagingPath = ''
+      }
     }
-
-    // 流式下载到 .tmp（支持刷新一次播放链接重试）
-    const nativeCommitted = await downloadToFile(
-      taskKey,
-      info.playUrl,
-      tmpPath,
-      finalPath,
-      totalBytes,
-      controller.signal,
-      () => resolveMediaInfo(song, actualQuality),
-      resumeFrom
-    )
-
-    // .tmp → 最终文件。目标是预留来的名字；renameSync 在 Windows 上等价于
-    // MOVEFILE_REPLACE_EXISTING，会原子替换同名文件，不需要先 unlink
-    // （先删再改名，rename 一失败就白丢一个文件）。
-    if (!nativeCommitted) renameSync(tmpPath, finalPath)
 
     // 加密流：原地解密 + 容器嗅探修正扩展名
     if (ekey) {
@@ -599,7 +740,7 @@ async function executeDownload(taskKey: string): Promise<void> {
     }
 
     // 采样率/位深标记（仅无损）
-    if (s.appendQualityTag) {
+    if (s.appendQualityTag && !apple) {
       const tag = flacQualityTag(finalPath)
       if (tag && !baseName.endsWith(tag)) {
         const curExt = finalPath.slice(finalPath.lastIndexOf('.'))
@@ -620,6 +761,7 @@ async function executeDownload(taskKey: string): Promise<void> {
       } catch {
         /* 歌词失败不影响下载 */
       }
+      throwIfAborted(controller.signal)
     }
 
     // 封面字节（内嵌标签与整专封面文件复用，避免重复下载；失败非致命）
@@ -632,6 +774,7 @@ async function executeDownload(taskKey: string): Promise<void> {
       } catch {
         coverBytes = null
       }
+      throwIfAborted(controller.signal)
     }
 
     // 内嵌歌词文本（主歌词 + 可选翻译/罗马音/逐字；空时回退主歌词/逐字）
@@ -644,7 +787,7 @@ async function executeDownload(taskKey: string): Promise<void> {
 
     // 内嵌标签写入：文件自带标签优先（QQ 解密文件的原容器标签更准），仅补齐缺失字段
     try {
-      await fillAudioTags(finalPath, {
+      await fillAudioTags(stagingPath || finalPath, {
         title: task.title,
         artist: task.artist,
         album: task.album,
@@ -655,7 +798,18 @@ async function executeDownload(taskKey: string): Promise<void> {
         ...(embedLyricText ? { lyrics: embedLyricText } : {})
       })
     } catch (e) {
-      console.warn(`[download] 标签写入失败（非致命）: ${finalPath}`, e)
+      console.warn(`[download] 标签写入失败（非致命）: ${stagingPath || finalPath}`, e)
+    }
+    throwIfAborted(controller.signal)
+
+    if (stagingPath) {
+      reservation = reservePath(dir, baseName, ext, {
+        allowExisting: s.overwriteExisting && !s.skipExistFile
+      })
+      finalPath = reservation.path
+      baseName = reservation.baseName
+      renameSync(stagingPath, finalPath)
+      stagingPath = ''
     }
 
     // 保存 .lrc 歌词文件（按设置的编码 utf8/gbk 写出）
@@ -704,6 +858,13 @@ async function executeDownload(taskKey: string): Promise<void> {
       notify()
     }
   } finally {
+    if (stagingPath) {
+      try {
+        unlinkSync(stagingPath)
+      } catch {
+        /* Staging may not have completed when the task was interrupted. */
+      }
+    }
     // 成功、失败、暂停都要放开名字，否则它被永久占住
     reservation?.release()
     // 同 MV 分支：只删自己这一轮的 controller，别把新一轮的删掉
@@ -722,6 +883,7 @@ async function executeVideoDownload(
   const provider = getProvider(song.type)
   if (!provider) throw new Error('音源不支持 MV')
   const mv = await provider.getMvUrl(song, quality)
+  throwIfAborted(controller.signal)
   if (!mv.playUrl) throw new Error(mv.rejectReason ?? '获取 MV 地址失败')
 
   // MV 的 subDir 同样要先过滤再校验没跑出下载根目录
@@ -748,8 +910,10 @@ async function executeVideoDownload(
         const r = await provider.getMvUrl(song, quality)
         return { playUrl: r.playUrl ?? '', isSuccess: !!r.playUrl }
       },
-      existingFileSize(tmpPath)
+      existingFileSize(tmpPath),
+      true
     )
+    throwIfAborted(controller.signal)
     // renameSync 在 Windows 上等价于 MOVEFILE_REPLACE_EXISTING，原子替换同名文件，
     // 不需要先 unlink（旧实现在这里静默删掉用户已有的同名文件）
     if (!nativeCommitted) renameSync(tmpPath, finalPath)
@@ -776,9 +940,19 @@ async function downloadToFile(
   fallbackTotal: number,
   signal: AbortSignal,
   refresh: () => Promise<{ playUrl: string; isSuccess: boolean }>,
-  resumeFrom = 0
+  resumeFrom = 0,
+  probeUnknownSize = false
 ): Promise<boolean> {
   let offset = Math.max(0, resumeFrom)
+  if (
+    offset === 0 &&
+    (fallbackTotal >= MIN_SEGMENTED_BYTES || (fallbackTotal === 0 && probeUnknownSize)) &&
+    fallbackTotal <= NATIVE_MAX_FILE_BYTES &&
+    (await downloadFreshInRanges(taskKey, url, finalPath, signal))
+  ) {
+    return true
+  }
+
   // 原生会话只能从 0 开始写（DownloadSession::create 是 create+truncate，没有 seek），
   // 续传一律走 Node 追加写；原生路径每个任务最多尝试一次。
   let nativeTried = false
@@ -827,6 +1001,59 @@ async function downloadToFile(
       if (written === 0 || attempt >= MAX_RESUME_ATTEMPTS) throw error
       // 断流：已下的字节留在 .tmp，下一轮带 Range 接着写
       offset = written
+    }
+  }
+}
+
+/** Parallel parts are discarded on interruption. Only the sequential .tmp can be resumed. */
+async function downloadFreshInRanges(
+  taskKey: string,
+  url: string,
+  finalPath: string,
+  signal: AbortSignal
+): Promise<boolean> {
+  throwIfAborted(signal)
+  const reset = (): void => {
+    patchTask(taskKey, { downloadedBytes: 0, progress: 0, speedBytesPerSec: 0 })
+  }
+  const detach = onAbortSignal(signal, reset)
+  let committed = false
+  let lastTick = Date.now()
+  let lastBytes = 0
+  try {
+    committed = await trySegmentedDownload({
+      url,
+      finalPath,
+      maxBytes: NATIVE_MAX_FILE_BYTES,
+      signal,
+      request: (signal, headers) =>
+        requestRaw(url, {
+          timeout: 60000,
+          idleTimeout: 30000,
+          signal,
+          headers,
+          redirect: 'manual'
+        }),
+      onBytes: (written, total) => {
+        const now = Date.now()
+        if (written !== total && now - lastTick < PROGRESS_INTERVAL_MS) return
+        patchTask(taskKey, {
+          totalBytes: total,
+          progress: written / total,
+          downloadedBytes: written,
+          speedBytesPerSec: Math.round(((written - lastBytes) * 1000) / Math.max(1, now - lastTick))
+        })
+        lastTick = now
+        lastBytes = written
+        notify()
+      }
+    })
+    return committed
+  } finally {
+    detach()
+    if (!committed && !signal.aborted) {
+      reset()
+      notify()
     }
   }
 }
@@ -983,7 +1210,15 @@ async function getSongLyric(item: MusicItem): Promise<Lyric | null> {
   const { getProvider } = await import('../../providers')
   const lyric = await getProvider(item.type)?.getLyric(item)
   if (!lyric) return null
-  if (!lyric.lrc && !lyric.trans && !lyric.roma && !lyric.char && !lyric.chroma && !lyric.phonetic)
+  if (
+    !lyric.ttml &&
+    !lyric.lrc &&
+    !lyric.trans &&
+    !lyric.roma &&
+    !lyric.char &&
+    !lyric.chroma &&
+    !lyric.phonetic
+  )
     return null
   return lyric
 }

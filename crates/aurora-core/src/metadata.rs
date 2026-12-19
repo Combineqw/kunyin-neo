@@ -197,7 +197,7 @@ fn writable_extension(path: &Path) -> bool {
         .map(|ext| {
             matches!(
                 ext.to_ascii_lowercase().as_str(),
-                "mp3" | "flac" | "ogg" | "opus"
+                "mp3" | "flac" | "ogg" | "opus" | "m4a"
             )
         })
         .unwrap_or(false)
@@ -396,6 +396,37 @@ mod tests {
             assert_eq!(parsed.track_number, metadata.track_number);
             assert_eq!(parsed.lyrics.as_deref(), metadata.lyrics.as_deref());
             std::fs::remove_file(output).expect("remove metadata fixture copy");
+        }
+    }
+
+    #[test]
+    fn writes_m4a_lyrics_and_preserves_the_audio_container() {
+        let fixture_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/fixtures");
+        for codec in ["aac", "alac"] {
+            let fixture = fixture_root.join(format!("synthetic-clear-{codec}.m4a"));
+            let output = std::env::temp_dir().join(format!(
+                "aurora-core-write-{}-{codec}.m4a",
+                std::process::id()
+            ));
+            std::fs::copy(fixture, &output).expect("copy synthetic M4A");
+            let duration = Probe::open(&output)
+                .unwrap()
+                .read()
+                .unwrap()
+                .properties()
+                .duration();
+            let metadata = AudioMetadata {
+                title: Some("合成样本".to_owned()),
+                lyrics: Some("[00:00.000]<00:00.000>Hi<00:00.050>".to_owned()),
+                ..AudioMetadata::default()
+            };
+            assert!(write_audio_tags(&output, &metadata).unwrap());
+            let parsed = read_audio_tags(&output).unwrap().unwrap();
+            assert_eq!(parsed.title, metadata.title);
+            assert_eq!(parsed.lyrics, metadata.lyrics);
+            let tagged = Probe::open(&output).unwrap().read().unwrap();
+            assert_eq!(tagged.properties().duration(), duration);
+            std::fs::remove_file(output).expect("remove synthetic M4A copy");
         }
     }
 }

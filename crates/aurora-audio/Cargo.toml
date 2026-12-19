@@ -6,7 +6,11 @@ publish = false
 description = "Host-neutral audio backend boundary and bounded PCM transport"
 
 [dependencies]
+aurora-mix = { path = "../aurora-mix" }
+aes = "0.8"
+ctr = "0.9"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 symphonia = { version = "0.6.1", default-features = false, features = [
     "aac",
     "alac",

@@ -7,6 +7,8 @@ electronLanguages:
   - zh-CN
   - en-US
 afterPack: scripts/afterPack.js
+asarUnpack:
+  - node_modules/ffmpeg-static/ffmpeg*
 # 打包后主进程以 process.resourcesPath/assets/icons 读取窗口、托盘与缩略图图标。
 # 因此不能只依赖 app 内的源码资源，需显式复制至安装目录的 resources/assets/icons。
 #
@@ -14,6 +16,10 @@ afterPack: scripts/afterPack.js
 # icon.ico、32x32.png、thumb-*.png（modules/media/index.ts）。其余 8 个尺寸的 PNG 与
 # icon.icns 在 src/ 内零引用（icns 只供 mac 打包用），留在这里等于白占安装包体积。
 extraResources:
+  - from: resources/licenses
+    to: licenses
+  - from: resources/qishui-sign.wasm
+    to: qishui-sign.wasm
   - from: resources/icons/icon.png
     to: assets/icons/icon.png
   - from: resources/icons/icon.ico
@@ -41,10 +47,9 @@ files:
   - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
   # sourcemap 只服务于调试，运行期不会被读取（electron-updater 自带 32 个 .map，约 320 KB）
   - '!**/*.map'
-  # opencc-js 只用到 t2cn；其余转换方向与词典运行期不会被 require（详见 win.files 同名注释）
+  # 保留 t2cn / cn2t 子路径供歌词与搜索使用，排除整包入口和 ESM 副本。
   - '!node_modules/opencc-js/dist/esm/**'
   - '!node_modules/opencc-js/dist/esm-lib/**'
-  - '!node_modules/opencc-js/dist/umd/cn2t.js'
   - '!node_modules/opencc-js/dist/umd/full.js'
   - '!node_modules/opencc-js/README*.md'
   - '!node_modules/opencc-js/CHANGELOG.md'
@@ -96,11 +101,9 @@ win:
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{darwin,linux}-*.node'
     - '!**/*.map'
-    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
-    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    # 保留 t2cn / cn2t 的自包含 UMD 子路径。
     - '!node_modules/opencc-js/dist/esm/**'
     - '!node_modules/opencc-js/dist/esm-lib/**'
-    - '!node_modules/opencc-js/dist/umd/cn2t.js'
     - '!node_modules/opencc-js/dist/umd/full.js'
     - '!node_modules/opencc-js/README*.md'
     - '!node_modules/opencc-js/CHANGELOG.md'
@@ -144,11 +147,9 @@ mac:
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{linux,win32}-*.node'
     - '!**/*.map'
-    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
-    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    # 保留 t2cn / cn2t 的自包含 UMD 子路径。
     - '!node_modules/opencc-js/dist/esm/**'
     - '!node_modules/opencc-js/dist/esm-lib/**'
-    - '!node_modules/opencc-js/dist/umd/cn2t.js'
     - '!node_modules/opencc-js/dist/umd/full.js'
     - '!node_modules/opencc-js/README*.md'
     - '!node_modules/opencc-js/CHANGELOG.md'
@@ -175,11 +176,9 @@ linux:
     - '!node_modules/better-sqlite3/prebuilds/linuxmusl-*.node'
     - '!node_modules/better-sqlite3/prebuilds/{darwin,win32}-*.node'
     - '!**/*.map'
-    # opencc-js 只用到 t2cn（繁体→大陆简体）这一个词典；整包 5.7 MB 里其余全是别的转换方向。
-    # 运行时唯一入口是 out/main/index.js 的 require('opencc-js/t2cn') → dist/umd/t2cn.js（自包含，无 require）。
+    # 保留 t2cn / cn2t 的自包含 UMD 子路径。
     - '!node_modules/opencc-js/dist/esm/**'
     - '!node_modules/opencc-js/dist/esm-lib/**'
-    - '!node_modules/opencc-js/dist/umd/cn2t.js'
     - '!node_modules/opencc-js/dist/umd/full.js'
     - '!node_modules/opencc-js/README*.md'
     - '!node_modules/opencc-js/CHANGELOG.md'

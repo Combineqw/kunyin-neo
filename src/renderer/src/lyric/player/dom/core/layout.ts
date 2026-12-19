@@ -5,11 +5,6 @@ import type { LineManager } from './line'
 import { DomLyricPlayerConfig } from '../config'
 import { LineElementType } from '../components'
 
-const GAUSSIAN_SIGMA = 2.2
-
-// Beyond this offset the gaussian falls below ~0.02% and is visually indistinguishable from its limit, so far lines skip the exp entirely.
-const GAUSSIAN_CUTOFF = 4 * GAUSSIAN_SIGMA
-
 // Assumed line height before any line is measured, used to size the content window on the first pass.
 const ESTIMATED_LINE_HEIGHT = 40
 
@@ -31,13 +26,6 @@ export class LayoutManager {
     private readonly context: CoreContext,
     private readonly lineManager: LineManager
   ) {}
-
-  private gaussian(offset: number): number {
-    if (offset > GAUSSIAN_CUTOFF || offset < -GAUSSIAN_CUTOFF) {
-      return 0
-    }
-    return Math.exp(-(offset * offset) / (2 * GAUSSIAN_SIGMA * GAUSSIAN_SIGMA))
-  }
 
   private round(value: number, precision = 2): number {
     const factor = 10 ** precision
@@ -163,6 +151,8 @@ export class LayoutManager {
     const effectConfig = config.current.effect
     const scaleConfig = effectConfig.scale
     const blurConfig = effectConfig.blur
+    const focusRange = Math.max(0.1, effectConfig.focusRange)
+    const peripheralOpacity = Math.max(0, Math.min(1, effectConfig.peripheralOpacity))
     const transitionConfig = config.current.scroll.animation
 
     const currentSpace = Math.max(0, config.current.layout.gap)
@@ -252,7 +242,11 @@ export class LayoutManager {
     const firstElement = elements[firstActiveIndex]
     const firstElementHeight = firstElement ? this.lineManager.getHeight(firstElement) : 0
 
-    const currentActiveOffset = topPositions[firstActiveIndex] + firstElementHeight / 2
+    const mainTextCenter =
+      config.current.scroll.anchorMainText && firstElement?.type === LineElementType.Normal
+        ? firstElement.mainTextCenter
+        : undefined
+    const currentActiveOffset = topPositions[firstActiveIndex] + (mainTextCenter ?? firstElementHeight / 2)
     const currentOffset = activePosition - currentActiveOffset
     const currentTime = player.currentTime
 
@@ -317,10 +311,8 @@ export class LayoutManager {
       const isActiveLine = activeElementSet.has(i)
       const isAlreadyActive = element.active
 
-      if (isInPlay) {
-        element.active = isActiveLine
-        element.played = isPlayedLine
-      }
+      element.active = isActiveLine
+      element.played = isPlayedLine
 
       const indexOffset = i - activeIndex
 
@@ -352,9 +344,14 @@ export class LayoutManager {
           currentStyle.scale = 1
           currentStyle.blur = 0
         } else if (!isActiveLine) {
-          const gaussian = this.gaussian(indexOffset)
+          // Skip the exponential once the result is too small to affect the rounded style values.
+          const distance = Math.abs(indexOffset) / focusRange
+          const gaussian = distance < 4 ? Math.exp(-0.5 * distance * distance) : 0
           currentStyle.scale = this.calcScale(scaleConfig, gaussian)
           currentStyle.blur = this.calcBlur(blurConfig, gaussian)
+          if (peripheralOpacity < 1) {
+            currentStyle.opacity = this.round(peripheralOpacity + (1 - peripheralOpacity) * gaussian)
+          }
           if (element.type === LineElementType.Interlude && isHideInterlude) {
             currentStyle.hide = true
           }

@@ -3,9 +3,10 @@
   不持有音频元素、播放队列或曲库缓存，保持与主窗口播放状态的单向同步。
 -->
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
-import type { MiniPlayerState } from '@common'
+import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import type { AppSettings, MiniPlayerState } from '@common'
 import AppIcon from '../components/AppIcon.vue'
+import AuroraCurrents from '../components/AuroraCurrents.vue'
 import { coverUrl } from '../utils/cover'
 
 const state = ref<MiniPlayerState>({
@@ -19,22 +20,25 @@ const state = ref<MiniPlayerState>({
   duration: 0,
   playing: false
 })
-const expanded = ref(true)
 const miniPlayerOpacity = ref(72)
+const previewOpacity = ref<number | null>(null)
+const auroraMode = ref<AppSettings['player']['miniPlayerAurora']>('flow')
+const motionEnabled = ref(true)
+const themeFps = ref<number | null>(null)
+const appearance = shallowRef<AppSettings['appearance']>()
+const shown = ref(!document.hidden)
+const coverFailed = ref(false)
 let stateUnsub: (() => void) | null = null
 let settingsUnsub: (() => void) | null = null
+let previewUnsub: (() => void) | undefined
 
 const cover = computed(() => coverUrl(state.value.cover))
-const progress = computed(() => {
-  if (state.value.duration <= 0) return 0
-  return Math.min(100, Math.max(0, (state.value.currentTime / state.value.duration) * 100))
-})
-
 const miniPlayerStyle = computed<Record<string, string>>(() => {
-  const op = Math.max(0.1, Math.min(1, miniPlayerOpacity.value / 100))
+  const op = Math.max(0.1, Math.min(1, (previewOpacity.value ?? miniPlayerOpacity.value) / 100))
   return {
     '--mp-bg-opacity': String(op),
-    background: `rgba(31, 33, 31, ${op})`
+    '--floating-aurora-primary': state.value.coverColors?.primary ?? '#457369',
+    '--floating-aurora-glow': state.value.coverColors?.glow ?? '#81c4ab'
   }
 })
 
@@ -47,33 +51,43 @@ function sendCommand(command: 'playpause' | 'prev' | 'next'): void {
   window.api.miniPlayer.command(command)
 }
 
-function setExpanded(value: boolean): void {
-  expanded.value = value
-  window.api.miniPlayer.setExpanded(value)
+async function toggleFavorite(): Promise<void> {
+  const item = state.value.item
+  if (!item) return
+  const liked = await window.api.library.toggleFavorite(item)
+  if (state.value.item?.id === item.id && state.value.item.type === item.type) {
+    state.value = { ...state.value, liked }
+  }
 }
 
-async function toggleFavorite(): Promise<void> {
-  if (!state.value.item) return
-  const liked = await window.api.library.toggleFavorite(state.value.item)
-  state.value = { ...state.value, liked }
+function applySettings(settings: AppSettings): void {
+  miniPlayerOpacity.value = settings.player.miniPlayerOpacity
+  auroraMode.value = settings.player.miniPlayerAurora ?? 'flow'
+  motionEnabled.value = settings.behavior.showAnimation
+  themeFps.value = settings.behavior.themeFps
+  appearance.value = settings.appearance
+}
+
+function syncVisibility(): void {
+  shown.value = !document.hidden
 }
 
 onMounted(async () => {
   stateUnsub = window.api.miniPlayer.onState((next) => {
+    if (next.cover !== state.value.cover) coverFailed.value = false
     state.value = next
   })
-  // 窗口初始按展开尺寸创建；这里显式同步 renderer 状态，避免首次 hover 状态不一致。
-  window.api.miniPlayer.setExpanded(true)
-
-  const initialSettings = await window.api.settings.get()
-  if (initialSettings?.player?.miniPlayerOpacity != null) {
-    miniPlayerOpacity.value = initialSettings.player.miniPlayerOpacity
-  }
-  settingsUnsub = window.api.settings.onChange((next) => {
-    if (next?.player?.miniPlayerOpacity != null) {
-      miniPlayerOpacity.value = next.player.miniPlayerOpacity
-    }
+  document.addEventListener('visibilitychange', syncVisibility)
+  previewUnsub = window.api.miniPlayer.onPreviewOpacity?.((value) => {
+    previewOpacity.value = value
   })
+  let changed = false
+  settingsUnsub = window.api.settings.onChange((next) => {
+    changed = true
+    applySettings(next)
+  })
+  const settings = await window.api.settings.get()
+  if (!changed) applySettings(settings)
 })
 
 onUnmounted(() => {
@@ -81,40 +95,34 @@ onUnmounted(() => {
   stateUnsub = null
   settingsUnsub?.()
   settingsUnsub = null
+  previewUnsub?.()
+  document.removeEventListener('visibilitychange', syncVisibility)
 })
 </script>
 
 <template>
   <main
     class="mini-player"
-    :class="{ expanded, empty: !state.hasTrack }"
+    :data-aurora="auroraMode"
     :style="miniPlayerStyle"
-    @mouseenter="setExpanded(true)"
-    @mouseleave="setExpanded(false)"
   >
-    <div class="drag-region" aria-hidden="true"></div>
+    <AuroraCurrents
+      v-if="auroraMode !== 'off'"
+      floating
+      :static-scene="auroraMode === 'static' || !motionEnabled || themeFps === 0"
+      :paused="!state.playing || !shown"
+      :appearance="appearance"
+      :fps="themeFps"
+    />
     <div class="cover-wrap">
-      <img v-if="cover" class="cover" :src="cover" alt="" draggable="false" />
+      <img v-if="cover && !coverFailed" class="cover" :src="cover" alt="" draggable="false" @error="coverFailed = true" />
       <div v-else class="cover fallback"><AppIcon name="headphone" :size="26" /></div>
-      <span v-if="state.playing" class="playing-mark" aria-hidden="true"></span>
     </div>
 
     <section class="details">
       <div class="track-title" :title="state.title">{{ state.title || '暂无播放' }}</div>
-      <div class="track-artist" :title="state.artist">
-        {{ state.artist || '选择一首歌曲开始播放' }}
-      </div>
-      <div class="progress-row">
-        <div class="progress-track" aria-hidden="true">
-          <span
-            class="progress-value"
-            :style="{ transform: `scaleX(${progress / 100})` }"
-          ></span>
-        </div>
-        <span class="time"
-          >{{ formatTime(state.currentTime) }} / {{ formatTime(state.duration) }}</span
-        >
-      </div>
+      <div class="track-artist" :title="state.artist">{{ state.artist || '—' }}</div>
+      <div class="time">{{ formatTime(state.currentTime) }} / {{ formatTime(state.duration) }}</div>
     </section>
 
     <nav class="controls" aria-label="播放控制">
@@ -126,10 +134,10 @@ onUnmounted(() => {
         :disabled="!state.item"
         @click.stop="toggleFavorite"
       >
-        <AppIcon :name="state.liked ? 'heart-filled' : 'heart'" :size="17" />
+        <AppIcon :name="state.liked ? 'heart-filled' : 'heart'" :size="15" />
       </button>
       <button class="control pressable" title="上一首" aria-label="上一首" @click.stop="sendCommand('prev')">
-        <AppIcon name="skip-back" :size="18" />
+        <AppIcon name="skip-back" :size="16" />
       </button>
       <button
         class="control primary pressable"
@@ -137,10 +145,10 @@ onUnmounted(() => {
         :aria-label="state.playing ? '暂停' : '播放'"
         @click.stop="sendCommand('playpause')"
       >
-        <AppIcon :name="state.playing ? 'pause' : 'play'" :size="20" />
+        <AppIcon :name="state.playing ? 'pause' : 'play'" :size="17" />
       </button>
       <button class="control pressable" title="下一首" aria-label="下一首" @click.stop="sendCommand('next')">
-        <AppIcon name="skip-forward" :size="18" />
+        <AppIcon name="skip-forward" :size="16" />
       </button>
     </nav>
   </main>
@@ -158,50 +166,49 @@ onUnmounted(() => {
 }
 
 .mini-player {
+  --floating-aurora-opacity: calc(var(--mp-bg-opacity, 0.72) * 0.82);
   position: relative;
-  display: flex;
+  display: grid;
+  grid-template-columns: 56px minmax(0, 1fr) auto;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   width: 100%;
   height: 100%;
-  padding: 10px;
+  padding: 7px 8px;
   overflow: hidden;
   color: #f8f7f1;
   border: 1px solid rgba(255, 255, 255, 0.2);
-  border-radius: 18px;
-  background: rgba(31, 33, 31, var(--mp-bg-opacity, 0.72));
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.32);
-  backdrop-filter: blur(24px) saturate(1.35);
-  -webkit-backdrop-filter: blur(24px) saturate(1.35);
-  transition: opacity var(--anim-dur-fast) var(--anim-ease-smooth),
-    background var(--anim-dur-fast) var(--anim-ease-smooth);
-}
-
-.mini-player:hover {
-  border-color: rgba(232, 192, 131, 0.58);
-  background: rgba(35, 37, 34, calc(min(1, var(--mp-bg-opacity, 0.72) + 0.18)));
-}
-
-.drag-region {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
+  border-radius: 17px;
+  corner-shape: superellipse(1.2);
+  background: rgb(17 23 25 / var(--mp-bg-opacity, 0.72));
+  isolation: isolate;
   -webkit-app-region: drag;
 }
 
-.cover-wrap,
-.details,
-.controls {
-  position: relative;
-  z-index: 1;
+.mini-player::after {
+  content: '';
+  position: absolute;
+  z-index: -1;
+  inset: 0;
+  pointer-events: none;
+  background: linear-gradient(100deg, transparent 17%, rgb(12 16 20 / 66%) 43%, rgb(12 16 20 / 44%) 100%);
+}
+
+@media (prefers-reduced-transparency: reduce) {
+  .mini-player {
+    background: #111719;
+  }
+}
+
+.mini-player:hover {
+  border-color: rgb(238 248 246 / 44%);
 }
 
 .cover-wrap {
-  width: 70px;
-  height: 70px;
-  flex: 0 0 70px;
+  width: 56px;
+  height: 56px;
   overflow: hidden;
-  border-radius: 12px;
+  border-radius: 10px;
   background: rgba(255, 255, 255, 0.12);
 }
 
@@ -222,20 +229,8 @@ onUnmounted(() => {
   color: rgba(248, 247, 241, 0.7);
 }
 
-.playing-mark {
-  position: absolute;
-  right: 6px;
-  bottom: 6px;
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  background: #e8c083;
-  box-shadow: 0 0 0 3px rgba(31, 33, 31, 0.62);
-}
-
 .details {
   min-width: 0;
-  flex: 1;
 }
 
 .track-title,
@@ -249,63 +244,39 @@ onUnmounted(() => {
   color: #fffdf6;
   font-size: 14px;
   font-weight: 650;
-  line-height: 20px;
+  line-height: 19px;
 }
 
 .track-artist {
   margin-top: 1px;
-  color: rgba(248, 247, 241, 0.64);
+  color: rgba(248, 247, 241, 0.78);
   font-size: 12px;
-  line-height: 18px;
-}
-
-.progress-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-
-.progress-track {
-  width: 100%;
-  height: 3px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.16);
-}
-
-.progress-value {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: #e8c083;
-  transform-origin: left center;
-  transition: transform var(--anim-dur-fast) linear;
+  line-height: 17px;
 }
 
 .time {
-  flex: none;
-  color: rgba(248, 247, 241, 0.5);
-  font-size: 10px;
+  color: rgba(248, 247, 241, 0.72);
+  font-size: 11px;
+  line-height: 16px;
   font-variant-numeric: tabular-nums;
 }
 
 .controls {
   display: flex;
   align-items: center;
-  gap: 4px;
-  flex: none;
+  gap: 1px;
+  align-self: start;
 }
 
 .control {
   display: grid;
   place-items: center;
-  width: 32px;
-  height: 32px;
+  width: 27px;
+  height: 27px;
   padding: 0;
   color: rgba(248, 247, 241, 0.82);
   border: 0;
-  border-radius: 50%;
+  border-radius: 7px;
   background: transparent;
   cursor: pointer;
   -webkit-app-region: no-drag;
@@ -326,32 +297,14 @@ onUnmounted(() => {
 }
 
 .control.primary {
-  color: #242621;
-  background: #e8c083;
+  color: #fffdf6;
+  background: rgba(255, 255, 255, 0.12);
 }
-
 .control.primary:hover {
-  background: #f2d19d;
+  background: rgba(255, 255, 255, 0.22);
 }
-
-.mini-player:not(.expanded) {
-  justify-content: center;
-  padding: 1px;
-  border-radius: 16px;
-  background: rgba(31, 33, 31, 0.84);
-}
-
-.mini-player:not(.expanded) .cover-wrap {
-  width: 70px;
-  height: 70px;
-}
-
-.mini-player:not(.expanded) .details,
-.mini-player:not(.expanded) .controls {
-  display: none;
-}
-
-.mini-player.empty:not(.expanded) .cover-wrap {
-  opacity: 0.72;
+.control:focus-visible {
+  outline: 2px solid #fffdf6;
+  outline-offset: -2px;
 }
 </style>

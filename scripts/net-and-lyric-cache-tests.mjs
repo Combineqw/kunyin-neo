@@ -267,13 +267,13 @@ section('1. abortable：取消、解绑与空闲看门狗')
   let idleCalls = 0
   const stalled = watchBody(stallingBody(), {
     idleTimeout: 30,
-    onIdle: () => idleCalls++
+    onInterrupt: () => idleCalls++
   })
   const reader = stalled.getReader()
   assert.equal((await reader.read()).done, false)
   await assert.rejects(reader.read(), (e) => e.name === 'AbortError')
   assert.equal(idleCalls, 1)
-  ok('watchBody：body 空闲超时以 AbortError 中断，并回调 onIdle 掐底层')
+  ok('watchBody：body 空闲超时以 AbortError 中断，并停止底层读取')
 
   const controller = new AbortController()
   let settled2 = 0
@@ -306,6 +306,32 @@ section('1. abortable：取消、解绑与空闲看门狗')
   await tick(5)
   assert.equal(cancelledWith, 'bye')
   ok('watchBody：调用方 cancel 会传到源流，且不会触发多余的 close/error')
+}
+
+{
+  const order = []
+  let upstreamSignal
+  ctl.fetchHandler = (_url, init) => {
+    upstreamSignal = init.signal
+    upstreamSignal.addEventListener('abort', () => order.push('abort'), { once: true })
+    const response = new Response(new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1])) },
+      cancel() { order.push('cancel') }
+    }))
+    Object.defineProperty(response, 'url', { value: 'https://example.test/cdn' })
+    return response
+  }
+  const response = await requestRaw('https://example.test/cancel')
+  assert.equal(response.url, 'https://example.test/cdn')
+  const reader = response.body.getReader()
+  await reader.read()
+  process.nextTick(() => order.push('resume'))
+  const cancelled = reader.cancel()
+  assert.equal(upstreamSignal.aborted, true)
+  assert.deepEqual(order, ['abort'])
+  await cancelled
+  assert.deepEqual(order, ['abort', 'resume', 'cancel'])
+  ok('requestRaw：即刻中止网络，已排队的 resume 结束后才取消适配器')
 }
 
 {

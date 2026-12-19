@@ -32,6 +32,94 @@ function loadBinding() {
   return null
 }
 
+export function nativeAudioPrefetchCache(total) {
+  const Cache = loadBinding()?.AudioPrefetchCache
+  if (typeof Cache !== 'function') return null
+  try {
+    return new Cache(total)
+  } catch {
+    return null
+  }
+}
+
+export async function nativeAudioCencClassicSessionCreate(
+  moov,
+  fileSize,
+  mdatPayloadRangesJson,
+  expectedKid,
+  key
+) {
+  const call = loadBinding()?.audioCencClassicSessionCreate
+  if (typeof call !== 'function') return null
+  return await call(moov, fileSize, mdatPayloadRangesJson, expectedKid, key)
+}
+
+export function nativeAudioCencClassicSessionInfo(sessionId) {
+  const call = loadBinding()?.audioCencClassicSessionInfo
+  return typeof call === 'function' ? call(sessionId) : null
+}
+
+export function nativeAudioCencClassicSamplesForRange(sessionId, start, length) {
+  const call = loadBinding()?.audioCencClassicSamplesForRange
+  return typeof call === 'function' ? call(sessionId, start, length) : null
+}
+
+export function nativeAudioCencClassicMoovClear(sessionId, moov) {
+  const call = loadBinding()?.audioCencClassicMoovClear
+  if (typeof call !== 'function') return null
+  const output = call(sessionId, moov)
+  return output instanceof Uint8Array ? output : null
+}
+
+export async function nativeAudioCencClassicRangeDecrypt(sessionId, rangeStart, bytes) {
+  const call = loadBinding()?.audioCencClassicRangeDecrypt
+  if (typeof call !== 'function') return null
+  const output = await call(sessionId, rangeStart, bytes)
+  return output instanceof Uint8Array ? output : null
+}
+
+export function nativeAudioCencClassicFileClearAvailable() {
+  return typeof loadBinding()?.audioCencClassicFileClear === 'function'
+}
+
+export function nativeAudioCencClassicAvailable() {
+  const binding = loadBinding()
+  return !!(
+    binding?.audioCencClassicSessionCreate &&
+    binding.audioCencClassicSessionInfo &&
+    binding.audioCencClassicSamplesForRange &&
+    binding.audioCencClassicMoovClear &&
+    binding.audioCencClassicRangeDecrypt
+  )
+}
+
+export async function nativeAudioCencClassicFileClear(inputPath, outputPath, keyHex, expectedKidHex) {
+  const call = loadBinding()?.audioCencClassicFileClear
+  if (typeof call !== 'function') return null
+  return await call(inputPath, outputPath, keyHex, expectedKidHex ?? null)
+}
+
+export function nativeAudioCencClassicSessionClose(sessionId) {
+  try {
+    const call = loadBinding()?.audioCencSessionClose
+    return typeof call === 'function' ? call(sessionId) === true : false
+  } catch {
+    return false
+  }
+}
+
+export async function nativeLxSourceInspect(script) {
+  const call = loadBinding()?.lxSourceInspect
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script)
+}
+
+export async function nativeLxSourceResolve(script, source, musicInfo, quality) {
+  const call = loadBinding()?.lxSourceResolve
+  if (typeof call !== 'function') throw new Error('LX 音源运行时不可用，请更新或重建原生模块')
+  return await call(script, source, JSON.stringify(musicInfo), quality)
+}
+
 export function nativeReadAudioTags(path) {
   try {
     const raw = loadBinding()?.readAudioTags(path)
@@ -440,6 +528,26 @@ export function nativeRemoteStreamCalculateSeekRange(
   }
 }
 
+/** @returns {Promise<void> | null} */
+export function nativeStreamCacheLoadFile(cacheId, filePath) {
+  const native = loadBinding()
+  if (
+    typeof native?.streamCacheLoadFile !== 'function' ||
+    typeof native.streamCacheCancelFileLoad !== 'function'
+  ) {
+    return null
+  }
+  return native.streamCacheLoadFile(cacheId, filePath)
+}
+
+export function nativeStreamCacheCancelFileLoad(cacheId) {
+  try {
+    return loadBinding()?.streamCacheCancelFileLoad?.(cacheId) === true
+  } catch {
+    return false
+  }
+}
+
 export function nativeStreamCacheCreate(cacheId, maxMemoryBytes, tempDir) {
   try {
     const call = loadBinding()?.streamCacheCreate
@@ -464,6 +572,22 @@ export function nativeStreamCacheWriteChunk(cacheId, offset, chunk) {
   } catch {
     return 0
   }
+}
+
+export async function nativeStreamCacheWriteChunkAsync(cacheId, offset, chunk) {
+  const call = loadBinding()?.streamCacheWriteChunkAsync
+  if (typeof call !== 'function') return nativeStreamCacheWriteChunk(cacheId, offset, chunk)
+  try {
+    const written = await call(cacheId, offset, chunk)
+    return Number.isSafeInteger(written) && written > 0 ? written : 0
+  } catch {
+    return 0
+  }
+}
+
+/** @returns {number | undefined} */
+export function nativeStreamCacheNextOnlineReadSize(cacheId, offset, maxLength) {
+  return loadBinding()?.streamCacheNextOnlineReadSize?.(cacheId, offset, maxLength)
 }
 
 export function nativeStreamCacheRead(cacheId, offset, maxLen) {
@@ -710,7 +834,9 @@ export function nativeAudioSinkSeek(sinkId, targetMs) {
 export function nativeAudioSinkSetVolume(sinkId, volume, muted) {
   try {
     const call = loadBinding()?.audioSinkSetVolume
-    return typeof call === 'function' ? call(sinkId, Number(volume), Boolean(muted)) === true : false
+    return typeof call === 'function'
+      ? call(sinkId, Number(volume), Boolean(muted)) === true
+      : false
   } catch {
     return false
   }
@@ -735,6 +861,78 @@ export function nativeAudioSinkSnapshot(sinkId) {
     return raw ? JSON.parse(raw) : null
   } catch {
     return null
+  }
+}
+
+export function nativeAudioSinkQueueNext(sinkId, nextCacheId, nextTrackId) {
+  try {
+    const call = loadBinding()?.audioSinkQueueNext
+    if (typeof call !== 'function') return false
+    return call(sinkId, nextCacheId, Math.max(0, Math.round(Number(nextTrackId) || 0))) === true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Meta-aware gapless/AutoMix hand-off: same contract as nativeAudioSinkQueueNext plus a
+ * JSON metadata string the Rust sink can use for transition decisions. Old .node builds
+ * without the export return false so callers can fall back to nativeAudioSinkQueueNext.
+ */
+export function nativeAudioSinkQueueNextWithMeta(sinkId, nextCacheId, nextTrackId, metaJson) {
+  try {
+    const call = loadBinding()?.audioSinkQueueNextWithMeta
+    if (typeof call !== 'function') return false
+    const meta = typeof metaJson === 'string' ? metaJson : '{}'
+    return (
+      call(sinkId, nextCacheId, Math.max(0, Math.round(Number(nextTrackId) || 0)), meta) === true
+    )
+  } catch {
+    return false
+  }
+}
+
+/** Apply gapless/AutoMix options JSON to an existing sink; false when unsupported. */
+export function nativeAudioSinkSetMixOptions(sinkId, optionsJson) {
+  try {
+    const call = loadBinding()?.audioSinkSetMixOptions
+    if (typeof call !== 'function') return false
+    return call(sinkId, optionsJson) === true
+  } catch {
+    return false
+  }
+}
+
+/** Cancel an armed successor / in-flight transition without stopping the current track. */
+export function nativeAudioSinkCancelTransition(sinkId) {
+  try {
+    const call = loadBinding()?.audioSinkCancelTransition
+    if (typeof call !== 'function') return false
+    return call(sinkId) === true
+  } catch {
+    return false
+  }
+}
+
+/** Structured transition decision log (JSON array string); '[]' when unsupported. */
+export function nativeAudioSinkTransitionLog(sinkId) {
+  try {
+    const call = loadBinding()?.audioSinkTransitionLog
+    if (typeof call !== 'function') return '[]'
+    const raw = call(sinkId)
+    return typeof raw === 'string' && raw.length > 0 ? raw : '[]'
+  } catch {
+    return '[]'
+  }
+}
+
+export function nativeAudioSinkClearQueueNext(sinkId) {
+  try {
+    const call = loadBinding()?.audioSinkClearQueueNext
+    if (typeof call !== 'function') return false
+    return call(sinkId) === true
+  } catch {
+    return false
   }
 }
 
@@ -789,6 +987,60 @@ export function nativeParseKwTrack(item) {
   } catch {
     return null
   }
+}
+
+export function nativeParseJooxTrack(item) {
+  const payload = JSON.stringify(item ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  try {
+    const call = loadBinding()?.providerParseJooxTrack
+    if (typeof call !== 'function') return null
+    const raw = call(payload)
+    return raw ? JSON.parse(raw) : null
+  } catch {
+    return null
+  }
+}
+
+/** @returns {Promise<(object | null)[] | null>} */
+export async function nativeParseProviderTracks(source, rows) {
+  const parse = loadBinding()?.providerParseTrackBatch
+  if (typeof parse !== 'function' || rows.length > 1000) return null
+  try {
+    const payload = JSON.stringify(rows)
+    if (Buffer.byteLength(payload) > 8 * 1024 * 1024) return null
+    const parsed = JSON.parse(await parse(source, payload))
+    return Array.isArray(parsed) && parsed.length === rows.length ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export async function nativeParseJooxSearchPage(response, page, size) {
+  const payload = JSON.stringify(response ?? null)
+  if (Buffer.byteLength(payload) > 8 * 1024 * 1024) throw new Error('JOOX 响应超过 8 MiB 限制')
+  const call = loadBinding()?.providerParseJooxSearchPage
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(payload, page, size))
+}
+
+export function nativeBuildCustomHttpRequest(item, quality) {
+  const call = loadBinding()?.customSourceBuildHttpRequest
+  if (typeof call !== 'function') return null
+  const { type, id, mid, hash } = item
+  return JSON.parse(call(JSON.stringify({ type, id, mid, hash }), quality))
+}
+
+export async function nativeParseCustomHttpResponse(bytes, nowMs) {
+  const call = loadBinding()?.customSourceParseHttpResponse
+  if (typeof call !== 'function') return null
+  return JSON.parse(await call(Buffer.from(bytes), nowMs))
+}
+
+export function nativeParseContentRange(header) {
+  const call = loadBinding()?.networkParseContentRange
+  if (typeof call !== 'function') return undefined
+  return call(header) ?? null
 }
 
 export function nativeKgSign(params, body = '') {
@@ -1011,7 +1263,6 @@ function levenshteinSimilarity(a, b) {
   return 1 - dp[n] / Math.max(m, n)
 }
 
-
 /**
  * Rust 的 ratio 用 str::len()，即 UTF-8 字节数；JS 的 String.length 是 UTF-16 码元数。
  * 纯 ASCII 两者相同，中文差三倍：`夜曲` 字节 6 / 码元 2，于是同一条候选在
@@ -1052,7 +1303,8 @@ export function nativeMatcherScoreMusicMatch(
     score += 0.6
   } else if (tNorm.includes(cNorm) || cNorm.includes(tNorm)) {
     const ratio =
-      Math.min(utf8Length(tNorm), utf8Length(cNorm)) / Math.max(utf8Length(tNorm), utf8Length(cNorm))
+      Math.min(utf8Length(tNorm), utf8Length(cNorm)) /
+      Math.max(utf8Length(tNorm), utf8Length(cNorm))
     score += 0.3 + 0.25 * ratio
   } else {
     score += 0.5 * levenshteinSimilarity(tNorm, cNorm)

@@ -5,6 +5,7 @@
  * BaseProvider 抽象类本身是主进程实现细节，放在 src/main/providers。
  */
 import type { MusicItem, MusicSource } from './music'
+import type { CustomSourceSelection } from './customSource'
 
 /** 搜索类型 */
 export enum SearchType {
@@ -25,6 +26,11 @@ export interface MusicListResult {
   skippedLocalSongs?: number
 }
 
+export interface SongSearchResult extends MusicListResult {
+  /** Provider query to retain for the next page after a spelling fallback. */
+  matchedKeyword?: string
+}
+
 /**
  * 加密信息 —— 加密音源播放的核心载体。
  * ekey 非空且 isEncrypt 时，客户端需边下边解密（QQ mflac/mgg QMC2）。
@@ -33,6 +39,11 @@ export interface MusicListResult {
 export interface EncryptionInfo {
   isEncrypt: boolean
   ekey?: string
+  /** CENC uses a 128-bit ClearKey and optional key ID, separate from the QQ ekey scheme. */
+  cenc?: {
+    keyHex: string
+    kidHex?: string
+  }
 }
 
 /** 播放地址解析结果（对应 MediaInfoResult） */
@@ -48,6 +59,20 @@ export interface MediaInfoResult {
   musicItem?: MusicItem
   rejectReason?: string
   encryptionInfo?: EncryptionInfo
+  kind?: 'apple-hls'
+  adamId?: string
+  keyEndpoint?: string
+  codec?: string
+  audioGroup?: string
+  bitrate?: number
+  sampleRate?: number
+  bitDepth?: number
+}
+
+export interface AudioStreamOptions {
+  expectedCustomSource?: CustomSourceSelection
+  autoplay?: boolean
+  nativeRemote?: boolean
 }
 
 /** 本地音频代理结果：可直接喂 <audio> 的 127.0.0.1 URL */
@@ -60,8 +85,9 @@ export interface AudioStreamResult {
   /** 实际命中的音质 id */
   quality: string
   reason?: string
-  /** Native Windows output owns local playback when true; url remains empty. */
+  /** Native output owns playback when true; url remains empty. */
   native?: boolean
+  nativeRemoteSessionId?: string
 }
 
 /** 歌单信息 */
@@ -123,6 +149,7 @@ export interface AlbumSearchResult {
   page: number
   size: number
   result: AlbumInfoResult[]
+  matchedKeyword?: string
 }
 
 export interface ArtistSearchResult {
@@ -131,6 +158,7 @@ export interface ArtistSearchResult {
   page: number
   size: number
   result: ArtistInfoResult[]
+  matchedKeyword?: string
 }
 
 /** 歌手 MV 列表条目（对应 Android ArtistMvItem）。vid 用于复用 MvUrlResult 取流播放。 */

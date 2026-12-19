@@ -96,7 +96,7 @@ function onInput(e: Event): void {
   border-color: var(--color-primary-font);
 }
 .input:checked + .content .icon {
-  transform: scale(1);
+  opacity: 1;
 }
 .content {
   display: flex;
@@ -127,14 +127,19 @@ function onInput(e: Event): void {
 .icon {
   width: 100%;
   height: 100%;
-  transition: transform 0.3s ease;
-  transform: scale(0);
+  opacity: 0;
+  transition: opacity var(--anim-dur-setting-toggle) var(--anim-ease-smooth);
   padding: 2px;
   border-radius: 5px;
   background: var(--color-primary);
   color: white;
   position: relative;
   z-index: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .icon {
+    transition: none;
+  }
 }
 .label {
   flex: auto;

@@ -213,6 +213,56 @@ fn resolve_backend_url(
     }
 }
 
+/// A user resolver receives only the requested public song identity and quality.
+/// In particular it never receives the built-in provider activation credential.
+pub(crate) fn resolve_custom_http_url(
+    endpoint: &str,
+    source: &str,
+    music_id: &str,
+    quality_id: &str,
+    provider_label: &'static str,
+) -> Result<ResolvedRemoteUrl, String> {
+    crate::custom_sources::validate_endpoint(endpoint)?;
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(12))
+        .redirects(0)
+        .build();
+    post_custom_http(&agent, endpoint, source, music_id, quality_id, provider_label)
+}
+
+fn post_custom_http(
+    agent: &Agent, endpoint: &str, source: &str, music_id: &str,
+    quality_id: &str, provider_label: &'static str,
+) -> Result<ResolvedRemoteUrl, String> {
+    let platform = match source {
+        "kg" => "kugou", "kw" => "kuwo", "qq" => "qq", "wy" => "wyy",
+        _ => return Err("HTTP 音源不支持此平台".to_string()),
+    };
+    let body = serde_json::to_vec(&serde_json::json!({
+        "platform": platform, "musicId": music_id, "quality": quality_id,
+    })).map_err(|_| "HTTP 音源请求无法序列化".to_string())?;
+    let response = agent.post(endpoint).set("Content-Type", "application/json")
+        .set("Accept", "application/json").send_bytes(&body)
+        .map_err(|_| "HTTP 音源解析请求失败或超时".to_string())?;
+    if response.status() != 200 {
+        return Err(format!("HTTP 音源返回状态 {}，需要 200", response.status()));
+    }
+    let bytes = read_limited(response.into_reader(), MAX_RESOLVE_RESPONSE_BYTES)?;
+    let text = std::str::from_utf8(&bytes).map_err(|_| "HTTP 音源响应不是 UTF-8".to_string())?;
+    parse_remote_resolve_response(text, quality_id, source, provider_label)
+}
+
+pub(crate) fn resolved_custom_url(
+    address: &str, quality_id: &str, provider_label: &'static str,
+) -> Result<ResolvedRemoteUrl, String> {
+    let url = Url::parse(address).map_err(|_| "LX 音源返回的播放地址无效".to_string())?;
+    validate_http_url(&url)?;
+    Ok(ResolvedRemoteUrl {
+        container_hint: infer_container(&url, None), url, mime_hint: None,
+        quality_id: quality_id.to_string(), provider_label,
+    })
+}
+
 pub fn download_audio(
     resolved: &ResolvedKugouUrl,
     cache_id: &str,
@@ -700,6 +750,45 @@ mod tests {
             let parsed = parse_resolve_response(&body, "flac").unwrap();
             assert_eq!(parsed.url.as_str(), url);
             assert_eq!(parsed.quality_id, "flac");
+        }
+    }
+
+    #[test]
+    fn m95_custom_http_sends_public_fields_and_parses_actual_response() {
+        for (source, platform) in [("kg","kugou"),("kw","kuwo"),("qq","qq"),("wy","wyy")] {
+            let (endpoint, requests, server) = serve_get_url_response(
+                r#"{"code":200,"url":"https://example.com/fixture.mp3"}"#,
+            );
+            let agent = ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+            let result = post_custom_http(&agent,&endpoint,source,"123","128k","测试平台").unwrap();
+            let body: Value=serde_json::from_slice(&requests.recv_timeout(Duration::from_secs(2)).unwrap()).unwrap();
+            assert_eq!(body,json!({"platform":platform,"musicId":"123","quality":"128k"}));
+            assert!(body.get("authst").is_none());
+            assert_eq!(result.url.as_str(),"https://example.com/fixture.mp3");
+            server.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn m95_custom_http_refuses_redirect_and_untrusted_endpoint() {
+        assert!(resolve_custom_http_url("http://example.com/resolve","kw","123","128k","酷我").is_err());
+        assert!(resolve_custom_http_url("https://name:password@example.com","kw","123","128k","酷我").is_err());
+        let (endpoint, requests, server)=serve_get_url_redirect("http://127.0.0.1:1/never-follow".into());
+        let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+        let error=post_custom_http(&agent,&endpoint,"kw","123","128k","酷我").unwrap_err();
+        assert!(error.contains("307"));
+        requests.recv_timeout(Duration::from_secs(2)).unwrap(); server.join().unwrap();
+    }
+
+    #[test]
+    fn m95_custom_http_failure_and_encryption_are_not_silently_accepted() {
+        for response in [r#"{"code":500,"msg":"fixture failure"}"#,
+            r#"{"code":200,"url":"file:///private.mp3"}"#,
+            r#"{"code":200,"url":"https://example.com/audio","ekey":"encrypted"}"#] {
+            let (endpoint, requests, server)=serve_get_url_response(response);
+            let agent=ureq::AgentBuilder::new().redirects(0).timeout(Duration::from_secs(2)).build();
+            assert!(post_custom_http(&agent,&endpoint,"kw","123","128k","酷我").is_err());
+            requests.recv_timeout(Duration::from_secs(2)).unwrap(); server.join().unwrap();
         }
     }
 

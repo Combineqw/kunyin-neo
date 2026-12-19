@@ -6,7 +6,7 @@ import path from 'node:path'
  * 渲染层播放状态机的源码级不变量测试。
  *
  * player store 依赖 Vue/Pinia 与 window.api，裸 node 无法实例化，所以这里不启动运行时，
- * 而是对源码做结构性断言（与 scripts/m53-tauri-migration-tests.mjs 同一路数）。
+ * 而是对源码做结构性断言。
  * 断言刻意只锁「结构存在且顺序正确」，不锁具体排版，避免 prettier/重命名造成假失败。
  */
 

@@ -963,7 +963,7 @@ export class MeshGradientRenderer extends BaseRenderer {
   private onTickBinded = this.onTick.bind(this)
 
   private requestTick() {
-    if (this._disposed) return
+    if (this._disposed || this.paused) return
     if (this.tickHandle === 0) this.tickHandle = requestAnimationFrame(this.onTickBinded)
   }
 
@@ -1021,6 +1021,7 @@ export class MeshGradientRenderer extends BaseRenderer {
     this.paused = true
   }
   override resume(): void {
+    this.lastFrameTime = Number.NaN
     this.paused = false
     this.requestTick()
   }

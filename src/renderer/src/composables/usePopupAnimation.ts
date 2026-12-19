@@ -17,21 +17,25 @@ export function usePopupAnimation(
   isRandomEnabled: () => boolean
 ): void {
   let observer: MutationObserver | null = null
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
 
   const animate = (root: Element): void => {
-    if (!isAnimationEnabled()) return
+    if (!isAnimationEnabled() || reducedMotion.matches) return
     const content = root.firstElementChild
     if (!(content instanceof HTMLElement)) return
+    if (ENTER_CLASSES.some((className) => content.classList.contains(className))) return
 
     const index = isRandomEnabled() ? Math.floor(Math.random() * ENTER_CLASSES.length) : 0
     const className = ENTER_CLASSES[index]
-    content.classList.remove(...ENTER_CLASSES)
-    // 同一节点若被复用，强制建立新的动画时间线。
-    void content.offsetWidth
+    const clear = (event: AnimationEvent): void => {
+      if (event.target !== content || event.animationName !== className.replace('enter-', '') + '-in') return
+      content.classList.remove(className)
+      content.removeEventListener('animationend', clear)
+      content.removeEventListener('animationcancel', clear)
+    }
+    content.addEventListener('animationend', clear)
+    content.addEventListener('animationcancel', clear)
     content.classList.add(className)
-    content.addEventListener('animationend', () => content.classList.remove(className), {
-      once: true
-    })
   }
 
   const scan = (node: Node): void => {

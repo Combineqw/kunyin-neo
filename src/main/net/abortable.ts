@@ -67,8 +67,8 @@ export class IdleWatcher {
 export interface WatchBodyOptions {
   /** 空闲多久算卡死；<= 0 关闭空闲看门狗，只保留 signal 联动 */
   idleTimeout: number
-  /** 判空闲时的回调（通常用来 abort 底层 fetch 的 controller） */
-  onIdle?: () => void
+  /** 中断时立即停止底层 I/O，随后再取消 Web 流。 */
+  onInterrupt?: () => void
   /** 外部取消信号：body 读到一半被取消时，底层读取要立刻停住 */
   signal?: AbortSignal
   /** 不管正常结束还是被中断都恰好调用一次（用来解绑 signal 监听） */
@@ -103,12 +103,18 @@ export function watchBody(
     options.onSettled?.()
   }
 
+  const cancelSource = async (reason: unknown): Promise<void> => {
+    options.onInterrupt?.()
+    // 让 Readable.toWeb 已排队的 resume 先完成，再取消适配器的流。
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    await reader.cancel(reason)
+  }
+
   const interrupt = (error: Error): void => {
-    aborted ??= error
+    if (settled) return
+    aborted = error
     settle()
-    // 先掐掉底层读取，上层 pull/pending read 随即以 AbortError 收尾
-    void reader.cancel(aborted).catch(() => {})
-    options.onIdle?.()
+    void cancelSource(error).catch(() => {})
   }
 
   const watcher = new IdleWatcher(options.idleTimeout, () => {
@@ -118,35 +124,57 @@ export function watchBody(
   // 进来时就已经被取消：interrupt 已跑过，不能再把看门狗重新支起来
   if (!aborted) watcher.touch()
 
-  return new ReadableStream<Uint8Array>({
-    async pull(controller): Promise<void> {
-      if (aborted) {
-        controller.error(aborted)
-        return
-      }
-      try {
-        const { done, value } = await reader.read()
-        // 中断可能正好发生在 read 挂起期间：底层被 cancel 后这次 read 会以 done 收尾，
-        // 若不在这里再看一眼 aborted，调用方会把「被打断」当成正常下载完成。
+  return new ReadableStream<Uint8Array>(
+    {
+      async pull(controller): Promise<void> {
         if (aborted) {
           controller.error(aborted)
           return
         }
-        if (done) {
+        try {
+          const { done, value } = await reader.read()
+          // 中断可能正好发生在 read 挂起期间：底层被 cancel 后这次 read 会以 done 收尾，
+          // 若不在这里再看一眼 aborted，调用方会把「被打断」当成正常下载完成。
+          if (aborted) {
+            controller.error(aborted)
+            return
+          }
+          if (settled) return
+          if (done) {
+            settle()
+            controller.close()
+            return
+          }
+          watcher.touch()
+          controller.enqueue(value)
+        } catch (error) {
+          if (settled && !aborted) return
           settle()
-          controller.close()
-          return
+          controller.error(aborted ?? error)
         }
-        watcher.touch()
-        controller.enqueue(value)
-      } catch (error) {
+      },
+      cancel(reason): Promise<void> {
+        if (settled) return Promise.resolve()
         settle()
-        controller.error(aborted ?? error)
+        return cancelSource(reason)
       }
     },
-    cancel(reason): Promise<void> {
-      settle()
-      return reader.cancel(reason)
-    }
+    { highWaterMark: 0 }
+  )
+}
+
+export function watchResponseBody(response: Response, options: WatchBodyOptions): Response {
+  if (!response.body) return response
+  const watched = new Response(watchBody(response.body, options), {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers
   })
+  // 区间缓存用最终 URL 校验重定向前后的资源身份。
+  Object.defineProperties(watched, {
+    url: { value: response.url },
+    redirected: { value: response.redirected },
+    type: { value: response.type }
+  })
+  return watched
 }

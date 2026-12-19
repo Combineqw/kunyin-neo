@@ -6,8 +6,8 @@ import {
   IpcChannels,
   type LibraryScanProgress,
   type LocalMusicItem,
-  type LocalPlaylist,
   type MusicItem,
+  type PlaylistPageOptions,
   type PlaylistSortField,
   type PlaylistSortOrder
 } from '@common'
@@ -18,6 +18,7 @@ import { existsSync, statSync } from 'node:fs'
 import { rename } from 'node:fs/promises'
 import { handle, sendToRenderer } from '../helpers'
 import * as library from '../../store/library'
+import { runLibraryWrite } from '../../store/library-write-queue'
 import {
   parseLocalSong,
   pickLocalDirectory,
@@ -70,52 +71,68 @@ export function registerLibraryHandlers(): void {
     wired = true
   }
 
-  handle(IpcChannels.LIBRARY_PLAYLISTS, (): LocalPlaylist[] => library.getPlaylists())
+  handle(IpcChannels.LIBRARY_PLAYLISTS, () => library.getPlaylistsAsync())
+  handle(IpcChannels.LIBRARY_PLAYLIST_PAGE, (playlistId: number, options: PlaylistPageOptions) =>
+    library.queryPlaylistPage(playlistId, options)
+  )
   handle(
     IpcChannels.LIBRARY_PLAYLIST_SONGS,
-    (playlistId: number, limit?: number, offset?: number): MusicItem[] =>
-      library.queryPlaylistSongs(playlistId, limit, offset)
+    (playlistId: number, limit?: number, offset?: number) =>
+      library.queryPlaylistSongsAsync(playlistId, limit, offset)
   )
   handle(
     IpcChannels.LIBRARY_CREATE_PLAYLIST,
     (name: string, opts?: { remoteSource?: string; remoteId?: string; autoRefresh?: boolean }) =>
-      library.createPlaylist(name, opts)
+      runLibraryWrite(() => library.createPlaylist(name, opts))
   )
   handle(IpcChannels.LIBRARY_DELETE_PLAYLIST, (playlistId: number) =>
-    library.deletePlaylist(playlistId)
+    runLibraryWrite(() => library.deletePlaylist(playlistId))
   )
   handle(IpcChannels.LIBRARY_RENAME_PLAYLIST, (playlistId: number, newName: string) =>
-    library.renamePlaylist(playlistId, newName)
+    runLibraryWrite(() => library.renamePlaylist(playlistId, newName))
   )
   handle(IpcChannels.LIBRARY_ADD_TO_PLAYLIST, (playlistId: number, item: MusicItem) =>
-    library.addToPlaylist(playlistId, item)
+    runLibraryWrite(() => library.addToPlaylist(playlistId, item))
+  )
+  handle(IpcChannels.LIBRARY_ADD_TO_PLAYLIST_BATCH, (playlistId: number, items: MusicItem[]) =>
+    runLibraryWrite(() => library.addToPlaylistBatchAsync(playlistId, items))
   )
   handle(IpcChannels.LIBRARY_REMOVE_FROM_PLAYLIST, (playlistId: number, item: MusicItem) =>
-    library.removeFromPlaylist(playlistId, item)
+    runLibraryWrite(() => library.removeFromPlaylist(playlistId, item))
+  )
+  handle(
+    IpcChannels.LIBRARY_REPLACE_PLAYLIST_TRACK,
+    (playlistId: number, item: MusicItem, replacement: MusicItem) =>
+      runLibraryWrite(() => library.replacePlaylistTrack(playlistId, item, replacement))
   )
   handle(
     IpcChannels.LIBRARY_MOVE_SONG,
     (playlistId: number, item: MusicItem, newPosition: number) =>
-      library.moveSongInPlaylist(playlistId, item, newPosition)
+      runLibraryWrite(() => library.moveSongInPlaylist(playlistId, item, newPosition))
   )
   handle(IpcChannels.LIBRARY_MOVE_PLAYLIST, (playlistId: number, targetIndex: number) =>
-    library.movePlaylist(playlistId, targetIndex)
+    runLibraryWrite(() => library.movePlaylist(playlistId, targetIndex))
   )
   handle(IpcChannels.LIBRARY_IS_FAVORITE, (item: MusicItem): boolean => library.isFavorite(item))
-  handle(IpcChannels.LIBRARY_TOGGLE_FAVORITE, (item: MusicItem): boolean =>
-    library.toggleFavorite(item)
+  handle(IpcChannels.LIBRARY_FAVORITE_KEYS, () => library.queryFavoriteKeysAsync())
+  handle(IpcChannels.LIBRARY_TOGGLE_FAVORITE, (item: MusicItem) =>
+    runLibraryWrite(() => library.toggleFavorite(item))
   )
-  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem) => library.addToTrial(item))
-  handle(IpcChannels.LIBRARY_TRIAL_SONGS, (): MusicItem[] => library.queryTrialSongs())
+  handle(IpcChannels.LIBRARY_ADD_TO_TRIAL, (item: MusicItem) =>
+    runLibraryWrite(() => library.addToTrial(item))
+  )
+  handle(IpcChannels.LIBRARY_TRIAL_SONGS, () => library.queryTrialSongsAsync())
   // 歌词/封面重定向（对应安卓 LocalMusicStore 的 getRedirect/setRedirect/clearRedirect）
   handle(
     IpcChannels.LIBRARY_GET_REDIRECT,
     (item: MusicItem): MusicItem | null => library.getRedirect(item) ?? null
   )
   handle(IpcChannels.LIBRARY_SET_REDIRECT, (item: MusicItem, target: MusicItem) =>
-    library.setRedirect(item, target)
+    runLibraryWrite(() => library.setRedirect(item, target))
   )
-  handle(IpcChannels.LIBRARY_CLEAR_REDIRECT, (item: MusicItem) => library.clearRedirect(item))
+  handle(IpcChannels.LIBRARY_CLEAR_REDIRECT, (item: MusicItem) =>
+    runLibraryWrite(() => library.clearRedirect(item))
+  )
   handle(IpcChannels.LIBRARY_LOCAL_CLEANUP_PLAN, (playlistId: number) => {
     const items = library
       .queryPlaylistSongs(playlistId)
@@ -165,7 +182,7 @@ export function registerLibraryHandlers(): void {
           if (!existsSync(entry.oldPath)) throw new Error('源文件不存在')
           if (existsSync(entry.newPath)) throw new Error('目标文件已存在')
           await rename(entry.oldPath, entry.newPath)
-          library.migrateLocalSongPath(item, entry.newPath)
+          await runLibraryWrite(() => library.migrateLocalSongPath(item, entry.newPath))
           moved.push(entry)
         } catch (error) {
           failed.push(`${entry.oldPath}: ${error instanceof Error ? error.message : String(error)}`)
@@ -200,7 +217,7 @@ export function registerLibraryHandlers(): void {
         if (!item) throw new Error('曲库关联已变化')
         await rename(entry.newPath, entry.oldPath)
         renamed = true
-        library.migrateLocalSongPath(item, entry.oldPath)
+        await runLibraryWrite(() => library.migrateLocalSongPath(item, entry.oldPath))
         moved++
       } catch (error) {
         failed.push(`${entry.newPath}: ${error instanceof Error ? error.message : String(error)}`)
@@ -262,34 +279,28 @@ export function registerLibraryHandlers(): void {
   handle(
     IpcChannels.LIBRARY_SORT_SONGS,
     (playlistId: number, field: PlaylistSortField, order: PlaylistSortOrder) =>
-      library.sortPlaylistSongs(playlistId, field, order)
+      runLibraryWrite(() => library.sortPlaylistSongs(playlistId, field, order))
   )
   handle(IpcChannels.LIBRARY_REPLACE_SONGS, (playlistId: number, items: MusicItem[]) =>
     library.replacePlaylistSongs(playlistId, items)
   )
-  // 添加本地歌曲：弹文件框 → 解析标签 → 逐首入歌单；返回统计（null=用户取消）
+  // 解析选中的本地歌曲后整批写入，头插时也保留选择顺序。
   handle(
     IpcChannels.LIBRARY_ADD_LOCAL_SONGS,
     async (playlistId: number): Promise<{ added: number; skipped: number } | null> => {
       const paths = await pickLocalSongs()
       if (!paths) return null
-      let added = 0
-      let skipped = 0
-      const before = new Set(library.queryPlaylistSongs(playlistId).map((m) => `${m.id}_${m.type}`))
+      const items: MusicItem[] = []
+      let failed = 0
       for (const p of paths) {
         try {
-          const item = await parseLocalSong(p)
-          if (before.has(`${item.id}_${item.type}`)) {
-            skipped++
-            continue
-          }
-          library.addToPlaylist(playlistId, item)
-          added++
+          items.push(await parseLocalSong(p))
         } catch {
-          skipped++
+          failed++
         }
       }
-      return { added, skipped }
+      const result = await runLibraryWrite(() => library.addToPlaylistBatchAsync(playlistId, items))
+      return { added: result.added, skipped: result.skipped + failed }
     }
   )
   handle(
@@ -393,15 +404,18 @@ async function runScan(
       })
       return
     }
-    const result = library.addToPlaylistBatch(playlistId, scan.items)
+    const result = await runLibraryWrite(() => {
+      if (controller.signal.aborted) return null
+      return library.addToPlaylistBatchAsync(playlistId, scan.items)
+    })
     emitScanProgress({
       taskId,
       taskKind: 'scan',
-      phase: 'done',
+      phase: result ? 'done' : 'cancelled',
       done: scan.items.length,
       total: scan.items.length,
-      added: result.added,
-      skipped: scan.skipped + result.skipped
+      added: result?.added ?? 0,
+      skipped: scan.skipped + (result?.skipped ?? 0)
     })
   } catch (error) {
     emitScanProgress({
@@ -426,9 +440,12 @@ async function runEnrichment(
 ): Promise<void> {
   let lastProgressAt = 0
   const pending: LocalMusicItem[] = []
+  let writes = Promise.resolve()
   const flush = (): void => {
     if (!pending.length) return
-    library.updateSongInfos(pending.splice(0))
+    const batch = pending.splice(0)
+    writes = writes.then(() => runLibraryWrite(() => library.updateSongInfos(batch)))
+    void writes.catch(() => {}) // The task reports any write failure below.
   }
   emitScanProgress({
     taskId,
@@ -464,6 +481,7 @@ async function runEnrichment(
       }
     )
     flush()
+    await writes
     emitScanProgress({
       taskId,
       taskKind: 'enrich',
@@ -475,6 +493,8 @@ async function runEnrichment(
     })
   } catch (error) {
     flush()
+    const writeError = await writes.then(() => undefined, (cause) => cause as unknown)
+    const failure: unknown = writeError ?? error
     emitScanProgress({
       taskId,
       taskKind: 'enrich',
@@ -483,7 +503,7 @@ async function runEnrichment(
       total: items.length,
       added: 0,
       skipped: 0,
-      error: error instanceof Error ? error.message : String(error)
+      error: failure instanceof Error ? failure.message : String(failure)
     })
   } finally {
     activeEnrichments.delete(taskId)

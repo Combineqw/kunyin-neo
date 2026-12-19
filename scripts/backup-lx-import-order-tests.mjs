@@ -1,5 +1,6 @@
 // LX 试听导入追加顺序守卫：真实备份/曲库/编解码实现，所有数据仅在内存 SQLite。
 import assert from 'node:assert/strict'
+import Database from 'better-sqlite3'
 import { readFileSync } from 'node:fs'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
@@ -10,21 +11,29 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const productionPaths = [
   'src/main/store/library.ts',
   'src/main/modules/backup/index.ts',
-  'src/main/modules/sync/codec.ts'
+  'src/main/modules/sync/codec.ts',
+  'src/main/store/song-storage.ts',
+  'src/common/types/music.ts',
+  'src/main/store/library-write-queue.ts',
+  'src/common/domain/themeFile.ts'
 ].map((name) => join(root, name))
 const allowedModules = new Set(productionPaths)
 const loadedModules = new Set()
 const handlers = new Map()
 const db = new DatabaseSync(':memory:')
+let transactionDepth = 0
 db.transaction = (fn) => (...args) => {
-  db.exec('BEGIN')
+  const point = `import_${transactionDepth++}`
+  db.exec(`SAVEPOINT ${point}`)
   try {
     const value = fn(...args)
-    db.exec('COMMIT')
+    db.exec(`RELEASE ${point}`)
     return value
   } catch (error) {
-    db.exec('ROLLBACK')
+    db.exec(`ROLLBACK TO ${point}; RELEASE ${point}`)
     throw error
+  } finally {
+    transactionDepth--
   }
 }
 const testState = { db, handlers, input: null, reads: 0, writes: 0, dbCalls: 0 }
@@ -49,13 +58,18 @@ db.exec(`
 `)
 
 const stubs = new Map([
-  ['stub:common', 'export const IpcChannels = new Proxy({}, { get: (_, name) => String(name) })'],
+  ['stub:common', `export { getMusicItemCollectionKey } from ${JSON.stringify(pathToFileURL(productionPaths[4]).href)};
+    export { themeConfigFromJson } from ${JSON.stringify(pathToFileURL(productionPaths[6]).href)};
+    export const DEFAULT_SETTINGS = {};
+    export const IpcChannels = new Proxy({}, { get: (_, name) => String(name) })`],
   ['stub:electron', 'export const dialog = {}'],
   ['stub:windows', 'export function getMainWindow() { return null }'],
   ['stub:helpers', 'export function handle(channel, callback) { globalThis.__backupLxOrderTests.handlers.set(channel, callback) }'],
   ['stub:settings-handler', 'export function applySettingsChanged() {}'],
-  ['stub:settings', 'export function getSettings() { return {} }; export function updateSettings(x) { return x }'],
+  ['stub:settings', 'export function getSettings() { return { list: { addToPlaylistPosition: "bottom" } } }; export function updateSettings(x) { return x }'],
   ['stub:daily', 'export function invalidateDailyRecommendations() {}'],
+  ['stub:library-index', 'export function scheduleLibraryIndex() {}; export async function readIndexedLibraryPage() { return null }'],
+  ['stub:library-live', 'export const readLiveLibraryPage = async () => null, readLiveLibraryPlaylists = async () => null, readLiveLibrarySongs = async () => null, readLiveLibrarySongKeys = async () => null, addLivePlaylistSongs = async () => null, replaceLivePlaylistSongs = async () => false'],
   ['stub:core', 'export function localSongId() { return 0 }'],
   ['stub:fs', `
     export function readFileSync(path) {
@@ -85,7 +99,10 @@ const redirects = new Map([
   ['../../windows/main', 'stub:windows'], ['../../ipc/helpers', 'stub:helpers'],
   ['../../ipc/handlers/settings', 'stub:settings-handler'],
   ['../../store/settings', 'stub:settings'], ['./daily-recommendation', 'stub:daily'],
-  ['../modules/local-music/core', 'stub:core'], ['./db', 'stub:db']
+  ['./settings', 'stub:settings'],
+  ['./library-live', 'stub:library-live'],
+  ['../modules/local-music/core', 'stub:core'], ['./db', 'stub:db'],
+  ['../../store/db', 'stub:db'], ['./library-index', 'stub:library-index']
 ])
 const hooks = registerHooks({
   resolve(specifier, context, nextResolve) {
@@ -136,6 +153,7 @@ try {
   const store = await import(pathToFileURL(productionPaths[0]).href)
   const backup = await import(pathToFileURL(productionPaths[1]).href)
   const codec = await import(pathToFileURL(productionPaths[2]).href)
+  const { getMusicItemStorageId, migrateZeroIdKugouSong } = await import(pathToFileURL(productionPaths[3]).href)
   const lxSong = (id, source = 'wy') => ({
     source, name: String(id), singer: 'test', interval: '00:01', meta: { songId: id }
   })
@@ -170,7 +188,7 @@ try {
   })
   check('真实备份 IPC 注册到 importLx，preload 与设置页调用可达', () => {
     const source = readFileSync(productionPaths[1], 'utf8')
-    assert.match(source, /handle\(IpcChannels\.BACKUP_LX_IMPORT, \(filePath: string\) => importLx\(filePath\)\)/)
+    assert.match(source, /handle\(IpcChannels\.BACKUP_LX_IMPORT, \(filePath: string\) =>\s+runLibraryWrite\(\(\) => importLx\(filePath\)\)/)
     assert.match(readFileSync(join(root, 'src/preload/index.ts'), 'utf8'), /lxImport: \(filePath\) => ipcRenderer\.invoke\(IpcChannels\.BACKUP_LX_IMPORT, filePath\)/)
     assert.match(readFileSync(join(root, 'src/renderer/src/views/settings/SettingBackup.vue'), 'utf8'), /await api\.backup\.lxImport\(path\)/)
     backup.registerBackupHandlers()
@@ -254,6 +272,74 @@ try {
     assert.deepEqual(order(2), ['1_wy', '10_wy', '11_wy', '12_wy'])
     assert.deepEqual(positions(2), [0, 9, 10, 11])
     assert.deepEqual(order(), [])
+  })
+  check('酷狗零 ID 的不同哈希分别保存，同一哈希重复导入跳过', () => {
+    reset()
+    const first = { ...lxSong(0, 'kg'), name: '第一首', meta: { songId: 0, hash: 'ABCD' } }
+    const second = { ...lxSong(0, 'kg'), name: '第二首', meta: { songId: 0, hash: 'EFAB' } }
+    const duplicate = { ...first, meta: { ...first.meta, hash: 'abcd' } }
+    assert.deepEqual(importLists([{ ...playlist('love', []), list: [first, second, duplicate] }]),
+      resultOf({ favoritesAdded: 2, songsAdded: 2, songsSkipped: 1 }))
+    const songs = store.queryPlaylistSongs(2)
+    assert.deepEqual(songs.map((item) => [item.id, item.hash, item.title]),
+      [[0, 'ABCD', '第一首'], [0, 'EFAB', '第二首']])
+    const ids = db.prepare("SELECT song_id FROM songs WHERE source = 'kg'").all()
+    assert.equal(ids.length, 2)
+    assert.ok(ids.every(({ song_id }) => song_id < 0 && Number.isSafeInteger(song_id)))
+    assert.equal(store.isFavorite(songs[0]), true)
+    assert.equal(store.isFavorite(songs[1]), true)
+    store.removeFavorite(songs[0])
+    assert.equal(store.isFavorite(songs[1]), true)
+    assert.deepEqual(store.queryPlaylistSongs(2).map((item) => item.hash), ['EFAB'])
+  })
+  check('v9 迁移保留原曲目、歌单顺序、标签、重定向和播放记录', () => {
+    const legacyDb = new Database(':memory:')
+    try {
+      legacyDb.exec(`
+        PRAGMA user_version = 9;
+        CREATE TABLE songs (song_id INTEGER, source TEXT, song_json TEXT, PRIMARY KEY(song_id, source));
+        CREATE TABLE playlist_songs (playlist_id INTEGER, song_id INTEGER, source TEXT,
+          added_at INTEGER, position INTEGER, PRIMARY KEY(playlist_id, song_id, source));
+        CREATE TABLE song_redirects (song_id INTEGER, source TEXT, target_song_json TEXT,
+          created_at INTEGER, PRIMARY KEY(song_id, source));
+        CREATE TABLE song_metadata (song_id INTEGER, source TEXT, tags_json TEXT,
+          updated_at INTEGER, PRIMARY KEY(song_id, source));
+        CREATE TABLE play_events (id INTEGER PRIMARY KEY, song_id INTEGER, source TEXT);
+        CREATE TABLE recommendation_cache (cache_key TEXT);
+        INSERT INTO playlist_songs VALUES (1, 0, 'kg', 300, 12), (2, 0, 'kg', 400, 7);
+        INSERT INTO song_redirects VALUES (0, 'kg', '{"id":10,"type":"wy"}', 500);
+        INSERT INTO song_metadata VALUES (0, 'kg', '["fixture"]', 600);
+        INSERT INTO play_events VALUES (1, 0, 'kg'), (2, 0, 'wy');
+        INSERT INTO recommendation_cache VALUES ('old-cache');
+      `)
+      const item = { id: 0, type: 'kg', hash: 'ABC123', title: 'legacy' }
+      const id = getMusicItemStorageId(item)
+      const payload = JSON.stringify(item)
+      legacyDb.prepare("INSERT INTO songs VALUES (0, 'kg', ?), (0, 'wy', '{}')").run(payload)
+      legacyDb.exec(`
+        CREATE TRIGGER migration_failure BEFORE UPDATE ON play_events BEGIN
+          SELECT RAISE(ABORT, 'fixture failure');
+        END;
+      `)
+      assert.throws(() => migrateZeroIdKugouSong(legacyDb), /fixture failure/)
+      assert.equal(legacyDb.prepare("SELECT song_id FROM songs WHERE source = 'kg'").pluck().get(), 0)
+      assert.equal(legacyDb.prepare("SELECT count(*) FROM recommendation_cache").pluck().get(), 1)
+      legacyDb.exec('DROP TRIGGER migration_failure')
+      migrateZeroIdKugouSong(legacyDb)
+      assert.equal(legacyDb.pragma('user_version', { simple: true }), 9)
+      const equals = (select, expected) => assert.deepEqual(legacyDb.prepare(select).raw().all(), expected)
+      equals('SELECT * FROM songs ORDER BY source', [[id, 'kg', payload], [0, 'wy', '{}']])
+      equals('SELECT * FROM playlist_songs ORDER BY playlist_id', [[1, id, 'kg', 300, 12], [2, id, 'kg', 400, 7]])
+      equals('SELECT * FROM song_redirects', [[id, 'kg', '{"id":10,"type":"wy"}', 500]])
+      equals('SELECT * FROM song_metadata', [[id, 'kg', '["fixture"]', 600]])
+      equals('SELECT * FROM play_events ORDER BY id', [[1, id, 'kg'], [2, 0, 'wy']])
+      equals('SELECT * FROM recommendation_cache', [])
+      const afterMigration = legacyDb.prepare('SELECT total_changes()').pluck().get()
+      migrateZeroIdKugouSong(legacyDb)
+      assert.equal(legacyDb.prepare('SELECT total_changes()').pluck().get(), afterMigration)
+    } finally {
+      legacyDb.close()
+    }
   })
   check('自建歌单仍创建独立列表并保持输入顺序', () => {
     reset()
