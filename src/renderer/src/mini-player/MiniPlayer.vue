@@ -69,13 +69,17 @@ const showFavorite = computed(() => playerSettings.value?.miniPlayerShowFavorite
 const showOpenMain = computed(() => playerSettings.value?.miniPlayerShowOpenMain !== false)
 const hoverFade = computed(() => playerSettings.value?.miniPlayerHoverFade === true)
 const pauseFade = computed(() => playerSettings.value?.miniPlayerPauseFade === true)
-/** 悬停/暂停淡出是否生效：锁定穿透时无法用悬停「点亮」回来，故不淡出 */
-const dimmed = computed(() => {
-  if (locked.value) return false
-  if (hoverFade.value && !hovered.value) return true
-  if (pauseFade.value && !state.value.playing && state.value.hasTrack && !hovered.value) return true
-  return false
-})
+/** 暂停时淡出（与桌面歌词「暂停时淡出」同语义）：有曲目且未在播放时生效。 */
+const pauseFadeActive = computed(
+  () => pauseFade.value && state.value.hasTrack && !state.value.playing
+)
+/**
+ * 暂停时淡出：淡到几乎不可见；鼠标移入未锁定窗口可临时显示（回到 1）。
+ * 锁定穿透时窗口不接收真实悬停（forward 的 mousemove 不可信），保持淡出。
+ */
+const pauseFaded = computed(() => pauseFadeActive.value && (locked.value || !hovered.value))
+/** 鼠标划过时淡出：非暂停淡出时，指针不在窗口上才变暗。 */
+const dimmed = computed(() => !locked.value && !pauseFaded.value && hoverFade.value && !hovered.value)
 const displayTime = computed(() => (dragTime === null ? state.value.currentTime : dragTime))
 const progress = computed(() =>
   state.value.duration > 0 ? Math.min(100, (displayTime.value / state.value.duration) * 100) : 0
@@ -235,7 +239,7 @@ onUnmounted(() => {
   <main
     class="mini-player"
     :data-aurora="auroraMode"
-    :class="{ locked, dimmed: dimmed && !dragging, hovered }"
+    :class="{ locked, 'pause-faded': pauseFaded, dimmed: dimmed && !dragging, hovered }"
     :style="miniPlayerStyle"
     @pointerenter="hovered = true"
     @pointerleave="hovered = false"
@@ -430,6 +434,14 @@ onUnmounted(() => {
 
 .mini-player.dimmed:hover {
   opacity: 0.94;
+}
+
+.mini-player.pause-faded {
+  opacity: 0.04;
+}
+
+.mini-player.pause-faded:not(.locked):hover {
+  opacity: 1;
 }
 
 .mini-player.locked {

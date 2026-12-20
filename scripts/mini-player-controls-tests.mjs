@@ -108,6 +108,9 @@ await check('渲染层接线：MiniPlayer.vue 控件、桥接字段、useMediaSe
     'dimmed',
     'miniPlayerHoverFade',
     'miniPlayerPauseFade',
+    'pauseFadeActive',
+    'pauseFaded',
+    'pause-faded',
     'miniPlayerShowLyric',
     'miniPlayerShowProgress',
     'miniPlayerShowVolume',
@@ -167,6 +170,13 @@ await check('设置页面板：SettingMiniPlayer.vue 覆盖全部新选项；Set
     assert.ok(mini.includes(token), 'SettingMiniPlayer.vue 缺少 ' + token)
   }
   const play = read('src/renderer/src/views/settings/SettingPlay.vue')
+  assert.ok(mini.includes('label="暂停时淡出"'), 'SettingMiniPlayer.vue 的暂停选项文案应为「暂停时淡出」')
+  assert.ok(mini.includes('鼠标移入未锁定窗口可临时显示。'), 'SettingMiniPlayer.vue 应说明鼠标移入未锁定窗口可临时显示')
+  // 暂停淡出与桌面歌词同语义：暂停→几乎不可见（0.04），未锁定悬停恢复 1；锁定穿透时保持淡出
+  const vue = read('src/renderer/src/mini-player/MiniPlayer.vue')
+  assert.match(vue, /\.mini-player\.pause-faded\s*\{\s*opacity:\s*0\.04;/)
+  assert.match(vue, /\.mini-player\.pause-faded:not\(\.locked\):hover\s*\{\s*opacity:\s*1;/)
+  assert.match(vue, /const pauseFaded = computed\(\(\) => pauseFadeActive\.value && \(locked\.value \|\| !hovered\.value\)\)/)
   for (const token of [
     'id="play_automix"',
     'id="setting_mix_mode"',

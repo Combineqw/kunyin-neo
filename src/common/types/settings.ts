@@ -203,7 +203,7 @@ export interface AppSettings {
     miniPlayerFullscreenHide: boolean
     /** 迷你播放器鼠标悬停时淡出，仅保留播放控制（默认 false） */
     miniPlayerHoverFade: boolean
-    /** 暂停播放时淡化迷你播放器（默认 false） */
+    /** 暂停播放时淡出迷你播放器（鼠标移入未锁定窗口可临时显示，默认 false） */
     miniPlayerPauseFade: boolean
     /** 迷你播放器内显示一行当前歌词（默认 true） */
     miniPlayerShowLyric: boolean

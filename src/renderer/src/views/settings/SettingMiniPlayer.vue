@@ -180,10 +180,10 @@ onUnmounted(clearPreview)
         <BaseCheckbox
           id="setting_mini_player_pause_fade"
           :model-value="settings.player.miniPlayerPauseFade"
-          label="暂停时淡化"
+          label="暂停时淡出"
           @update:model-value="update({ miniPlayerPauseFade: $event === true })"
         />
-        <small>暂停且鼠标未移入时降低不透明度，播放时自动恢复。</small>
+        <small>鼠标移入未锁定窗口可临时显示。</small>
       </div>
     </div>
     <div class="setting-row gap-top">
