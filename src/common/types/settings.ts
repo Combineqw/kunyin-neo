@@ -191,6 +191,32 @@ export interface AppSettings {
     /** 迷你播放器窗口左上角位置（null 表示默认右下角） */
     miniPlayerX: number | null
     miniPlayerY: number | null
+    /** 迷你播放器窗口圆角半径（px，0..24，默认 17） */
+    miniPlayerRadius: number
+    /** 迷你播放器窗口置顶（默认 true） */
+    miniPlayerAlwaysOnTop: boolean
+    /** 迷你播放器在任务栏显示（默认 false，skipTaskbar） */
+    miniPlayerShowTaskbar: boolean
+    /** 迷你播放器锁定并允许鼠标点击穿透（默认 false） */
+    miniPlayerLocked: boolean
+    /** 主窗口全屏时隐藏迷你播放器（默认 true） */
+    miniPlayerFullscreenHide: boolean
+    /** 迷你播放器鼠标悬停时淡出，仅保留播放控制（默认 false） */
+    miniPlayerHoverFade: boolean
+    /** 暂停播放时淡化迷你播放器（默认 false） */
+    miniPlayerPauseFade: boolean
+    /** 迷你播放器内显示一行当前歌词（默认 true） */
+    miniPlayerShowLyric: boolean
+    /** 迷你播放器内显示进度条并可拖动（默认 true） */
+    miniPlayerShowProgress: boolean
+    /** 迷你播放器内显示音量/静音按钮（默认 false） */
+    miniPlayerShowVolume: boolean
+    /** 迷你播放器内显示播放模式按钮（默认 true） */
+    miniPlayerShowPlayMode: boolean
+    /** 迷你播放器内显示收藏按钮（默认 true） */
+    miniPlayerShowFavorite: boolean
+    /** 迷你播放器显示「返回主窗口」按钮（默认 true） */
+    miniPlayerShowOpenMain: boolean
     dailyRecommendationEnabled: boolean
     heartbeatEnabled: boolean
     recommendationMaxPerArtist: number
@@ -451,6 +477,19 @@ export const DEFAULT_SETTINGS: AppSettings = {
     miniPlayerAurora: 'flow',
     miniPlayerX: null,
     miniPlayerY: null,
+    miniPlayerRadius: 17,
+    miniPlayerAlwaysOnTop: true,
+    miniPlayerShowTaskbar: false,
+    miniPlayerLocked: false,
+    miniPlayerFullscreenHide: true,
+    miniPlayerHoverFade: false,
+    miniPlayerPauseFade: false,
+    miniPlayerShowLyric: true,
+    miniPlayerShowProgress: true,
+    miniPlayerShowVolume: false,
+    miniPlayerShowPlayMode: true,
+    miniPlayerShowFavorite: true,
+    miniPlayerShowOpenMain: true,
     dailyRecommendationEnabled: true,
     heartbeatEnabled: true,
     recommendationMaxPerArtist: 2,

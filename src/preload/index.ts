@@ -242,7 +242,11 @@ const api: WindowApi = {
   },
   media: {
     onCommand: (cb) => {
-      const listener = (_e: Electron.IpcRendererEvent, cmd: MediaCommand): void => cb(cmd)
+      const listener = (
+        _e: Electron.IpcRendererEvent,
+        cmd: MediaCommand,
+        payload?: number
+      ): void => cb(cmd, payload)
       ipcRenderer.on(IpcChannels.MEDIA_COMMAND, listener)
       return () => {
         ipcRenderer.off(IpcChannels.MEDIA_COMMAND, listener)
@@ -304,8 +308,8 @@ const api: WindowApi = {
     setLock: (locked) => ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_SET_LOCK, locked),
     resize: (phase, deltaX, deltaY) =>
       ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_RESIZE, phase, deltaX, deltaY),
-    command: (command: MiniPlayerCommand) =>
-      ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_COMMAND, command)
+    command: (command: MiniPlayerCommand, payload?: number) =>
+      ipcRenderer.send(IpcChannels.DESKTOP_LYRIC_COMMAND, command, payload)
   },
   miniPlayer: {
     toggle: (enabled) => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_TOGGLE, enabled),
@@ -319,15 +323,16 @@ const api: WindowApi = {
         ipcRenderer.off(IpcChannels.MINI_PLAYER_STATE, listener)
       }
     },
-    command: (command: MiniPlayerCommand) =>
-      ipcRenderer.send(IpcChannels.MINI_PLAYER_COMMAND, command),
+    command: (command: MiniPlayerCommand, payload?: number) =>
+      ipcRenderer.send(IpcChannels.MINI_PLAYER_COMMAND, command, payload),
     previewOpacity: (opacity) => ipcRenderer.send(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, opacity),
     onPreviewOpacity: (cb) => {
       const listener = (_event: Electron.IpcRendererEvent, value: number | null): void => cb(value)
       ipcRenderer.on(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, listener)
       return () => ipcRenderer.off(IpcChannels.MINI_PLAYER_PREVIEW_OPACITY, listener)
     },
-    resetPosition: () => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_RESET_POSITION)
+    resetPosition: () => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_RESET_POSITION),
+    getState: () => ipcRenderer.invoke(IpcChannels.MINI_PLAYER_GET_STATE)
   },
   download: {
     add: (input) =>

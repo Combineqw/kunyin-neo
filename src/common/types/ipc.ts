@@ -243,6 +243,7 @@ export const IpcChannels = {
   MINI_PLAYER_COMMAND: 'miniPlayer:command', // 迷你窗口 → 主 → 主窗口：控制播放
   MINI_PLAYER_PREVIEW_OPACITY: 'miniPlayer:previewOpacity',
   MINI_PLAYER_RESET_POSITION: 'miniPlayer:resetPosition',
+  MINI_PLAYER_GET_STATE: 'miniPlayer:getState', // 迷你窗口 → 主：加载时拉取最新快照
 
   // 下载
   DOWNLOAD_ADD: 'download:add',
@@ -368,7 +369,17 @@ export interface PlayEventPayload {
 }
 
 /** 系统媒体命令（全局媒体键 / 托盘 → 渲染层播放器） */
-export type MediaCommand = 'playpause' | 'next' | 'prev'
+export type MediaCommand =
+  | 'playpause'
+  | 'next'
+  | 'prev'
+  | 'favorite'
+  | 'playmode'
+  | 'volumedown'
+  | 'volumeup'
+  | 'volume'
+  | 'seek'
+  | 'togglemute'
 
 /** 歌单内排序字段（LX 排序歌曲） */
 export type PlaylistSortField = 'title' | 'artist' | 'album' | 'duration' | 'source'
@@ -412,6 +423,12 @@ export interface DesktopLyricState {
   liked?: boolean
   /** 当前曲目对象，供收藏操作复用现有 library IPC。 */
   item?: MusicItem | null
+  /** 当前播放模式（合并迷你播放器条展示与切换用）。 */
+  playMode?: MiniPlayerPlayMode
+  /** 逻辑音量 0..1 */
+  volume?: number
+  /** 是否静音 */
+  muted?: boolean
 }
 
 /** 迷你播放器状态（主窗口 → 迷你窗口，经主进程转发） */
@@ -429,10 +446,31 @@ export interface MiniPlayerState {
   /** 曲目总时长（毫秒） */
   duration: number
   playing: boolean
+  /** 当前生效的播放模式（可选：旧版主窗口不推送时按 listLoop 处理） */
+  playMode?: MiniPlayerPlayMode
+  /** 逻辑音量 0..1 */
+  volume?: number
+  /** 是否静音 */
+  muted?: boolean
+  /** 当前一行歌词（无歌词时为空串） */
+  lyricLine?: string
 }
 
+/** 播放模式快照（迷你播放器与桌面歌词合并条展示/切换播放模式用） */
+export type MiniPlayerPlayMode = 'order' | 'listLoop' | 'singleLoop' | 'random' | 'heartbeat'
 /** 迷你播放器控制命令（迷你窗口回投主窗口播放器） */
-export type MiniPlayerCommand = 'playpause' | 'next' | 'prev'
+export type MiniPlayerCommand =
+  | 'playpause'
+  | 'next'
+  | 'prev'
+  | 'favorite'
+  | 'playmode'
+  | 'volumedown'
+  | 'volumeup'
+  | 'volume'
+  | 'seek'
+  | 'togglemute'
+  | 'openmain'
 
 /** LX 同步状态（主 → 渲染） */
 export type SyncStatusValue = 'idle' | 'connecting' | 'syncing' | 'connected' | 'failed'
@@ -851,7 +889,7 @@ export interface WindowApi {
   /** 系统媒体控制（接收主进程的全局媒体键/托盘命令） */
   media: {
     /** 订阅播放命令（playpause/next/prev），返回取消订阅 */
-    onCommand(cb: (cmd: MediaCommand) => void): Unsubscribe
+    onCommand(cb: (cmd: MediaCommand, payload?: number) => void): Unsubscribe
     /** 推送播放状态给主进程（更新任务栏缩略图工具栏的播放/暂停按钮） */
     setState(playing: boolean): void
     setVolume(volume: number, muted: boolean): void
@@ -906,7 +944,8 @@ export interface WindowApi {
     /** 悬浮窗设置锁定（点击穿透）（歌词窗口用） */
     setLock(locked: boolean): void
     resize?(phase: 'start' | 'move' | 'end', deltaX: number, deltaY: number): void
-    command(command: MiniPlayerCommand): void
+    /** 合并条控制命令；payload 仅 volume(0..1) 使用 */
+    command(command: MiniPlayerCommand, payload?: number): void
   }
 
   /** 迷你播放器悬浮窗 */
@@ -919,11 +958,15 @@ export interface WindowApi {
     onState(cb: (state: MiniPlayerState) => void): Unsubscribe
     isVisible?(): Promise<boolean>
     onVisibility?(cb: (visible: boolean) => void): Unsubscribe
-    /** 悬浮窗将播放控制回投主窗口 */
-    command(command: MiniPlayerCommand): void
+    /** 悬浮窗将播放控制回投主窗口；payload 仅 seek(ms)/volume(0..1) 使用 */
+    command(command: MiniPlayerCommand, payload?: number): void
     previewOpacity?(opacity: number | null): void
     onPreviewOpacity?(cb: (opacity: number | null) => void): Unsubscribe
     resetPosition?(): Promise<void>
+    /** 迷你窗口加载时主动拉一次最新快照（避免 ready 前丢失的推送） */
+    getState?(): Promise<MiniPlayerState | null>
+    /** 迷你窗口请求回到主窗口（命令 'openmain' 的进程内快捷路径，可缺省） */
+    openMain?(): void
   }
 
   /** 下载队列 */

@@ -125,7 +125,8 @@ const stubs = new Map([
   ],
   [
     'm97:network',
-    `export function requestJson(...args){const s=globalThis.__m97Sources;s.backendCalls++;return s.backend(...args);}`
+    `export function requestJson(...args){const s=globalThis.__m97Sources;s.backendCalls++;return s.backend(...args);}
+     export async function appApiPostJson(path, payload, options){const s=globalThis.__m97Sources;s.backendCalls++;const r=await s.backend('https://c.wwwweb.top'+path,{body:payload,options});return r;}`
   ],
   [
     'm97:provider',
@@ -173,6 +174,7 @@ const hooks = registerHooks({
         ['../sources', 'm97:sources'],
         ['../cache/urlCache', 'm97:cache'],
         ['../net/request', 'm97:network'],
+        ['../net/appApi', 'm97:network'],
         ['./index', 'm97:provider'],
         ['../auth/manager', 'm97:auth'],
         ['../native/bridge-runtime.js', 'm97:parse-bridge']

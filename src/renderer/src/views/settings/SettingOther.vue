@@ -190,8 +190,12 @@ async function clearCache(kind: CacheKind): Promise<void> {
       <p class="p">
         当前状态：
         <span class="auth-status" :class="{ ok: authState.isValid }">
-          {{ authState.isValid ? '已激活' : '未激活' }}
+          {{ authState.isValid ? '已激活' : authState.authst ? '未激活（已保存卡密，尚未通过服务器校验）' : '未激活' }}
         </span>
+      </p>
+      <p v-if="authState.authst && !authState.isValid" class="hint">
+        卡密已保存在本机，但尚未通过服务器校验（校验成功前内建解析不会解锁完整曲库与音质）；也可以直接在「设置
+        → 音源」里启用自定义音源并设为当前。
       </p>
       <div class="gap-top auth-form">
         <input

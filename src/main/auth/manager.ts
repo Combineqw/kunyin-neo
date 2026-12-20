@@ -10,9 +10,14 @@ import type { AuthActivationResult, AuthState, CdkQueryResult } from '@common'
 import { requestRaw } from '../net/request'
 import { appDataPath } from '../core/paths'
 import { parseCdkQuery } from './cdkQuery'
+// 命名空间导入：测试桩（cdk-activation-tests 等）只导出 requestJson，不额外导出 appApi 时保持可链接
+import * as appApi from '../net/appApi'
 
-const CHECK_AUTH_URL = 'https://c.wwwweb.top/app/checkAuth'
+const CHECK_AUTH_PATH = '/app/checkAuth'
 const CDK_QUERY_URL = 'https://c.wwwweb.top/cdk/query'
+/** 服务端以 HTTP 401/403 拒绝（未带有效判定体）时的说明 */
+const SERVER_REJECTED_MESSAGE =
+  '卡密服务器返回异常（HTTP 403）：服务端拒绝了本次校验请求，请更新客户端或稍后重试'
 
 const state: AuthState = { authst: '', isValid: false, message: '' }
 let loaded = false
@@ -57,43 +62,63 @@ function ensureLoaded(): void {
 }
 
 async function callCheckAuth(authst: string): Promise<AuthCheck> {
-  const signal = AbortSignal.timeout(12_000)
   try {
-    const response = await requestRaw(CHECK_AUTH_URL, {
-      method: 'POST',
-      headers: { Accept: 'application/json' },
-      body: { authst },
-      redirect: 'error',
-      signal
-    })
-    if (response.status === 429 || response.status >= 500) {
-      void response.body?.cancel().catch(() => {})
-      const reason = response.status === 429 ? '卡密验证请求过于频繁' : '卡密服务器暂时不可用'
-      return { status: 'unavailable', message: `${reason}（HTTP ${response.status}），请稍后重试` }
-    }
-
-    const body = (await response.json()) as { valid?: unknown; message?: unknown } | null
+    // /app/* 已强制走私有协议加密信封（握手 + 会话封包），明文 POST 会被网关拒绝为 403 空响应；
+    // appApiPostJson 负责握手/封包/解包，非 2xx 时抛带 status 的 AppApiError。
+    const body = await appApi.appApiPostJson<{ valid?: unknown; message?: unknown } | null>(
+      CHECK_AUTH_PATH,
+      { authst },
+      { signal: AbortSignal.timeout(12_000) }
+    )
     const message =
       typeof body?.message === 'string'
         ? body.message.replaceAll(authst, '[卡密]').trim().slice(0, 160)
         : ''
-    if (response.ok && body?.valid === true) {
-      return { status: 'accepted', message: message || '卡密激活成功' }
-    }
-    if (body?.valid === false && (response.ok || response.status >= 400)) {
+    if (body?.valid === true) return { status: 'accepted', message: message || '卡密激活成功' }
+    if (body?.valid === false) {
       return { status: 'rejected', message: message || '卡密校验未通过' }
     }
-    return {
-      status: 'unavailable',
-      message: `卡密服务器返回异常（HTTP ${response.status}），请稍后重试`
-    }
+    return { status: 'unavailable', message: '卡密服务器返回异常，请稍后重试' }
   } catch (error) {
-    const message = signal.aborted
-      ? '卡密验证超时，请稍后重试'
-      : error instanceof SyntaxError
-        ? '卡密服务器返回的格式异常，请稍后重试'
-        : '无法连接卡密服务器，请检查网络或代理后重试'
-    return { status: 'unavailable', message }
+    const status =
+      typeof (error as { status?: unknown } | null)?.status === 'number'
+        ? (error as { status: number }).status
+        : undefined
+    // 非 2xx 但响应体带了明确的判负结论（如 HTTP 403 + {valid:false,message}）：仍按校验未通过处理
+    const errorBody = (error as { body?: unknown } | null)?.body
+    if (errorBody && typeof errorBody === 'object' && !Array.isArray(errorBody)) {
+      const record = errorBody as { valid?: unknown; message?: unknown }
+      if (status !== undefined && record.valid === false) {
+        const detail =
+          typeof record.message === 'string'
+            ? record.message.replaceAll(authst, '[卡密]').trim().slice(0, 160)
+            : ''
+        return { status: 'rejected', message: detail || '卡密校验未通过' }
+      }
+    }
+    if (status === 401 || status === 403) return { status: 'unavailable', message: SERVER_REJECTED_MESSAGE }
+    if (status === 429) {
+      return { status: 'unavailable', message: `卡密验证请求过于频繁（HTTP ${status}），请稍后重试` }
+    }
+    if (status !== undefined && status >= 500) {
+      return { status: 'unavailable', message: `卡密服务器暂时不可用（HTTP ${status}），请稍后重试` }
+    }
+    if (status !== undefined) {
+      return { status: 'unavailable', message: `卡密服务器返回异常（HTTP ${status}），请稍后重试` }
+    }
+    const name = error instanceof Error ? error.name : ''
+    const detail = error instanceof Error ? error.message : ''
+    if (name === 'TimeoutError' || name === 'AbortError' || /timeout|aborted/i.test(detail)) {
+      return { status: 'unavailable', message: '卡密验证超时，请稍后重试' }
+    }
+    if (error instanceof appApi.AppApiError || name === 'AppApiError') {
+      // 握手失败/验签失败/服务端未回加密信封：协议层错误，不是网络连通问题
+      if (detail.includes('安全会话建立失败')) {
+        return { status: 'unavailable', message: '无法连接卡密服务器，请检查网络或代理后重试' }
+      }
+      return { status: 'unavailable', message: `卡密校验通道异常：${detail || '请稍后重试'}` }
+    }
+    return { status: 'unavailable', message: '无法连接卡密服务器，请检查网络或代理后重试' }
   }
 }
 
@@ -132,18 +157,29 @@ export async function queryCdkInfo(): Promise<CdkQueryResult> {
   try {
     const response = await requestRaw(CDK_QUERY_URL, {
       method: 'POST',
+      headers: { Accept: 'application/json' },
       body: { key },
       redirect: 'error',
       signal: AbortSignal.timeout(12_000)
     })
-    const result = parseCdkQuery(response.status, await response.json())
+    if (response.status === 429 || response.status >= 500) {
+      void response.body?.cancel().catch(() => {})
+      const result = parseCdkQuery(response.status, null)
+      if (currentAuthst() !== key) return { ok: false, message: '卡密已变更，请重新查询' }
+      return result
+    }
+    const raw = await response.text().catch(() => '')
+    let body: unknown = null
+    try {
+      body = raw ? JSON.parse(raw) : null
+    } catch {
+      body = null
+    }
+    const result = parseCdkQuery(response.status, body)
     if (currentAuthst() !== key) return { ok: false, message: '卡密已变更，请重新查询' }
     return result
-  } catch (error) {
-    return {
-      ok: false,
-      message: error instanceof SyntaxError ? '服务器返回异常，请稍后重试' : '网络错误，请稍后重试'
-    }
+  } catch {
+    return { ok: false, message: '网络错误，请稍后重试' }
   }
 }
 
@@ -175,14 +211,15 @@ export async function validateAndSave(authst: string): Promise<AuthActivationRes
   return { ok: true, state: getAuthState(), message }
 }
 
-/** 启动时若本地有卡密则静默校验一次 */
+/** 启动时若本地有卡密则静默校验一次；服务器不可达（unavailable）不代表卡密失效，保留上次已确认的激活状态 */
 export async function checkOnStartup(): Promise<void> {
   ensureLoaded()
   if (!state.authst) return
   const version = activationVersion
   const { status, message } = await callCheckAuth(state.authst)
   if (version !== activationVersion) return
-  if (status !== 'unavailable') setMediaAuthState(state.authst, status === 'accepted')
+  if (status === 'accepted') setMediaAuthState(state.authst, true)
+  else if (status === 'rejected') setMediaAuthState(state.authst, false)
   state.message = status === 'accepted' ? '' : message
 }
 

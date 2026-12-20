@@ -135,6 +135,22 @@ export function normalizeSettings(
     10,
     100
   )
+  player.miniPlayerRadius = Math.round(
+    clampSetting(player.miniPlayerRadius, DEFAULT_SETTINGS.player.miniPlayerRadius, 0, 24)
+  )
+  // 迷你播放器窗口行为与可见控件：布尔项缺省走默认值（旧配置自动补齐）
+  player.miniPlayerAlwaysOnTop = player.miniPlayerAlwaysOnTop !== false
+  player.miniPlayerShowTaskbar = player.miniPlayerShowTaskbar === true
+  player.miniPlayerLocked = player.miniPlayerLocked === true
+  player.miniPlayerFullscreenHide = player.miniPlayerFullscreenHide !== false
+  player.miniPlayerHoverFade = player.miniPlayerHoverFade === true
+  player.miniPlayerPauseFade = player.miniPlayerPauseFade === true
+  player.miniPlayerShowLyric = player.miniPlayerShowLyric !== false
+  player.miniPlayerShowProgress = player.miniPlayerShowProgress !== false
+  player.miniPlayerShowVolume = player.miniPlayerShowVolume === true
+  player.miniPlayerShowPlayMode = player.miniPlayerShowPlayMode !== false
+  player.miniPlayerShowFavorite = player.miniPlayerShowFavorite !== false
+  player.miniPlayerShowOpenMain = player.miniPlayerShowOpenMain !== false
   player.volume = clampSetting(player.volume, DEFAULT_SETTINGS.player.volume, 0, 1)
   const hasWetPercent = typeof (rawPlayer ?? player).irsWetPercent === 'number'
   const legacyDry = clampSetting(

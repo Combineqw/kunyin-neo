@@ -4,6 +4,27 @@
 
 > 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库可复现的根提交为 `c856e56`（`git rev-list --count --all` 的数值随后续提交增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
 
+## 2026-12-20 · 工作区 · 迷你播放器控件扩充与「设置 → 播放 · 无缝接曲」入口
+
+- 用户反馈迷你播放器（含桌面歌词的「歌词与迷你播放器」合并条）可调功能太少，并询问无缝接曲在哪开；此前 M108 的 mixMode 等仅存在于设置字段，无任何界面入口。
+- 设置模型新增 13 项迷你播放器字段（圆角/置顶/任务栏/锁定穿透/全屏隐藏/悬停淡出/暂停淡化/进度条/歌词行/音量/播放模式/收藏/回到主窗口开关）；主进程 `modules/mini-player/protocol.ts` 白名单命令分发（含 volume/seek 负载校验）、`window.ts` 置顶刷新/任务栏/穿透/全屏隐藏/位置夹取、新通道 `miniPlayer:getState`。
+- `MiniPlayer.vue` 重写：两行控件、底部可拖动进度条（松手才 seek）、音量按钮悬停展开窗口内音量浮条 + 静音、播放模式循环、当前歌词行（`utils/lrcLine.ts` + `useMiniPlayerBridge` 按曲拉取）、封面/按钮回到主窗口、圆角与悬停/暂停淡化；`useMediaSession`/player store 新增 `setPlayMode`/`cyclePlayModeFromUi`；桌面歌词合并条新增播放模式与音量控件。
+- **顺带修复**：迷你窗与桌面歌词合并条「收藏」按钮因把 Vue 响应式 Proxy 直接经 contextBridge 传递抛 `An object could not be cloned` 而完全无效——JSON 纯化后实机验证生效。
+- **「设置 → 播放」新增「无缝接曲」区**：实时显示当前是否为 Rust 原生输出（可用/不生效提示）、过渡模式（关闭/仅无缝衔接/智能过渡 AutoMix）、最大过渡时长、允许温和变速 ±6%、ReplayGain/响度平衡；跨 Off 边界切换时原位重载当前曲目，仅 autoMix⇄gaplessOnly 走引擎热更新。
+- `SettingMiniPlayer.vue` 重写：窗口行为 6 项、外观（极光/不透明度/圆角）、小窗控件 6 开关、重置位置与全部默认值。
+- 测试：新增 `scripts/mini-player-controls-tests.mjs`（`test:mini-player`，7/7）；NC-178；m35/m51/m4/renderer-player-state/renderer-heartbeat-intent 均通过；CDP 实机点测（隔离 profile，dev out）验证无缝切歌、模式循环、进度拖动、收藏、音量/静音、回到主窗口与设置页 AutoMix 下拉选择写回。
+- 安装包：`dist/kunyin-desktop-1.2.0-alpha.11-setup.exe`（120,146,298 B，sha256 `55c05403b594b6f43a8e046e42b088e8d93cab7c958b57515494b202332c0483`，`latest.yml` 1.2.0-alpha.11）；打包产物隔离 profile 冒烟通过；`npm run verify` exit 0。
+- 边界：无缝接曲仍只在 Rust 原生输出链路生效（本地曲目始终原生；在线曲目需开启「试用 Rust 在线音频输出」并关闭淡入淡出/均衡器/SRS/IRS/ReplayGain，默认在线 Chromium 兼容输出不参与过渡）；未重建安装包、未提交。
+
+## 2026-12-20 · 1.2.0-alpha.10（修复版）· M109-0 恢复在线卡密校验与内建取链（/app/* 加密信封）
+
+- 现象：播放「刀剑如梦」提示「获取播放地址失败」；卡密面板「未激活」并提示「卡密服务器返回的格式异常」。根因：服务端已强制 /app/* 走私有协议加密信封，明文 POST 被网关回 HTTP 403 空响应；主仓缺私有协议客户端，旧代码把 403 空体当成 JSON 解析异常/取链 null。
+- 回迁 1.1.2 的原生协议模块 `resources/native/kunyin_proto-win32-x64.node`（sha256 `d7657b2fed63357b63778e84c70104a0f51342034d7de27cc770f588673106f9`），新增 `src/main/net/appApiEngine.ts`（单飞握手、时钟校准、needHandshake 重握手、封包/解包、明文降级）与 `src/main/net/appApi.ts`（原生加载、init、Electron 传输）；`request.ts` 增 `requestBufferWithMeta`/`timeoutBody`/Uint8Array body。
+- 卡密校验（`auth/manager.ts`）、内建取链（`providers/getUrl.ts`）、Apple Music（`providers/am/api.ts`）、QQ 音乐云搜索（`providers/qqc/index.ts`）改走加密信封；取链先拦截后端在未激活时返回的推广音频（cdn-img.gitcode.com）并给出明确原因；`main/index.ts` 启动时 `initAppApiClient()`；`electron-builder.yml` 四处 files + asarUnpack 纳入 `resources/native`；卡密面板补充「已保存未校验」说明。版本 1.2.0-alpha.10。
+- 验证：新增 `scripts/m109-app-api-envelope-tests.mjs`（`test:m109`，13/13）；NC-177；cdk-activation/cdk-query 8/8、apple-music-provider 13/13、m97 22/22；真实 Electron 主进程探针：`[appApi] 私有协议客户端：已启用原生加密信封`，`auth.validate('0000-invalid-probe')` → `卡密不存在`，qqc 搜索「刀剑如梦」返回真实条目。
+- 修复版安装包：`dist/kunyin-desktop-1.2.0-alpha.10-setup.exe`（120,138,237 B，sha256 `11f2f89daec3a96b8c9e79fe3f6da9d8c57434c9a3ef4a58af1db95af8a14b65`）；打包产物隔离 profile 实机点测：日志「[appApi] 私有协议客户端：已启用原生加密信封」，`auth.validate('0000-invalid-probe')` → `卡密不存在`，qqc 搜索「刀剑如梦」3 条，kg 占位 hash 取链返回推广音频拦截原因；`npm run verify` exit 0。
+- 边界：卡密是否有效/是否已激活仍由服务端判定；未使用也不会使用用户真实卡密做探测；未重建即未生效——需以本版本重新打包安装。
+
 ## 2026-12-19 · 工作区 · M108 AutoMix：双轨真 Gapless 与离线智能过渡（未提交）
 
 - 新 crate `aurora-mix`（纯 Rust，`rustfft 6.4.1` 本地缓存已有）：25 s 尾/头窗口离线分析（RMS 包络、onset、BPM+置信度、beat grid、人声活跃度启发式、K 加权 LUFS 估计）与四档路由——Gapless（同专辑连续曲目或能量连续）、SilenceTrim（-50 dBFS 静音裁切 + 5–15 ms 微淡出）、Crossfade（等功率 sin/cos、能量包络选点）、BeatAlign（拍点/乐句/低人声窗口对齐，±6% 内温和变速并恢复 1.0x，Bass-Swap 400 Hz）；ReplayGain 标签优先、缺失用 LUFS 估计做响度平衡。

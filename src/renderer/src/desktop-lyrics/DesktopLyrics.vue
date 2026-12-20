@@ -26,6 +26,21 @@ const currentTime = ref(0)
 const duration = ref(0)
 const liked = ref(false)
 const item = ref<DesktopLyricState['item']>(null)
+const playMode = ref<DesktopLyricState['playMode']>('listLoop')
+const volume = ref(1)
+const muted = ref(false)
+const volOpen = ref(false)
+const playModeMeta: Record<string, { icon: string; label: string }> = {
+  order: { icon: 'sort', label: '顺序播放' },
+  listLoop: { icon: 'repeat', label: '列表循环' },
+  singleLoop: { icon: 'repeat-one', label: '单曲循环' },
+  random: { icon: 'shuffle', label: '随机播放' },
+  heartbeat: { icon: 'heartbeat', label: '心动模式' }
+}
+const modeMeta = computed(() => playModeMeta[playMode.value ?? 'listLoop'] ?? playModeMeta.listLoop)
+const volumeIcon = computed(() =>
+  muted.value || volume.value <= 0.001 ? 'volume-mute' : volume.value < 0.5 ? 'volume-low' : 'volume'
+)
 
 let lastLyricKey: string | undefined
 let lastTime = 0
@@ -160,6 +175,9 @@ async function apply(state: DesktopLyricState): Promise<void> {
   cover.value = state.cover ?? ''
   duration.value = state.duration ?? 0
   liked.value = state.liked ?? false
+  playMode.value = state.playMode ?? 'listLoop'
+  volume.value = typeof state.volume === 'number' ? state.volume : 1
+  muted.value = state.muted === true
   item.value = state.item ?? null
   const key = `${state.ttml ?? ''}\0${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
   if (key !== lastLyricKey) {
@@ -300,13 +318,32 @@ function toggleAlwaysOnTop(): void {
   updateLyrics({ desktopAlwaysOnTop: !lyricSettings.value?.desktopAlwaysOnTop })
 }
 
-function command(command: 'playpause' | 'prev' | 'next'): void {
-  window.api.desktopLyric.command(command)
+function command(
+  command: 'playpause' | 'prev' | 'next' | 'favorite' | 'playmode' | 'volume' | 'togglemute',
+  payload?: number
+): void {
+  // 无负载的三键/收藏/模式命令保持原调用形态；带数值负载（音量）才传第二个参数。
+  if (payload === undefined) window.api.desktopLyric.command(command)
+  else window.api.desktopLyric.command(command, payload)
+}
+
+function onVolumeInput(event: Event): void {
+  const value = Math.max(0, Math.min(1, Number((event.target as HTMLInputElement).value)))
+  if (!Number.isFinite(value)) return
+  volume.value = value
+}
+
+function onVolumeCommit(event: Event): void {
+  const value = Math.max(0, Math.min(1, Number((event.target as HTMLInputElement).value)))
+  if (!Number.isFinite(value)) return
+  volume.value = value
+  command('volume', value)
 }
 
 async function toggleFavorite(): Promise<void> {
   if (!item.value) return
-  liked.value = await window.api.library.toggleFavorite(item.value)
+  // ref 里的曲目是响应式 Proxy，先转普通对象再经 contextBridge 调收藏 IPC。
+  liked.value = await window.api.library.toggleFavorite(JSON.parse(JSON.stringify(item.value)))
 }
 
 function formatTime(value: number): string {
@@ -382,6 +419,34 @@ function formatTime(value: number): string {
         <span class="dl-track-time">{{ formatTime(currentTime) }} / {{ formatTime(duration) }}</span>
       </div>
       <div class="dl-track-actions">
+        <button class="dl-btn pressable" :title="modeMeta.label" :aria-label="modeMeta.label" @click="command('playmode')">
+          <AppIcon :name="modeMeta.icon" :size="15" />
+        </button>
+        <div class="dl-vol-wrap" @pointerenter="volOpen = true" @pointerleave="volOpen = false">
+          <button
+            class="dl-btn pressable"
+            :class="{ muted }"
+            :title="muted ? '取消静音' : '静音'"
+            :aria-label="muted ? '取消静音' : '静音'"
+            :aria-pressed="muted"
+            @click="command('togglemute')"
+          >
+            <AppIcon :name="volumeIcon" :size="15" />
+          </button>
+          <div v-if="volOpen" class="dl-vol-pop">
+            <input
+              class="dl-vol-input"
+              type="range"
+              min="0"
+              max="1"
+              step="0.01"
+              :value="volume"
+              aria-label="音量"
+              @input="onVolumeInput"
+              @change="onVolumeCommit"
+            />
+          </div>
+        </div>
         <button class="dl-btn pressable" title="收藏" aria-label="收藏" :disabled="!item" @click="toggleFavorite">
           <AppIcon :name="liked ? 'heart-filled' : 'heart'" :size="15" />
         </button>
@@ -752,5 +817,36 @@ function formatTime(value: number): string {
 .dl-root.motion-off :is(.dl-toolbar, .dl-btn, .dl-lyric, .dl-visualizer i),
 .dl-root.motion-off .dl-lyric :deep([data-role='line']) {
   transition: none;
+}
+
+.dl-vol-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  pointer-events: auto;
+}
+.dl-btn.muted {
+  color: #f0b25c;
+}
+.dl-vol-pop {
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  padding: 5px 8px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(17, 23, 25, 0.92);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.35);
+  z-index: 8;
+}
+.dl-vol-input {
+  width: 110px;
+  height: 14px;
+  margin: 0;
+  accent-color: var(--color-primary, #4daf7c);
+  cursor: pointer;
 }
 </style>

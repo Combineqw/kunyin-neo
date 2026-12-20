@@ -17,7 +17,7 @@ export function useDesktopLyricBridge(): void {
   const player = usePlayerStore()
   const settings = useSettingsStore()
   const library = useLibraryStore()
-  const { current, playing, currentTime, duration } = storeToRefs(player)
+  const { current, playing, currentTime, duration, playMode, volume, muted } = storeToRefs(player)
   const visible = useOverlayVisibility(window.api.desktopLyric)
   const active = computed(() => settings.settings.lyrics.desktopEnabled && visible.value)
 
@@ -54,7 +54,10 @@ export function useDesktopLyricBridge(): void {
       coverColors: coverColors.value,
       duration: duration.value,
       liked: !!c && library.isFavorite(c),
-      item: cachedItem
+      item: cachedItem,
+      playMode: playMode.value,
+      volume: volume.value,
+      muted: muted.value
     }
     window.api.desktopLyric.push(state)
   }
@@ -115,6 +118,9 @@ export function useDesktopLyricBridge(): void {
 
   watch(current, () => void loadLyric())
   watch(coverColors, push)
+  watch(playMode, push)
+  watch(volume, push)
+  watch(muted, push)
   watch(() => !!current.value && library.isFavorite(current.value), push)
   watch(duration, push)
   watch(playing, () => {

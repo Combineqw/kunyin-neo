@@ -9,6 +9,8 @@ electronLanguages:
 afterPack: scripts/afterPack.js
 asarUnpack:
   - node_modules/ffmpeg-static/ffmpeg*
+  # 私有协议（/app/* 加密信封）原生模块必须解包到 app.asar.unpacked，主进程用 createRequire 从磁盘加载
+  - resources/native/*.node
 # 打包后主进程以 process.resourcesPath/assets/icons 读取窗口、托盘与缩略图图标。
 # 因此不能只依赖 app 内的源码资源，需显式复制至安装目录的 resources/assets/icons。
 #
@@ -39,6 +41,9 @@ files:
   - 'out/**'
   - 'package.json'
   - 'node_modules/**'
+  # 私有协议（/app/* 加密信封）原生模块：随包进 app.asar 并由 electron-builder 自动 unpack 到 app.asar.unpacked/resources/native。
+  # 只放本平台二进制：win32-x64 的 kunyin_proto-win32-x64.node；mac/linux 构建无此文件时该规则自动跳过。
+  - 'resources/native/**'
   # better-sqlite3 瘦身：源码与本地 node-gyp 产物运行时都不加载（只用 prebuilds/ 下的 N-API 二进制）
   - '!node_modules/better-sqlite3/deps/**'
   - '!node_modules/better-sqlite3/src/**'
@@ -95,6 +100,7 @@ win:
     - 'out/**'
     - 'package.json'
     - 'node_modules/**'
+    - 'resources/native/**'
     - '!node_modules/better-sqlite3/deps/**'
     - '!node_modules/better-sqlite3/src/**'
     - '!node_modules/better-sqlite3/build/**'
@@ -141,6 +147,7 @@ mac:
     - 'out/**'
     - 'package.json'
     - 'node_modules/**'
+    - 'resources/native/**'
     - '!node_modules/better-sqlite3/deps/**'
     - '!node_modules/better-sqlite3/src/**'
     - '!node_modules/better-sqlite3/build/**'
@@ -170,6 +177,7 @@ linux:
     - 'out/**'
     - 'package.json'
     - 'node_modules/**'
+    - 'resources/native/**'
     - '!node_modules/better-sqlite3/deps/**'
     - '!node_modules/better-sqlite3/src/**'
     - '!node_modules/better-sqlite3/build/**'

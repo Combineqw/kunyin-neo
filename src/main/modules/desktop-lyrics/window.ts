@@ -278,10 +278,20 @@ function commitLyricSettings(patch: Partial<AppSettings['lyrics']>): AppSettings
   return next
 }
 
-function sendCommand(command: MiniPlayerCommand): void {
+const EXTENDED_LYRIC_COMMANDS: ReadonlySet<string> = new Set([
+  'favorite',
+  'playmode',
+  'volumedown',
+  'volumeup',
+  'volume',
+  'seek',
+  'togglemute'
+])
+
+function sendCommand(command: MiniPlayerCommand, payload?: number): void {
   const mainWindow = getMainWindow()
   if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send(IpcChannels.MEDIA_COMMAND, command)
+    mainWindow.webContents.send(IpcChannels.MEDIA_COMMAND, command, payload)
   }
 }
 
@@ -381,8 +391,15 @@ export function registerDesktopLyricModule(): void {
     }
   })
 
-  ipcMain.on(IpcChannels.DESKTOP_LYRIC_COMMAND, (_e, command: MiniPlayerCommand) => {
-    if (command === 'playpause' || command === 'next' || command === 'prev') sendCommand(command)
+  ipcMain.on(IpcChannels.DESKTOP_LYRIC_COMMAND, (_e, command: MiniPlayerCommand, payload?: unknown) => {
+    if (command === 'playpause' || command === 'next' || command === 'prev') {
+      sendCommand(command)
+      return
+    }
+    if (typeof command !== 'string' || !EXTENDED_LYRIC_COMMANDS.has(command)) return
+    const numeric = typeof payload === 'number' && Number.isFinite(payload) ? payload : undefined
+    if ((command === 'seek' || command === 'volume') && numeric === undefined) return
+    sendCommand(command, numeric)
   })
 
   appEvent.on('settings-updated', syncDesktopLyricWindow)

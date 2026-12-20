@@ -21,11 +21,16 @@ export interface RequestOptions {
   redirect?: RequestRedirect
   headers?: Record<string, string>
   query?: Record<string, string | number | boolean | undefined>
-  /** 对象 → JSON；字符串/URLSearchParams 原样发送 */
-  body?: string | URLSearchParams | Record<string, unknown>
+  /** 对象 → JSON；字符串/URLSearchParams 原样发送；Uint8Array 用于加密信封的二进制帧 */
+  body?: string | URLSearchParams | Record<string, unknown> | Uint8Array
   cookie?: string
   /** 整体超时：从发出到拿到响应头（requestRaw）或读完全部 body（requestRawWithHeaders） */
   timeout?: number
+  /**
+   * 整体超时是否延续到 body 读完（默认 false：拿到响应头即解除，供下载长流）。
+   * 加密信封请求体很小，开启后读超时与真正的调用方超时一致，避免挂死。
+   */
+  timeoutBody?: boolean
   /**
    * 外部取消信号。已中止的 signal 会同步失败，不再发出请求。
    *
@@ -62,9 +67,13 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
   const headers: Record<string, string> = { 'User-Agent': DEFAULT_UA, ...options.headers }
   if (options.cookie) headers['Cookie'] = options.cookie
 
-  let body: string | URLSearchParams | undefined
+  let body: string | URLSearchParams | Uint8Array | undefined
   if (options.body != null) {
-    if (typeof options.body === 'string' || options.body instanceof URLSearchParams) {
+    if (
+      typeof options.body === 'string' ||
+      options.body instanceof URLSearchParams ||
+      options.body instanceof Uint8Array
+    ) {
       body = options.body
     } else {
       body = JSON.stringify(options.body)
@@ -83,13 +92,15 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
     const response = await net.fetch(buildUrl(url, options.query), {
       method: options.method ?? 'GET',
       headers,
-      body,
+      body: body as BodyInit | undefined,
       redirect: options.redirect,
       signal: controller.signal
     })
     // 响应头已到，整体超时到此为止：下载动辄几分钟，继续用 timeout 会把正常下载掐断
-    clearTimeout(timer)
+    // （timeoutBody=true 的短请求例外：读 body 也纳入整体超时）
+    if (!options.timeoutBody) clearTimeout(timer)
     if (!response.body) {
+      clearTimeout(timer)
       detach()
       return response
     }
@@ -98,7 +109,10 @@ export async function requestRaw(url: string, options: RequestOptions = {}): Pro
       idleTimeout: options.idleTimeout ?? 0,
       onInterrupt: () => controller.abort(),
       signal: options.signal,
-      onSettled: detach
+      onSettled: () => {
+        clearTimeout(timer)
+        detach()
+      }
     })
   } catch (error) {
     clearTimeout(timer)
@@ -197,7 +211,20 @@ export async function requestRawWithHeaders(
 
 export async function requestJson<T>(url: string, options: RequestOptions = {}): Promise<T> {
   const resp = await requestRaw(url, options)
-  return (await resp.json()) as T
+  const text = await resp.text()
+  try {
+    return JSON.parse(text) as T
+  } catch {
+    // 网关/代理在拒绝请求时常返回空 body 或 HTML：把 HTTP 状态挂到错误上，调用方才能区分
+    // 「服务器拒绝（401/403）」与「返回内容损坏」，而不是一律当成解析异常。
+    const error = new SyntaxError(`Unexpected JSON response (HTTP ${resp.status})`) as SyntaxError & {
+      status?: number
+      emptyBody?: boolean
+    }
+    error.status = resp.status
+    error.emptyBody = text.length === 0
+    throw error
+  }
 }
 
 export async function requestText(url: string, options: RequestOptions = {}): Promise<string> {
@@ -208,4 +235,24 @@ export async function requestText(url: string, options: RequestOptions = {}): Pr
 export async function requestBuffer(url: string, options: RequestOptions = {}): Promise<Buffer> {
   const resp = await requestRaw(url, options)
   return Buffer.from(await resp.arrayBuffer())
+}
+
+export interface BufferedResponseMeta {
+  status: number
+  /** 响应头（全部小写键）；加密信封响应需要读 x-encrypted / x-nonce */
+  headers: Record<string, string>
+  body: Buffer
+}
+
+/** 读回状态码、响应头与完整二进制 body：给加密信封这类需要自检响应标记的短请求用 */
+export async function requestBufferWithMeta(
+  url: string,
+  options: RequestOptions = {}
+): Promise<BufferedResponseMeta> {
+  const resp = await requestRaw(url, { timeoutBody: true, ...options })
+  const headers: Record<string, string> = {}
+  resp.headers.forEach((value, key) => {
+    headers[key.toLowerCase()] = value
+  })
+  return { status: resp.status, headers, body: Buffer.from(await resp.arrayBuffer()) }
 }

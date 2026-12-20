@@ -11,11 +11,8 @@ import type { MiniPlayerState } from '@common'
 import { subscribeRuntimeSync } from './runtimeSyncScheduler'
 import { useOverlayCoverColors } from './useOverlayCoverColors'
 import { useOverlayVisibility } from './useOverlayVisibility'
+import { activeLrcLine, parseLrcLines, type LrcLine } from '../utils/lrcLine'
 
-/**
- * 主窗口到迷你播放器的轻量状态桥。
- * 迷你窗口不创建音频元素，也不持有播放队列，只显示状态并把控制命令回投主窗口。
- */
 /**
  * 启动迷你播放器状态同步，并在所属组件卸载时停止进度定时器。
  *
@@ -25,9 +22,12 @@ export function useMiniPlayerBridge(): void {
   const player = usePlayerStore()
   const settings = useSettingsStore()
   const library = useLibraryStore()
-  const { current, playing, currentTime, duration } = storeToRefs(player)
+  const { current, playing, currentTime, duration, playMode, volume, muted } = storeToRefs(player)
   const visible = useOverlayVisibility(window.api.miniPlayer)
   const active = computed(() => settings.settings.player.miniPlayerEnabled && visible.value)
+  const wantLyric = computed(
+    () => active.value && settings.settings.player.miniPlayerShowLyric !== false
+  )
   let unsubscribeSync: (() => void) | null = null
   let cachedTrack: unknown = undefined
   let cachedItem: MiniPlayerState['item'] = null
@@ -36,6 +36,41 @@ export function useMiniPlayerBridge(): void {
       ? current.value?.cover
       : undefined
   )
+
+  // —— 当前一行歌词：只在迷你窗可见且开启歌词行时按曲拉取（歌词有缓存，主窗口已请求过时不重复走网络）
+  let lyricLines: LrcLine[] = []
+  let lyricTrack: unknown = undefined
+  let lyricLoaded = false
+  let lyricToken = 0
+
+  async function loadLyric(): Promise<void> {
+    if (!wantLyric.value) return
+    const track = current.value
+    if (!track) {
+      lyricLines = []
+      lyricTrack = undefined
+      lyricLoaded = true
+      push()
+      return
+    }
+    const token = ++lyricToken
+    lyricTrack = track
+    lyricLoaded = false
+    lyricLines = []
+    try {
+      const plain = JSON.parse(JSON.stringify(track))
+      const ly = await window.api.player.lyric(plain)
+      if (token !== lyricToken) return
+      // 优先 HH:MM:SS.mmm 时间轴（TTML），否则行级 LRC；逐字 QRC 归一化体也带行级时间标签
+      lyricLines = parseLrcLines(ly?.lrc || ly?.char || '')
+    } catch {
+      if (token !== lyricToken) return
+      lyricLines = []
+    }
+    if (token !== lyricToken) return
+    lyricLoaded = true
+    push()
+  }
 
   function push(): void {
     if (!active.value) return
@@ -47,6 +82,7 @@ export function useMiniPlayerBridge(): void {
       cachedTrack = track
       cachedItem = track ? JSON.parse(JSON.stringify(track)) : null
     }
+    const time = player.getAccurateCurrentTime()
     const state: MiniPlayerState = {
       hasTrack: !!track,
       item: cachedItem,
@@ -55,14 +91,21 @@ export function useMiniPlayerBridge(): void {
       artist: track?.artist ?? '',
       cover: track?.cover ?? '',
       coverColors: coverColors.value,
-      currentTime: player.getAccurateCurrentTime(),
+      currentTime: time,
       duration: duration.value,
-      playing: playing.value
+      playing: playing.value,
+      playMode: playMode.value,
+      volume: volume.value,
+      muted: muted.value,
+      lyricLine: lyricLoaded && lyricTrack === track ? activeLrcLine(lyricLines, time) : ''
     }
     window.api.miniPlayer.push(state)
   }
 
   watch(coverColors, push)
+  watch(playMode, push)
+  watch(volume, push)
+  watch(muted, push)
 
   function syncTimerState(): void {
     unsubscribeSync?.()
@@ -70,7 +113,10 @@ export function useMiniPlayerBridge(): void {
     if (active.value && playing.value) unsubscribeSync = subscribeRuntimeSync(push)
   }
 
-  watch(current, push)
+  watch(current, () => {
+    push()
+    void loadLyric()
+  })
   watch(() => !!current.value && library.isFavorite(current.value), push)
   watch(duration, push)
   watch(playing, () => {
@@ -80,10 +126,24 @@ export function useMiniPlayerBridge(): void {
   watch(currentTime, () => {
     if (!playing.value) push()
   })
+  watch(wantLyric, (on) => {
+    if (on && (lyricTrack !== current.value || !lyricLoaded)) void loadLyric()
+    else if (!on) {
+      lyricLines = []
+      lyricLoaded = true
+      lyricToken++
+      push()
+    }
+  })
   watch(
     active,
     (on) => {
-      if (on) push()
+      if (on) {
+        push()
+        if (wantLyric.value && (lyricTrack !== current.value || !lyricLoaded)) void loadLyric()
+      } else {
+        lyricToken++
+      }
       syncTimerState()
     },
     { immediate: true }
@@ -91,5 +151,6 @@ export function useMiniPlayerBridge(): void {
 
   onUnmounted(() => {
     unsubscribeSync?.()
+    lyricToken++
   })
 }

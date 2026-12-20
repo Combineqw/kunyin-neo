@@ -23,6 +23,8 @@ src-tauri/target/
 src-tauri/gen/schemas/
 # napi 产物（由 npm run native:build 生成）
 *.node
+# 私有协议（/app/* 加密信封）原生模块随仓库保存（来自 1.1.2 安装包 resources/app.asar.unpacked/resources/native，sha256 d7657b2f…）
+!resources/native/kunyin_proto-win32-x64.node
 
 # 原子写留下的临时文件
 *.tmp

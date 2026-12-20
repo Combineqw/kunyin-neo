@@ -10,15 +10,18 @@ import {
 import { appEvent } from '../../core/events'
 import { sendToAllRenderers } from '../../ipc/helpers'
 import { getSettings, updateSettings } from '../../store/settings'
-import { getMainWindow } from '../../windows/main'
+import { getMainWindow, showMainWindow } from '../../windows/main'
 import { installWindowBoundary } from '../../windows/navigation-guard'
+import { resolveMiniPlayerCommand } from './protocol'
 
 let miniPlayerWindow: BrowserWindow | null = null
 let lastState: MiniPlayerState | null = null
 let saveBoundsTimer: ReturnType<typeof setTimeout> | null = null
+let alwaysOnTopTimer: ReturnType<typeof setInterval> | null = null
 
 const MINI_PLAYER_SIZE = { width: 336, height: 72 }
 const SNAP_DISTANCE = 14
+const ALWAYS_ON_TOP_REFRESH_MS = 500
 
 function keepInDisplay(bounds: Rectangle): Rectangle {
   const area = screen.getDisplayMatching(bounds).workArea
@@ -73,10 +76,65 @@ function snapToDisplayEdge(win: BrowserWindow): void {
   if (x !== bounds.x || y !== bounds.y) win.setPosition(x, y)
 }
 
+function clearAlwaysOnTopLoop(): void {
+  if (!alwaysOnTopTimer) return
+  clearInterval(alwaysOnTopTimer)
+  alwaysOnTopTimer = null
+}
+
+function isMainWindowFullscreen(): boolean {
+  const win = getMainWindow()
+  return !!win && !win.isDestroyed() && win.isFullScreen()
+}
+
+function shouldHideForFullscreen(settings = getSettings()): boolean {
+  return settings.player.miniPlayerFullscreenHide && isMainWindowFullscreen()
+}
+
+/** 把设置投射到已创建的迷你窗口：置顶级别、任务栏显隐、鼠标穿透（锁定）、位置夹取。 */
+function applyMiniPlayerBehavior(settings = getSettings()): void {
+  const win = miniPlayerWindow
+  if (!win || win.isDestroyed()) return
+  const player = settings.player
+  const alwaysOnTop = player.miniPlayerAlwaysOnTop !== false
+  clearAlwaysOnTopLoop()
+  win.setAlwaysOnTop(alwaysOnTop, 'screen-saver')
+  if (alwaysOnTop && isMiniPlayerVisible(win)) {
+    // 与桌面歌词相同的自动刷新置顶：防止其他程序把自己重新插到顶层之上
+    alwaysOnTopTimer = setInterval(() => {
+      if (!miniPlayerWindow || miniPlayerWindow.isDestroyed() || !isMiniPlayerVisible()) {
+        clearAlwaysOnTopLoop()
+        return
+      }
+      miniPlayerWindow.setAlwaysOnTop(true, 'screen-saver')
+    }, ALWAYS_ON_TOP_REFRESH_MS)
+  }
+  const showTaskbar = player.miniPlayerShowTaskbar === true
+  win.setSkipTaskbar(!showTaskbar)
+  const locked = player.miniPlayerLocked === true
+  try {
+    // forward: 锁定/穿透时仍把鼠标移动转给渲染层，窗口内的悬停淡出与解锁按钮才可响应
+    win.setIgnoreMouseEvents(locked, { forward: true })
+  } catch {
+    win.setIgnoreMouseEvents(locked)
+  }
+  const current = win.getBounds()
+  const bounds = keepInDisplay(current)
+  if (bounds.x !== current.x || bounds.y !== current.y) {
+    win.setPosition(bounds.x, bounds.y)
+  }
+}
+
+function notifyMiniPlayerSettings(win: BrowserWindow, settings = getSettings()): void {
+  if (win.isDestroyed()) return
+  win.webContents.send(IpcChannels.SETTINGS_CHANGED, settings)
+}
+
 function createMiniPlayerWindow(): BrowserWindow {
   if (miniPlayerWindow && !miniPlayerWindow.isDestroyed()) return miniPlayerWindow
 
-  const bounds = initialBounds(getSettings())
+  const settings = getSettings()
+  const bounds = initialBounds(settings)
   const win = new BrowserWindow({
     ...bounds,
     useContentSize: true,
@@ -89,8 +147,8 @@ function createMiniPlayerWindow(): BrowserWindow {
     maximizable: false,
     fullscreenable: false,
     roundedCorners: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
+    skipTaskbar: settings.player.miniPlayerShowTaskbar !== true,
+    alwaysOnTop: settings.player.miniPlayerAlwaysOnTop !== false,
     hasShadow: false,
     show: false,
     webPreferences: {
@@ -125,12 +183,20 @@ function createMiniPlayerWindow(): BrowserWindow {
   }
 
   win.once('ready-to-show', () => {
-    win.showInactive()
+    const current = getSettings()
+    applyMiniPlayerBehavior(current)
+    if (!shouldHideForFullscreen(current)) win.showInactive()
+    notifyMiniPlayerSettings(win, current)
+    if (lastState) win.webContents.send(IpcChannels.MINI_PLAYER_STATE, lastState)
+  })
+  win.webContents.on('did-finish-load', () => {
+    notifyMiniPlayerSettings(win, getSettings())
     if (lastState) win.webContents.send(IpcChannels.MINI_PLAYER_STATE, lastState)
   })
   const onVisibility = (): void => {
     const visible = isMiniPlayerVisible(win)
     if (!visible) lastState = null
+    else applyMiniPlayerBehavior()
     sendVisibilityToMain(visible)
   }
   win.on('show', onVisibility)
@@ -146,6 +212,11 @@ function createMiniPlayerWindow(): BrowserWindow {
       if (!userMoved) return
       userMoved = false
       snapToDisplayEdge(win)
+      const moved = win.getBounds()
+      const clamped = keepInDisplay(moved)
+      if (clamped.x !== moved.x || clamped.y !== moved.y) {
+        win.setPosition(clamped.x, clamped.y)
+      }
       savePosition()
     })
   }
@@ -155,6 +226,7 @@ function createMiniPlayerWindow(): BrowserWindow {
   win.on('closed', () => {
     if (saveBoundsTimer) clearTimeout(saveBoundsTimer)
     saveBoundsTimer = null
+    clearAlwaysOnTopLoop()
     miniPlayerWindow = null
     lastState = null
     sendVisibilityToMain(false)
@@ -171,16 +243,33 @@ function showMiniPlayer(): void {
     return
   }
   if (win.isMinimized()) win.restore()
+  if (!win.isVisible() && !shouldHideForFullscreen()) win.showInactive()
 }
 
 function hideMiniPlayer(): void {
+  clearAlwaysOnTopLoop()
   if (miniPlayerWindow && !miniPlayerWindow.isDestroyed()) miniPlayerWindow.close()
   miniPlayerWindow = null
 }
 
 function syncMiniPlayerWindow(settings = getSettings()): void {
-  if (settings.player.miniPlayerEnabled) showMiniPlayer()
-  else hideMiniPlayer()
+  if (!settings.player.miniPlayerEnabled) {
+    hideMiniPlayer()
+    return
+  }
+  if (shouldHideForFullscreen(settings)) {
+    miniPlayerWindow?.hide()
+    return
+  }
+  const win = miniPlayerWindow && !miniPlayerWindow.isDestroyed() ? miniPlayerWindow : null
+  if (win) {
+    if (win.isMinimized()) win.restore()
+    if (!win.isVisible()) win.showInactive()
+    applyMiniPlayerBehavior(settings)
+    notifyMiniPlayerSettings(win, settings)
+  } else {
+    showMiniPlayer()
+  }
 }
 
 function isMiniPlayerVisible(win = miniPlayerWindow): boolean {
@@ -202,6 +291,14 @@ function sendCommand(command: MiniPlayerCommand): void {
 function notifySettings(settings: AppSettings): void {
   sendToAllRenderers(IpcChannels.SETTINGS_CHANGED, settings)
   appEvent.emit('settings-updated', settings)
+}
+
+/** 扩展命令（收藏/播放模式/音量/定位）经 MEDIA_COMMAND 转交主窗口播放器；protocol.ts 保证负载合法。 */
+function sendExtendedCommand(command: string, payload?: number): void {
+  const mainWindow = getMainWindow()
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(IpcChannels.MEDIA_COMMAND, command, payload)
+  }
 }
 
 /**
@@ -246,13 +343,33 @@ export function registerMiniPlayerModule(): void {
     miniPlayerWindow.webContents.send(IpcChannels.MINI_PLAYER_STATE, state)
   })
 
-  ipcMain.on(IpcChannels.MINI_PLAYER_COMMAND, (event, command: MiniPlayerCommand) => {
+  ipcMain.on(IpcChannels.MINI_PLAYER_COMMAND, (event, command: MiniPlayerCommand, payload?: unknown) => {
     if (event.sender !== miniPlayerWindow?.webContents) return
-    if (command === 'playpause' || command === 'prev' || command === 'next') sendCommand(command)
+    const dispatch = resolveMiniPlayerCommand(command, payload)
+    if (!dispatch) return
+    if (dispatch.kind === 'self') {
+      showMainWindow()
+      return
+    }
+    if (dispatch.kind === 'basic') {
+      sendCommand(dispatch.command as 'playpause' | 'next' | 'prev')
+      return
+    }
+    sendExtendedCommand(dispatch.command, dispatch.payload)
+  })
+
+  ipcMain.handle(IpcChannels.MINI_PLAYER_GET_STATE, (event) => {
+    if (event.sender !== miniPlayerWindow?.webContents) return null
+    return lastState
   })
 
   appEvent.on('settings-updated', syncMiniPlayerWindow)
   appEvent.on('main-window-created', (win) => {
+    const sync = (): void => syncMiniPlayerWindow()
+    win.on('enter-full-screen', sync)
+    win.on('leave-full-screen', sync)
+    win.on('enter-html-full-screen', sync)
+    win.on('leave-html-full-screen', sync)
     win.on('closed', hideMiniPlayer)
   })
   appEvent.on('app-inited', () => syncMiniPlayerWindow())

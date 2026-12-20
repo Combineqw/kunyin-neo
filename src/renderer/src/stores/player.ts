@@ -93,6 +93,8 @@ export const usePlayerStore = defineStore('player', () => {
   let loadedIrsProfile: IrsProfile | null = null
   let irsLoadToken = 0
   let transitionToken = 0
+  /** 上一次下发给 sink 的无缝接曲模式；用来识别「跨越 Off 边界」的切换（见下方设置 watcher）。 */
+  let lastAppliedMixMode: 'off' | 'gaplessOnly' | 'autoMix' | undefined
   let activeMediaUrl = ''
   let nativeAudioActive = false
   const isNativeActive = ref(false)
@@ -518,6 +520,19 @@ export const usePlayerStore = defineStore('player', () => {
     },
     () => {
       const settings = useSettingsStore().settings.player
+      const previousMixMode = lastAppliedMixMode
+      lastAppliedMixMode = settings.mixMode
+      // 跨越 Off 边界（关 ⇄ 仅无缝/智能过渡）：引擎会被释放或懒激活，旧解码器的位置与新引擎不对应。
+      // 不把新模式热推给仍在出声的旧 sink（Off 会立刻丢掉引擎并唤醒停在起点的旧解码器），
+      // 而是按当前位置重载当前曲目；重载后的 applyAudioSettings 会把新模式下发给新 sink。
+      const crossesOff =
+        previousMixMode !== undefined &&
+        previousMixMode !== settings.mixMode &&
+        (previousMixMode === 'off' || settings.mixMode === 'off')
+      if (crossesOff && nativeAudioActive && !nativeRemoteSessionId && current.value) {
+        void loadForResume(current.value, getAccurateCurrentTime(), playing.value, quality.value)
+        return
+      }
       if (
         nativeRemoteSessionId &&
         (settings.fadeEnabled ||
@@ -1777,6 +1792,42 @@ export const usePlayerStore = defineStore('player', () => {
     await loadForResume(item, currentTime.value, playing.value)
   }
 
+  /**
+   * 直接切换到指定播放模式（迷你播放器/设置页用）。心动模式需要主窗口核对推荐数据，
+   * 由调用方决定是否走 startHeartbeatMode；这里只接受非心动模式的直接切换。
+   */
+  function setPlayMode(mode: PlayMode): boolean {
+    if (!isPlayMode(mode) || mode === 'heartbeat') return false
+    if (playMode.value === mode) return true
+    const previousMode = playMode.value
+    playMode.value = mode
+    // mode 在进入本函数时已被收窄为非 heartbeat；若此前是心动模式则令牌失效。
+    if (previousMode === 'heartbeat') {
+      invalidateHeartbeatRequests()
+    }
+    randomHistory.length = 0
+    // 播放模式决定下一首是否仍预设接曲：单曲循环/随机/心动不接列表下一首。
+    if (nativeAudioActive && !nativeRemoteSessionId) void armNativeGaplessNext()
+    void useSettingsStore()
+      .update({ player: { playMode: mode } })
+      .catch((cause) => console.warn('[player] 持久化播放模式失败', cause))
+    return true
+  }
+
+  /** 悬浮窗口/托盘等无弹窗上下文的播放模式切换入口：心动模式数据不足时静默不切。 */
+  async function cyclePlayModeFromUi(): Promise<void> {
+    const next = PLAY_MODES[(PLAY_MODES.indexOf(playMode.value) + 1) % PLAY_MODES.length]
+    if (next !== 'heartbeat') {
+      cyclePlayMode()
+      return
+    }
+    const result = await startHeartbeatMode().catch(() => 'no-match' as const)
+    if (result === 'insufficient-data') {
+      // 悬浮窗口不能弹确认框：数据不足时以稀疏模式启动，失败则保持原模式。
+      await startHeartbeatMode(true).catch(() => 'no-match' as const)
+    }
+  }
+
   async function switchAudioDevice(deviceName?: string, exclusive?: boolean): Promise<boolean> {
     return window.api.nativePlayer.switchDevice(deviceName, exclusive).catch(() => false)
   }
@@ -1840,6 +1891,8 @@ export const usePlayerStore = defineStore('player', () => {
     adjustVolume,
     toggleMute,
     cyclePlayMode,
+    setPlayMode,
+    cyclePlayModeFromUi,
     changeQuality,
     restore,
     isNativeActive,

@@ -9,6 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 const root = path.resolve(process.env.AM_PROVIDER_ROOT || process.cwd())
 const fileUrl = (relative) => pathToFileURL(path.join(root, relative)).href
 const commonUrl = fileUrl('src/common/constants.ts')
+const appApiEngineUrl = fileUrl('src/main/net/appApiEngine.ts')
 const musicUrl = fileUrl('src/common/types/music.ts')
 const state = {
   authst: 'test-auth-key',
@@ -25,6 +26,20 @@ const modules = new Map([
     `export * from ${JSON.stringify(commonUrl)};
      export { EMPTY_LYRIC } from ${JSON.stringify(musicUrl)};
      export async function runSourceSearches() { return []; }`
+  ],
+  [
+    'am-provider-test:appApi',
+    `import { AppApiError, parseAppApiJson } from 'am-provider-test:engine';
+     export { AppApiError };
+     export async function appApiPostJson(path, body, options = {}) {
+       const state = globalThis.__amProviderTest;
+       state.requests.push({ url: 'https://c.wwwweb.top' + path, options: { method: 'POST', headers: { ...(options.headers || {}), 'Content-Type': 'application/json' }, body: JSON.stringify(body), redirect: 'error', signal: options.signal } });
+       if (state.requestError) throw state.requestError;
+       const reply = state.replies.shift();
+       const status = reply && typeof reply === 'object' && '__status' in reply ? reply.__status : 200;
+       const { __status, ...payload } = reply ?? {};
+       return parseAppApiJson({ status, text: JSON.stringify(payload), encrypted: false });
+     }`,
   ],
   [
     'am-provider-test:auth',
@@ -48,6 +63,8 @@ const modules = new Map([
 registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === '@common') return { url: 'am-provider-test:common', shortCircuit: true }
+    if (specifier === 'am-provider-test:engine') return { url: appApiEngineUrl, shortCircuit: true }
+    if (specifier === 'am-provider-test:appApi') return { url: 'am-provider-test:appApi', shortCircuit: true }
     if (specifier === 'music-lyric-kit') {
       return {
         url: fileUrl('src/renderer/src/lyric/kit/main/index.ts'),
@@ -59,6 +76,7 @@ registerHooks({
         return { url: 'am-provider-test:auth', shortCircuit: true }
       if (specifier === '../../net/request')
         return { url: 'am-provider-test:request', shortCircuit: true }
+      if (specifier === '../../net/appApi') return { url: 'am-provider-test:appApi', shortCircuit: true }
     }
     try {
       return nextResolve(specifier, context)
@@ -106,7 +124,8 @@ function setReplies(...replies) {
 }
 
 function requestBody(index = 0) {
-  return state.requests[index].options.body
+  const body = state.requests[index].options.body
+  return typeof body === 'string' ? JSON.parse(body) : body
 }
 
 function song(id, overrides = {}) {
@@ -229,9 +248,10 @@ await test('song search maps catalog records and converts zero-based paging', as
     keyword: 'Blue',
     type: 'song',
     page: 2,
-    limit: 10
+    limit: 10,
+    authst: 'test-auth-key'
   })
-  assert.equal(state.requests[0].url, `${new URL(constants.GET_URL_ENDPOINT).origin}/music/search`)
+  assert.equal(state.requests[0].url, `${new URL(constants.GET_URL_ENDPOINT).origin}/app/search`)
   assert.equal(state.requests[0].options.headers['X-Api-Key'], 'test-auth-key')
   assert.equal(state.requests[0].options.redirect, 'error')
   assert.deepEqual(result.result[0], {

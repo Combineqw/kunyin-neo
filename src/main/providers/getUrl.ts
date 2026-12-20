@@ -11,7 +11,6 @@ import {
   type MusicItem
 } from '@common'
 import { GET_URL_ENDPOINT } from '@common'
-import { requestJson } from '../net/request'
 import { getProvider } from './index'
 import { parseQishuiEncryption, type QishuiMediaFields } from './qs/media'
 import { getMediaAuthContext } from '../auth/manager'
@@ -22,6 +21,8 @@ import {
   nativeExtractBackendMusicId,
   nativeParseMediaInfoResponse
 } from '../native/bridge-runtime.js'
+// 命名空间导入：测试桩（m97 等）只提供 requestJson 时保持可链接
+import * as appApi from '../net/appApi'
 
 /** 各平台送给后端的 musicId 取值（对应 MusicUrlHelper 的提取规则，优先走 Rust 原生解析） */
 function extractMusicId(item: MusicItem): string {
@@ -78,21 +79,97 @@ function appleHlsFields(
   return { kind, adamId, keyEndpoint, codec, audioGroup, bitrate, sampleRate, bitDepth }
 }
 
+/** 内建后端 /app/getUrl 暂时无法完成解析时给用户的说明 */
+const BACKEND_REJECTED_HINT =
+  '在线音源服务拒绝了内建解析请求（HTTP 403），可能是服务端策略调整；可稍后重试，或在「设置 → 音源」导入自定义音源并点「设为当前」后继续播放'
+
+function backendStatusOf(error: unknown): number | undefined {
+  const status = (error as { status?: unknown } | null)?.status
+  return typeof status === 'number' && Number.isInteger(status) ? status : undefined
+}
+
+/** 后端用推广音频顶替真实播放地址时的固定 CDN 主机（沿用 1.1.2 的拦截名单） */
+const BACKEND_PROMO_HOSTS = new Set(['cdn-img.gitcode.com'])
+
+function isBackendPromoUrl(raw: string): boolean {
+  try {
+    return BACKEND_PROMO_HOSTS.has(new URL(raw).hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 调用内建后端 getUrl（经私有协议加密信封：握手 + 会话封包，由 appApi.appApiPostJson 负责）。
+ * 不再把异常吞成 null：区分网络异常 / 网关拒绝(401/403/429/5xx) / 业务错误，
+ * 让播放失败原因如实呈现，而不是一律「获取播放地址失败」。
+ */
+async function requestBackendGetUrl(payload: Record<string, unknown>): Promise<
+  | { ok: true; resp: GetUrlResponse }
+  | { ok: false; reason: string }
+> {
+  let resp: GetUrlResponse | null = null
+  try {
+    const parsed: unknown = await appApi.appApiPostJson<GetUrlResponse>(
+      new URL(GET_URL_ENDPOINT).pathname,
+      payload
+    )
+    resp = parsed && typeof parsed === 'object' ? (parsed as GetUrlResponse) : null
+  } catch (error) {
+    const status = backendStatusOf(error)
+    if (status === undefined) {
+      return { ok: false, reason: '无法连接在线音源服务，请检查网络或代理后重试' }
+    }
+    if (status === 401 || status === 403) return { ok: false, reason: BACKEND_REJECTED_HINT }
+    if (status === 429) {
+      return { ok: false, reason: `在线音源服务请求过于频繁（HTTP ${status}），请稍后重试` }
+    }
+    if (status >= 500) {
+      return { ok: false, reason: `在线音源服务暂时不可用（HTTP ${status}），请稍后重试` }
+    }
+    return { ok: false, reason: `在线音源服务返回了无法识别的内容（HTTP ${status}），请稍后重试` }
+  }
+  if (!resp) return { ok: false, reason: '在线音源服务返回了无法识别的内容，请稍后重试' }
+  return { ok: true, resp }
+}
+
 export async function fetchMediaUrl(
   item: MusicItem,
   qualityId: string,
   authst = ''
 ): Promise<MediaInfoResult> {
   const musicId = extractMusicId(item)
-  const resp = await requestJson<GetUrlResponse>(GET_URL_ENDPOINT, {
-    method: 'POST',
-    body: {
-      platform: BACKEND_PLATFORM[item.type],
-      musicId,
+  const backend = await requestBackendGetUrl({
+    platform: BACKEND_PLATFORM[item.type],
+    musicId,
+    quality: qualityId,
+    authst
+  })
+  if (!backend.ok) {
+    return {
+      source: item.type,
+      playUrl: '',
+      expire: 0,
+      isSuccess: false,
       quality: qualityId,
-      authst
+      rejectReason: backend.reason
     }
-  }).catch(() => null)
+  }
+  const resp = backend.resp
+
+  // 后端在无有效卡密/未解锁时会以 code 200 + 推广音频直链顶替真实播放地址（沿用 1.1.2 的拦截名单）；
+  // 必须先于原生解析/各平台分支拦截，否则会被误当成可播地址
+  if (typeof resp.url === 'string' && resp.url && isBackendPromoUrl(resp.url)) {
+    return {
+      source: item.type,
+      playUrl: '',
+      expire: 0,
+      isSuccess: false,
+      quality: qualityId,
+      rejectReason:
+        '内建解析未返回真实播放地址（后端返回的是推广音频，需有效卡密解锁，或在「设置 → 音源」启用自定义音源）'
+    }
+  }
 
   let qishuiEncryptionInfo: EncryptionInfo | undefined
   if (resp?.code === 200 && resp.url && item.type === 'qs') {
@@ -129,7 +206,9 @@ export async function fetchMediaUrl(
       expire: 0,
       isSuccess: false,
       quality: qualityId,
-      rejectReason: resp?.message ?? '获取播放地址失败'
+      rejectReason:
+        (typeof resp?.message === 'string' && resp.message.trim() ? resp.message.trim() : '') ||
+        '获取播放地址失败（在线音源服务未返回可播放地址）'
     }
   }
 

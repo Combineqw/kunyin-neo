@@ -12,6 +12,7 @@ import { registerModules } from './modules'
 import { registerAudioScheme, installAudioProtocol } from './audio/protocol'
 import { checkOnStartup } from './auth/manager'
 import { initCredentials } from './auth/credentials'
+import { initAppApiClient } from './net/appApi'
 import { applyProxy } from './net/proxy'
 import { initAppDataDir } from './core/paths'
 import { appEvent } from './core/events'
@@ -92,6 +93,9 @@ if (!app.requestSingleInstanceLock()) {
 
     // Windows 任务栏/通知归属
     electronApp.setAppUserModelId('com.ikunshare.sound')
+
+    // 私有协议客户端：加载原生加密信封模块（/app/* 握手/封包）；之后 applyProxy/checkOnStartup 才走它
+    initAppApiClient()
 
     // 开发期 F12 开关 DevTools、生产禁用刷新快捷键
     app.on('browser-window-created', (_, window) => {

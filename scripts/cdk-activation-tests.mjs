@@ -3,7 +3,11 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, rmdirSync } from 'node:f
 import { registerHooks } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { after, test } from 'node:test'
+
+// 测试桩 mock:app-api 复用生产 AppApiEngine 的状态码/正文→错误 映射（不联网、不加载原生模块）
+const appApiEngineUrl = pathToFileURL(join(import.meta.dirname, '..', 'src/main/net/appApiEngine.ts'))
 
 const profile = mkdtempSync(join(tmpdir(), 'kunyin-activation-test-'))
 const dataDirectory = join(profile, 'data')
@@ -38,10 +42,37 @@ const relativeImports = new Set(['../net/request', '../core/paths', './cdkQuery'
 const hook = registerHooks({
   resolve(specifier, context, nextResolve) {
     if (specifier === 'electron') return { url: 'mock:electron-cdk', shortCircuit: true }
+    // /app/* 现经私有协议 appApi 命名空间（握手+加密信封）；单测不联网，换成本地按状态/正文分发的假传输
+    if (specifier === '../net/appApi') return { url: 'mock:app-api', shortCircuit: true }
     if (relativeImports.has(specifier)) return nextResolve(specifier + '.ts', context)
     return nextResolve(specifier, context)
   },
   load(url, context, nextLoad) {
+    if (url === 'mock:app-api') {
+      return {
+        format: 'module',
+        shortCircuit: true,
+        source: `
+          import { AppApiError, parseAppApiJson } from 'mock:app-api-engine';
+          export { AppApiError };
+          export async function appApiPostJson(path, body, options = {}) {
+            const fixture = globalThis.cdkActivationFixture;
+            fixture.requests.push({
+              url: 'https://c.wwwweb.top' + path,
+              method: 'POST',
+              headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+              body: JSON.stringify(body),
+              redirect: 'error',
+              signal: options.signal
+            });
+            const response = await fixture.respond();
+            const text = await response.text();
+            return parseAppApiJson({ status: response.status, text, encrypted: false });
+          }
+        `
+      }
+    }
+    if (url === 'mock:app-api-engine') return nextLoad(appApiEngineUrl.href, context)
     if (url !== 'mock:electron-cdk') return nextLoad(url, context)
     return {
       format: 'module',

@@ -1,6 +1,7 @@
 import { onUnmounted, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import { usePlayerStore } from '../stores/player'
+import { useLibraryStore } from '../stores/library'
 import { coverUrl } from '../utils/cover'
 
 /**
@@ -17,6 +18,7 @@ export function useMediaSession(): void {
   if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
 
   const player = usePlayerStore()
+  const library = useLibraryStore()
   const { current, playing, currentTime, duration } = storeToRefs(player)
 
   const ms = navigator.mediaSession
@@ -85,10 +87,22 @@ export function useMediaSession(): void {
   // 主进程全局媒体键 / 托盘命令 → player。
   // preload 的 on* 都返回退订函数，这里必须接住并在卸载时调用：HMR 或组件重建会再挂一次
   // handler，叠加后一次媒体键会触发多次切歌。
-  const offMediaCommand = window.api.media.onCommand((cmd) => {
+  // 迷你播放器/桌面歌词合并条等悬浮窗口回投的扩展命令也走这里，与托盘/媒体键共用同一入口。
+  const offMediaCommand = window.api.media.onCommand((cmd, payload) => {
     if (cmd === 'playpause') player.toggle()
     else if (cmd === 'next') player.next()
     else if (cmd === 'prev') player.prev()
+    else if (cmd === 'favorite') {
+      const item = player.current
+      if (item) void library.toggleFavorite(item).catch(() => {})
+    } else if (cmd === 'playmode') player.cyclePlayModeFromUi()
+    else if (cmd === 'volumedown') player.adjustVolume(-0.05)
+    else if (cmd === 'volumeup') player.adjustVolume(0.05)
+    else if (cmd === 'volume') {
+      if (typeof payload === 'number') player.setVolume(payload)
+    } else if (cmd === 'seek') {
+      if (typeof payload === 'number') player.seek(payload)
+    } else if (cmd === 'togglemute') player.toggleMute()
   })
   onUnmounted(offMediaCommand)
 

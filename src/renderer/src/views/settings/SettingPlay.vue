@@ -420,6 +420,28 @@ function setReplayGainMax(event: Event): void {
   const value = Number((event.target as HTMLInputElement).value)
   void store.update({ player: { replayGainMaxDb: Math.max(0, Math.min(12, value)) } })
 }
+
+// —— 无缝接曲 / AutoMix（Rust 原生输出链路的曲尾衔接） ——
+const mixModeList = [
+  { id: 'off', label: '关闭' },
+  { id: 'gaplessOnly', label: '仅无缝衔接' },
+  { id: 'autoMix', label: '智能过渡（AutoMix）' }
+]
+function setMixMode(value: string | number): void {
+  const mode = value === 'off' || value === 'gaplessOnly' ? value : 'autoMix'
+  void store.update({ player: { mixMode: mode } })
+}
+function setMixTransitionMs(event: Event): void {
+  const raw = Number((event.target as HTMLInputElement).value)
+  const ms = Math.round(Math.max(200, Math.min(15000, Number.isFinite(raw) ? raw : 4000)))
+  void store.update({ player: { mixMaxTransitionMs: ms } })
+}
+function updateMixFlag(
+  key: 'mixAllowTempoAdjust' | 'mixLoudnessBalance',
+  value: boolean
+): void {
+  void store.update({ player: { [key]: value } })
+}
 </script>
 
 <template>
@@ -736,9 +758,81 @@ function setReplayGainMax(event: Event): void {
       </div>
     </div>
   </dd>
+
+  <dd>
+    <h3 id="play_automix">无缝接曲</h3>
+    <div>
+      <div class="gap-top">
+        <p class="srs-note">
+          曲目接近结束时提前预取并解码下一首，在 Rust 原生输出链路里直接衔接或过渡（最大 -0.3 dBFS 软限幅）。
+          当前输出：{{ player.isNativeActive ? 'Rust 原生输出，无缝接曲可用' : '兼容输出，无缝接曲暂不生效' }}。
+        </p>
+      </div>
+      <div class="setting-row">
+        <label for="setting_mix_mode">过渡模式</label>
+        <BaseSelect
+          id="setting_mix_mode"
+          :list="mixModeList"
+          :model-value="settings.player.mixMode"
+          @update:model-value="setMixMode"
+        />
+      </div>
+      <p class="srs-note">
+        <b>仅无缝衔接</b>：曲尾零间隔接续下一首，无混合、无分析，适合整张专辑或现场录音。<br />
+        <b>智能过渡</b>：离线分析曲尾/曲首，自动选择无缝、静音裁切、等功率交叉淡化或节拍对齐；
+        对走原生输出的本地歌曲生效，在线曲目默认仍由浏览器兼容输出播放，不参与过渡。
+      </p>
+      <label class="fade-range gap-top" :class="{ disabled: settings.player.mixMode !== 'autoMix' }">
+        <span>最大过渡时长 <b>{{ settings.player.mixMaxTransitionMs }} ms</b></span>
+        <input
+          id="setting_mix_max_transition"
+          type="range"
+          min="200"
+          max="15000"
+          step="100"
+          :value="settings.player.mixMaxTransitionMs"
+          :disabled="settings.player.mixMode !== 'autoMix'"
+          @input="setMixTransitionMs"
+        />
+      </label>
+      <div class="gap-top">
+        <BaseCheckbox
+          id="setting_mix_allow_tempo"
+          :model-value="settings.player.mixAllowTempoAdjust"
+          :disabled="settings.player.mixMode !== 'autoMix'"
+          label="允许温和变速以对齐节拍（±6%，过渡后恢复 1.0×）"
+          @update:model-value="updateMixFlag('mixAllowTempoAdjust', $event === true)"
+        />
+      </div>
+      <div class="gap-top">
+        <BaseCheckbox
+          id="setting_mix_loudness"
+          :model-value="settings.player.mixLoudnessBalance"
+          :disabled="settings.player.mixMode !== 'autoMix'"
+          label="按 ReplayGain / 响度估计平衡两首曲目的过渡音量"
+          @update:model-value="updateMixFlag('mixLoudnessBalance', $event === true)"
+        />
+      </div>
+      <p class="srs-note">
+        切换模式后当前曲目会按新设置重新衔接（位置不变）；随机、单曲循环与心动模式下不会预取下一首。
+      </p>
+    </div>
+  </dd>
 </template>
 
 <style scoped>
+.setting-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 420px;
+  margin-top: 12px;
+}
+.setting-row label {
+  color: var(--color-font-label);
+  font-size: 12px;
+}
 .eq-toolbar {
   display: flex;
   align-items: center;
@@ -907,6 +1001,9 @@ function setReplayGainMax(event: Event): void {
   display: grid;
   gap: 8px;
   max-width: 420px;
+}
+.fade-range.disabled {
+  opacity: 0.45;
 }
 .fade-range > span {
   display: flex;

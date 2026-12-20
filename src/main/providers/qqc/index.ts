@@ -2,7 +2,7 @@
 /**
  * QQ 音乐云 Provider（qqc）。
  *
- * 搜索走自建后端 ClickHouse（c.wwwweb.top/music/search），其余与 QQ 音乐保持一致：
+ * 搜索走自建后端（私有协议加密信封 POST /app/search，原 /music/search 明文入口已关闭），其余与 QQ 音乐保持一致：
  * 产出标准 QQMusicItem（type='qq'），播放地址 / 歌词 / 音质 / 封面全部复用 qq 链路。
  *
  * 搜索返回的条目只带 id/mid/name/artist/album/albummid，缺 duration/cover/qualities，
@@ -10,11 +10,12 @@
  */
 import type { MusicItem, MusicListResult, QQMusicItem } from '@common'
 import { BaseProvider, type ProviderSearchOptions } from '../base'
-import { requestJson } from '../../net/request'
 import { parseTrackInfo } from '../qq/item'
 import { zzcRequest } from '../qq'
+// 搜索走私有协议加密信封（POST /app/search）；命名空间导入保持对旧测试桩的可链接性
+import * as appApi from '../../net/appApi'
 
-const SEARCH_ENDPOINT = 'https://c.wwwweb.top/music/search'
+const SEARCH_PATH = '/app/search'
 
 interface QqcSearchItem {
   id?: number
@@ -42,10 +43,9 @@ export class QqcProvider extends BaseProvider {
     size = 20,
     options?: ProviderSearchOptions
   ): Promise<MusicListResult> {
-    const json = await requestJson<QqcSearchResponse>(SEARCH_ENDPOINT, {
-      method: 'POST',
-      body: { keyword, page: page + 1, limit: size }
-    }).catch(() => null)
+    const json = await appApi
+      .appApiPostJson<QqcSearchResponse>(SEARCH_PATH, { keyword, page: page + 1, limit: size })
+      .catch(() => null)
 
     if (!json || json.code !== 200 || !Array.isArray(json.data)) {
       return this.failedSongSearch(page, size, options)
