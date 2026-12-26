@@ -38,6 +38,7 @@ import {
   nativeRemoteStreamNegotiateFormat,
   nativeRemoteStreamPlanRange
 } from '../native/bridge-runtime.js'
+import { callNativeStreamRaw } from './stream-dispatch.js'
 
 /**
  * 注册给 `kunyin://` 的单条音频流描述。
@@ -115,6 +116,8 @@ const REMOTE_MIME: Record<string, string> = {
 }
 
 function mimeFromUrl(url: string): string | undefined {
+  const native = callNativeStreamRaw('nativeStreamProtocolMimeFromUrl', url)
+  if (typeof native === 'string' && native) return native
   try {
     const pathname = new URL(url).pathname.toLowerCase()
     const dot = pathname.lastIndexOf('.')
@@ -137,6 +140,13 @@ export function resolveLocalRange(
   range: string | null,
   size: number
 ): { start: number; end: number } | 'unsatisfiable' | null {
+  const rawNative = callNativeStreamRaw('nativeStreamProtocolResolveLocalRange', range, size)
+  if (typeof rawNative === 'string') {
+    const parsed = JSON.parse(rawNative) as { kind: string; start?: number; end?: number }
+    if (parsed.kind === 'range') return { start: parsed.start ?? 0, end: parsed.end ?? 0 }
+    if (parsed.kind === 'unsatisfiable') return 'unsatisfiable'
+    return null
+  }
   if (!range) return null
   const m = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
   if (!m || (!m[1] && !m[2])) return null
@@ -156,6 +166,42 @@ export function resolveLocalRange(
 
 /** 本地文件响应：fs.createReadStream + 手工 206 Range（seek 全靠它） */
 export function serveLocalFile(filePath: string, range: string | null): Response {
+  let fileSize: number
+  try {
+    fileSize = statSync(filePath).size
+  } catch {
+    return new Response(null, { status: 404 })
+  }
+  const planRaw = callNativeStreamRaw(
+    'nativeStreamProtocolLocalFilePlan',
+    filePath,
+    true,
+    fileSize,
+    range
+  )
+  if (typeof planRaw === 'string') {
+    const plan = JSON.parse(planRaw) as {
+      status: number
+      headers: Record<string, string>
+      kind: string
+      start?: number
+      end?: number
+    }
+    const headers = new Headers(plan.headers)
+    if (plan.kind !== 'stream' || plan.start === undefined || plan.end === undefined) {
+      return new Response(null, { status: plan.status, headers })
+    }
+    const file = createReadStream(filePath, { start: plan.start, end: plan.end })
+    const body = watchBody(Readable.toWeb(file) as ReadableStream<Uint8Array>, {
+      idleTimeout: 0,
+      onInterrupt: () => file.destroy()
+    })
+    return new Response(body as BodyInit, { status: plan.status, headers })
+  }
+  return serveLocalFileLegacy(filePath, range)
+}
+
+function serveLocalFileLegacy(filePath: string, range: string | null): Response {
   let size: number
   try {
     size = statSync(filePath).size
@@ -287,6 +333,8 @@ export function probeUnsupportedAv3a(
 }
 
 export function requiresAv3aProbe(url: string, source: string, quality: string): boolean {
+  const native = callNativeStreamRaw('nativeStreamProtocolRequiresAv3aProbe', url, source, quality)
+  if (typeof native === 'boolean') return native
   let parsed: URL
   try {
     parsed = new URL(url)
@@ -318,6 +366,40 @@ class HeaderTimeoutError extends Error {
     super('upstream header timeout')
     this.name = 'HeaderTimeoutError'
   }
+}
+
+function legacyRetryDecision(
+  url: string,
+  e: unknown,
+  signalAborted: boolean,
+  attempt: number
+): { action: string; status?: number; reason?: string; retryUrl?: string; clearDnsCache?: boolean; delayMs?: number } {
+  if (signalAborted || (e as Error)?.name === 'AbortError') return { action: 'aborted', status: 499 }
+  if (!isRetryable(e)) return { action: 'fail', status: 502, reason: 'not_retryable' }
+  if (attempt === 0) {
+    const headerTimeout = e instanceof HeaderTimeoutError
+    return {
+      action: 'retry',
+      retryUrl: headerTimeout ? (httpsUpgrade(url) ?? url) : url,
+      clearDnsCache: headerTimeout,
+      delayMs: NET_RETRY_DELAY
+    }
+  }
+  return e instanceof HeaderTimeoutError
+    ? { action: 'fail', status: 504, reason: 'header_timeout' }
+    : { action: 'fail', status: 502, reason: 'retry_failed' }
+}
+
+function legacyUpstreamRequestSetup(
+  range: string | null,
+  specHeaders: Record<string, string>,
+  requestHeaders: Headers
+): { headers: Record<string, string>; upstreamStart: number | null; canServeFromPrefetch: boolean } {
+  const headers: Record<string, string> = { 'User-Agent': UPSTREAM_UA, ...specHeaders }
+  const upstreamStart = range ? parseRangeStart(range) : 0
+  if (range) headers['Range'] = range
+  const canServeFromPrefetch = !CACHE_BYPASS_HEADERS.some((header) => requestHeaders.has(header))
+  return { headers, upstreamStart, canServeFromPrefetch }
 }
 
 function isRetryable(e: unknown): boolean {
@@ -557,24 +639,50 @@ async function openCencProtocolSession(
         const headerBytes = offset === 0
           ? first.bytes
           : (await fetchCencRange(spec, offset, offset + 7, signal, fileSize, validator)).bytes
-        let { type, size, headerSize } = readCencBoxHeader(headerBytes, offset, fileSize)
+        const readBox = (buf: Buffer): { type: string; size: number; headerSize: number } => {
+          const nativeBox = callNativeStreamRaw('nativeStreamProtocolCencBoxHeader', buf, offset, fileSize)
+          if (typeof nativeBox === 'string') return JSON.parse(nativeBox) as { type: string; size: number; headerSize: number }
+          return readCencBoxHeader(buf, offset, fileSize)
+        }
+        let { type, size, headerSize } = readBox(headerBytes)
         let fullHeader = headerBytes
         if (headerSize === 16 && fullHeader.length < 16) {
           fullHeader = (await fetchCencRange(spec, offset, offset + 15, signal, fileSize, validator)).bytes
-          ;({ type, size, headerSize } = readCencBoxHeader(fullHeader, offset, fileSize))
+          ;({ type, size, headerSize } = readBox(fullHeader))
         }
-        if (type === 'moof' || type === 'mfra') throw new Error('当前汽水 CENC 只支持非分片 MP4')
-        if (type === 'mdat') {
-          mdatRanges.push({ offset: offset + headerSize, length: size - headerSize })
-        } else if (type === 'pssh') {
-          psshRanges.push({ offset, length: size })
-        } else if (type === 'moov') {
-          if (moovBytes) throw new Error('汽水音频包含多个 moov box')
-          if (size > MAX_CENC_MOOV_BYTES) throw new Error('汽水 MP4 moov 超过 16 MiB 限制')
-          moovOffset = offset
-          moovBytes = (await fetchCencRange(spec, offset, offset + size - 1, signal, fileSize, validator)).bytes
+        const boxActRaw = callNativeStreamRaw('nativeStreamProtocolCencBoxAction', JSON.stringify({
+          type, size, offset, headerSize, alreadyHasMoov: !!moovBytes
+        }))
+        if (typeof boxActRaw === 'string') {
+          const action = JSON.parse(boxActRaw) as {
+            action: string
+            mdat?: { offset: number; length: number }
+            pssh?: { offset: number; length: number }
+            moovOffset?: number
+            fetch?: { start: number; end: number }
+            nextOffset: number
+          }
+          if (action.mdat) mdatRanges.push(action.mdat)
+          if (action.pssh) psshRanges.push(action.pssh)
+          if (action.moovOffset !== undefined && action.fetch) {
+            moovOffset = action.moovOffset
+            moovBytes = (await fetchCencRange(spec, action.fetch.start, action.fetch.end, signal, fileSize, validator)).bytes
+          }
+          offset = action.nextOffset
+        } else {
+          if (type === 'moof' || type === 'mfra') throw new Error('当前汽水 CENC 只支持非分片 MP4')
+          if (type === 'mdat') {
+            mdatRanges.push({ offset: offset + headerSize, length: size - headerSize })
+          } else if (type === 'pssh') {
+            psshRanges.push({ offset, length: size })
+          } else if (type === 'moov') {
+            if (moovBytes) throw new Error('汽水音频包含多个 moov box')
+            if (size > MAX_CENC_MOOV_BYTES) throw new Error('汽水 MP4 moov 超过 16 MiB 限制')
+            moovOffset = offset
+            moovBytes = (await fetchCencRange(spec, offset, offset + size - 1, signal, fileSize, validator)).bytes
+          }
+          offset += size
         }
-        offset += size
       }
       if (!moovBytes || moovOffset < 0 || !mdatRanges.length) throw new Error('汽水 CENC MP4 缺少 moov 或 mdat')
       nativeSessionId = await nativeAudioCencClassicSessionCreate(
@@ -635,6 +743,28 @@ function closeCencProtocolSession(token: string): void {
   void pending?.then((session) => nativeAudioCencClassicSessionClose(session.nativeSessionId)).catch(() => {})
 }
 
+
+function computeLegacyCencSpan(samples: NativeCencSampleRange[], outputOffset: number, outputEnd: number): { inputStart: number; inputEnd: number } {
+  let inputStart = outputOffset
+  let inputEnd = outputEnd
+  for (const sample of samples) {
+    if (
+      !Number.isSafeInteger(sample.offset) ||
+      !Number.isSafeInteger(sample.length) ||
+      sample.offset < 0 ||
+      sample.length <= 0 ||
+      sample.length > 1024 * 1024 ||
+      !Number.isSafeInteger(sample.offset + sample.length)
+    ) throw new Error('汽水 CENC 样本索引无效')
+    inputStart = Math.min(inputStart, sample.offset)
+    inputEnd = Math.max(inputEnd, sample.offset + sample.length - 1)
+  }
+  if (inputEnd - inputStart + 1 > MAX_CENC_RESPONSE_BYTES) {
+    throw new Error('汽水 CENC 单次解码范围超过 4 MiB')
+  }
+  return { inputStart, inputEnd }
+}
+
 async function serveCencStream(
   token: string,
   spec: RegisteredAudioStreamSpec,
@@ -678,23 +808,31 @@ async function serveCencStream(
         )
         if (samplesJson == null) throw new Error('Rust 未能读取汽水 CENC 样本索引')
         const samples = JSON.parse(samplesJson) as NativeCencSampleRange[]
-        let inputStart = outputOffset
-        let inputEnd = outputEnd
-        for (const sample of samples) {
-          if (
-            !Number.isSafeInteger(sample.offset) ||
-            !Number.isSafeInteger(sample.length) ||
-            sample.offset < 0 ||
-            sample.length <= 0 ||
-            sample.length > 1024 * 1024 ||
-            !Number.isSafeInteger(sample.offset + sample.length)
-          ) throw new Error('汽水 CENC 样本索引无效')
-          inputStart = Math.min(inputStart, sample.offset)
-          inputEnd = Math.max(inputEnd, sample.offset + sample.length - 1)
-        }
-        if (inputEnd - inputStart + 1 > MAX_CENC_RESPONSE_BYTES) {
-          throw new Error('汽水 CENC 单次解码范围超过 4 MiB')
-        }
+        const chunkPlanRaw = callNativeStreamRaw(
+          'nativeStreamProtocolCenc' + 'Chunk' + 'Plan',
+          JSON.stringify({
+            outputOffset,
+            end,
+            samples,
+            moovOffset: session.moovOffset,
+            moovClearLen: session.moovClear.length,
+            psshRanges: session.psshRanges
+          })
+        )
+        const chunkPlan = chunkPlanRaw
+          ? (JSON.parse(chunkPlanRaw) as {
+              done: boolean
+              inputStart: number
+              inputEnd: number
+              hasSamples: boolean
+              sliceStart: number
+              sliceEnd: number
+              nextOutputOffset: number
+              patches: Array<{ kind: string; dstOffset: number; srcOffset: number; srcEnd: number; value: string | null }>
+            })
+          : null
+        const inputStart = chunkPlan ? chunkPlan.inputStart : computeLegacyCencSpan(samples, outputOffset, outputEnd).inputStart
+        const inputEnd = chunkPlan ? chunkPlan.inputEnd : computeLegacyCencSpan(samples, outputOffset, outputEnd).inputEnd
         const fetched = await fetchCencRange(
           spec,
           inputStart,
@@ -713,31 +851,40 @@ async function serveCencStream(
         if (!clear || clear.length !== fetched.bytes.length) {
           throw new Error('汽水 CENC 样本解密失败')
         }
-        const output = Buffer.from(
-          clear.subarray(outputOffset - inputStart, outputEnd - inputStart + 1)
-        )
-        const moovStart = session.moovOffset
-        const moovEnd = moovStart + session.moovClear.length
-        const overlapStart = Math.max(outputOffset, moovStart)
-        const overlapEnd = Math.min(outputEnd + 1, moovEnd)
-        if (overlapStart < overlapEnd) {
-          session.moovClear.copy(
-            output,
-            overlapStart - outputOffset,
-            overlapStart - moovStart,
-            overlapEnd - moovStart
-          )
-        }
-        for (const pssh of session.psshRanges) {
-          const typeStart = pssh.offset + 4
-          const typeEnd = typeStart + 4
-          const patchStart = Math.max(outputOffset, typeStart)
-          const patchEnd = Math.min(outputEnd + 1, typeEnd)
-          if (patchStart < patchEnd) {
-            Buffer.from('free').copy(output, patchStart - outputOffset, patchStart - typeStart, patchEnd - typeStart)
+        const sliceStart = chunkPlan ? chunkPlan.sliceStart : outputOffset - inputStart
+        const sliceEnd = chunkPlan ? chunkPlan.sliceEnd : outputEnd - inputStart + 1
+        const output = Buffer.from(clear.subarray(sliceStart, sliceEnd))
+        if (chunkPlan) {
+          for (const patch of chunkPlan.patches) {
+            const srcBuf = patch.kind === 'moov'
+              ? session.moovClear
+              : Buffer.from(patch.value ?? 'free')
+            srcBuf.copy(output, patch.dstOffset, patch.srcOffset, patch.srcEnd)
+          }
+        } else {
+          const moovStart = session.moovOffset
+          const moovEnd = moovStart + session.moovClear.length
+          const overlapStart = Math.max(outputOffset, moovStart)
+          const overlapEnd = Math.min(outputEnd + 1, moovEnd)
+          if (overlapStart < overlapEnd) {
+            session.moovClear.copy(
+              output,
+              overlapStart - outputOffset,
+              overlapStart - moovStart,
+              overlapEnd - moovStart
+            )
+          }
+          for (const pssh of session.psshRanges) {
+            const typeStart = pssh.offset + 4
+            const typeEnd = typeStart + 4
+            const patchStart = Math.max(outputOffset, typeStart)
+            const patchEnd = Math.min(outputEnd + 1, typeEnd)
+            if (patchStart < patchEnd) {
+              Buffer.from('free').copy(output, patchStart - outputOffset, patchStart - typeStart, patchEnd - typeStart)
+            }
           }
         }
-        outputOffset = outputEnd + 1
+        outputOffset = chunkPlan ? chunkPlan.nextOutputOffset : outputEnd + 1
         controller.enqueue(output)
       } catch (error) {
         if (signal.aborted || (error as Error)?.name === 'AbortError') {
@@ -870,16 +1017,24 @@ export function installAudioProtocol(): void {
   protocol.handle(SCHEME, async (request) => {
     const parsed = new URL(request.url)
     const token = parsed.pathname.replace(/^\/+/, '')
-    const spec = registry.get(token)
+    let spec: RegisteredAudioStreamSpec | undefined
+    const nativeSpecRaw = callNativeStreamRaw('nativeStreamProtocolRegistryTouch', token)
+    if (typeof nativeSpecRaw === 'string') {
+      spec = JSON.parse(nativeSpecRaw) as RegisteredAudioStreamSpec
+    } else {
+      spec = registry.get(token)
+      if (spec) {
+        // 命中即提到最新，避免「正在播放但注册得早」的流被后续注册淘汰
+        registry.delete(token)
+        registry.set(token, spec)
+      }
+    }
     if (!spec) {
       // 正在播的流被挤出 registry 时，<audio> 的下一次 Range 请求就会撞到这里，
       // 播放随即中断且没有任何提示——所以命中要刷新 LRU 位置（见下方 touch）。
       console.warn('[audio] 未知或已失效的流 token', token)
       return new Response(null, { status: 404 })
     }
-    // 命中即提到最新，避免「正在播放但注册得早」的流被后续注册淘汰
-    registry.delete(token)
-    registry.set(token, spec)
 
     const range = request.headers.get('Range')
     const prefetch =
@@ -903,82 +1058,151 @@ export function installAudioProtocol(): void {
       }
     }
 
-    const headers: Record<string, string> = { 'User-Agent': UPSTREAM_UA, ...(spec.headers ?? {}) }
-    // Range 头始终原样转发给上游，原始偏移用于流解密。
-    const upstreamStart = range ? parseRangeStart(range) : 0
-    if (range) headers['Range'] = range
+    const upstreamPlanRaw = callNativeStreamRaw(
+      'nativeStreamProtocolPlanUpstreamRequest',
+      JSON.stringify({
+        range,
+        headers: spec.headers ?? {},
+        presentHeaders: Array.from(request.headers.keys()),
+        methodIsGet: request.method === 'GET',
+        signalAborted: request.signal.aborted
+      })
+    )
+    const upstreamReq = upstreamPlanRaw
+      ? (JSON.parse(upstreamPlanRaw) as {
+          headers: Record<string, string>
+          upstreamStart: number | null
+          canServeFromPrefetch: boolean
+        })
+      : legacyUpstreamRequestSetup(range, spec.headers ?? {}, request.headers)
+    const headers = upstreamReq.headers
+    const upstreamStart = upstreamReq.upstreamStart
     if (upstreamStart != null) nativeRemoteStreamPlanRange(token, upstreamStart)
-    if (prefetch && !CACHE_BYPASS_HEADERS.some((header) => request.headers.has(header))) {
+    if (prefetch && upstreamReq.canServeFromPrefetch) {
       const cached = fromPrefetch(prefetch, range, request.signal)
       if (cached) return cached
     }
-    let upstream: Response
-    try {
-      upstream = await fetchUpstreamOnce(spec.url, headers, request.signal)
-    } catch (e) {
-      // 取消属正常流程（seek/换歌），不当错误报
-      if (request.signal.aborted || (e as Error)?.name === 'AbortError') {
-        return new Response(null, { status: 499 })
-      }
-      if (!isRetryable(e)) {
-        // 别静默吞掉：代理不可达/DNS/证书失败在这里全都长得像一个光秃秃的 502
-        console.error('[audio] 上游取流失败', spec.url, e)
-        return new Response(null, { status: 502 })
-      }
-      // 仅重试当前请求。不能 closeAllConnections()：它会把正在播放或刚切换的其他歌曲
-      // 一并中止，制造与真实网络故障无关的 net::ERR_ABORTED。
-      // 等响应头超时多为 http CDN 的 IPv6/路由问题（同 music.tc.qq.com 已知故障），
-      // 升级 https 重新选路通常能恢复；其它可重试网络错误仍用原 URL。
-      const retryUrl =
-        e instanceof HeaderTimeoutError ? (httpsUpgrade(spec.url) ?? spec.url) : spec.url
-      if (e instanceof HeaderTimeoutError) {
-        // 「重启才恢复」的典型根因是主机解析器缓存了坏 IP/坏路由：清掉后重试才能重新解析，
-        // 而不是继续连同一个坏地址。仅清 DNS 缓存，不影响正在播放的其它歌曲。
-        await session.defaultSession.clearHostResolverCache().catch(() => {})
-      }
-      console.warn('[audio] 上游取流失败，等待后重试', (e as Error)?.message ?? e, retryUrl)
+    const attemptFetch = async (): Promise<{ response: Response } | { early: Response }> => {
       try {
-        await sleep(NET_RETRY_DELAY)
-        upstream = await fetchUpstreamOnce(retryUrl, headers, request.signal)
-      } catch (e2) {
-        if (request.signal.aborted || (e2 as Error)?.name === 'AbortError') {
-          return new Response(null, { status: 499 })
+        return { response: await fetchUpstreamOnce(spec.url!, headers, request.signal) }
+      } catch (e) {
+        const message = (e as Error)?.message ?? String(e)
+        const rawRetry = callNativeStreamRaw(
+          'nativeStreamProtocolPlanRetry',
+          JSON.stringify({
+            url: spec.url,
+            message,
+            headerTimeout: e instanceof HeaderTimeoutError,
+            signalAborted: request.signal.aborted,
+            attempt: 0
+          })
+        )
+        const decision: { action: string; status?: number; reason?: string; retryUrl?: string; clearDnsCache?: boolean; delayMs?: number } =
+          typeof rawRetry === 'string'
+            ? JSON.parse(rawRetry)
+            : legacyRetryDecision(spec.url!, e, request.signal.aborted, 0)
+        if (decision.action === 'aborted') return { early: new Response(null, { status: 499 }) }
+        if (decision.action === 'fail') {
+          if (decision.reason === 'not_retryable') {
+            console.error('[audio] 上游取流失败', spec.url, e)
+          }
+          return { early: new Response(null, { status: decision.status ?? 502 }) }
         }
-        if (e2 instanceof HeaderTimeoutError) {
-          console.error('[audio] 上游响应超时（重试后仍超时）', spec.url)
-          return new Response(null, { status: 504 })
+        const retryUrl = decision.retryUrl ?? spec.url!
+        if (decision.clearDnsCache) {
+          await session.defaultSession.clearHostResolverCache().catch(() => {})
         }
-        console.error('[audio] 上游取流失败（重试后仍失败）', spec.url, e2)
-        return new Response(null, { status: 502 })
+        console.warn('[audio] 上游取流失败，等待后重试', message, retryUrl)
+        try {
+          await sleep(decision.delayMs ?? NET_RETRY_DELAY)
+          return { response: await fetchUpstreamOnce(retryUrl, headers, request.signal) }
+        } catch (e2) {
+          const rawSecond = callNativeStreamRaw(
+            'nativeStreamProtocolPlanRetry',
+            JSON.stringify({
+              url: retryUrl,
+              message: (e2 as Error)?.message ?? String(e2),
+              headerTimeout: e2 instanceof HeaderTimeoutError,
+              signalAborted: request.signal.aborted,
+              attempt: 1
+            })
+          )
+          const second = typeof rawSecond === 'string'
+            ? (JSON.parse(rawSecond) as { status?: number })
+            : { status: request.signal.aborted || (e2 as Error)?.name === 'AbortError' ? 499 : e2 instanceof HeaderTimeoutError ? 504 : 502 }
+          if (second.status === 499 || request.signal.aborted || (e2 as Error)?.name === 'AbortError') {
+            return { early: new Response(null, { status: 499 }) }
+          }
+          console.error(
+            second.status === 504 ? '[audio] 上游响应超时（重试后仍超时）' : '[audio] 上游取流失败（重试后仍失败）',
+            spec.url,
+            e2
+          )
+          return { early: new Response(null, { status: second.status ?? 502 }) }
+        }
       }
     }
-    if (upstream.status >= 400 || !upstream.body) {
+    const fetched = await attemptFetch()
+    if ('early' in fetched) return fetched.early
+    const upstream = fetched.response
+
+    const cl = upstream.headers.get('content-length')
+    const cr = upstream.headers.get('content-range')
+    const respPlanRaw = callNativeStreamRaw(
+      'nativeStreamProtocolPlanUpstreamResponse',
+      JSON.stringify({
+        status: upstream.status,
+        hasBody: !!upstream.body,
+        range,
+        upstreamStart,
+        specContentType: spec.contentType,
+        url: spec.url,
+        contentType: upstream.headers.get('content-type'),
+        contentLength: cl,
+        contentRange: cr
+      })
+    )
+    const respPlan = respPlanRaw
+      ? (JSON.parse(respPlanRaw) as {
+          proceed: boolean
+          status: number
+          effectiveStart: number | null
+          headers: Record<string, string | null>
+        })
+      : null
+    if (upstream.status >= 400 || !upstream.body || (respPlan && !respPlan.proceed)) {
       // 错误响应同样带 body，不取消就会一直占着上游连接（连接池耗尽后新请求发不出去）
       void upstream.body?.cancel().catch(() => {})
-      return new Response(null, { status: upstream.status >= 400 ? upstream.status : 502 })
+      const fallbackStatus = respPlan?.status ?? (upstream.status >= 400 ? upstream.status : 502)
+      return new Response(null, { status: fallbackStatus })
     }
 
     // 上游忽略 Range 并返回完整文件时，解密从文件头开始。
-    const effectiveStart =
-      upstream.status === 200 && upstreamStart != null && upstreamStart > 0 ? 0 : upstreamStart
-    if (effectiveStart !== upstreamStart) nativeRemoteStreamPlanRange(token, 0)
+    const effectiveStart = respPlan
+      ? respPlan.effectiveStart
+      : upstream.status === 200 && upstreamStart != null && upstreamStart > 0 ? 0 : upstreamStart
+    if (effectiveStart !== upstreamStart) nativeRemoteStreamPlanRange(token, effectiveStart ?? 0)
 
     const out = new Headers()
-    out.set('Access-Control-Allow-Origin', '*')
-    out.set('Accept-Ranges', 'bytes')
-    out.set(
-      'Content-Type',
-      spec.contentType ??
-        mimeFromUrl(spec.url) ??
-        upstream.headers.get('content-type') ??
-        'audio/mpeg'
-    )
-    const cl = upstream.headers.get('content-length')
-    const cr = upstream.headers.get('content-range')
+    if (respPlan) {
+      for (const [key, value] of Object.entries(respPlan.headers)) {
+        if (typeof value === 'string' && value) out.set(key, value)
+      }
+    } else {
+      out.set('Access-Control-Allow-Origin', '*')
+      out.set('Accept-Ranges', 'bytes')
+      out.set(
+        'Content-Type',
+        spec.contentType ??
+          mimeFromUrl(spec.url) ??
+          upstream.headers.get('content-type') ??
+          'audio/mpeg'
+      )
+      if (cl) out.set('Content-Length', cl)
+    }
     // 206 必须带 Content-Range，否则是非法响应（<audio> 会直接放弃）；上游漏给时按整段 200 回。
-    const status = upstream.status === 206 && !cr ? 200 : upstream.status
-    if (cl) out.set('Content-Length', cl)
-    if (cr && status === 206) out.set('Content-Range', cr)
+    const status = respPlan ? respPlan.status : upstream.status === 206 && !cr ? 200 : upstream.status
+    if (!respPlan && cr && status === 206) out.set('Content-Range', cr)
 
     const nativeStreamId = spec.ekey ? nativeAudioStreamCreate(spec.ekey) : null
     const fallbackFactory = spec.ekey ? () => createAudioDecryptor(spec.ekey!) : null
@@ -1029,17 +1253,24 @@ export function installAudioProtocol(): void {
  * 注册一路音频流，返回可直接喂 <audio> 的 kunyin:// URL。
  * 超出上限时淘汰最久未被请求的一路（Map 迭代序即 LRU 序，handler 命中时会 touch）。
  */
+function releaseEvictedStream(oldest: string): void {
+  if (activePrefetch?.token === oldest) {
+    activePrefetch.session?.close()
+    activePrefetch = undefined
+  }
+  nativeRemotePlaybackShadowClose(oldest)
+  closeCencProtocolSession(oldest)
+}
+
 export function registerAudioStream(spec: AudioStreamSpec): string {
-  while (registry.size >= MAX_ENTRIES) {
-    const oldest = registry.keys().next().value
-    if (oldest === undefined) break
-    registry.delete(oldest)
-    if (activePrefetch?.token === oldest) {
-      activePrefetch.session?.close()
-      activePrefetch = undefined
+  const useNativeRegistry = callNativeStreamRaw('nativeStreamProtocolRegistryTouch', '__probe_nonexistent__') !== undefined
+  if (!useNativeRegistry) {
+    while (registry.size >= MAX_ENTRIES) {
+      const oldest = registry.keys().next().value
+      if (oldest === undefined) break
+      registry.delete(oldest)
+      releaseEvictedStream(oldest)
     }
-    nativeRemotePlaybackShadowClose(oldest)
-    closeCencProtocolSession(oldest)
   }
   const token = randomBytes(8).toString('hex')
   const registeredSpec: RegisteredAudioStreamSpec = spec.cenc
@@ -1058,6 +1289,23 @@ export function registerAudioStream(spec: AudioStreamSpec): string {
   if (spec.url && normalizedUrl) {
     nativeRemotePlaybackShadowCreate(token, normalizedUrl, spec.contentType, spec.ekey, 0)
   }
-  registry.set(token, normalizedUrl ? { ...registeredSpec, url: normalizedUrl } : registeredSpec)
+  const finalSpec = normalizedUrl ? { ...registeredSpec, url: normalizedUrl } : registeredSpec
+  if (useNativeRegistry) {
+    // 同步镜像供回退与本地清理使用，权威 LRU 顺序与淘汰由 Rust registry 维护。
+    const regRaw = callNativeStreamRaw('nativeStreamProtocolRegistryRegister', JSON.stringify({ token, spec: finalSpec }))
+    if (typeof regRaw === 'string') {
+      const parsed = JSON.parse(regRaw) as { evicted?: string[] }
+      for (const evicted of parsed.evicted ?? []) releaseEvictedStream(evicted)
+    }
+    registry.delete(token)
+    registry.set(token, finalSpec)
+    while (registry.size > MAX_ENTRIES) {
+      const oldest = registry.keys().next().value
+      if (oldest === undefined) break
+      registry.delete(oldest)
+    }
+  } else {
+    registry.set(token, finalSpec)
+  }
   return `${SCHEME}://stream/${token}`
 }

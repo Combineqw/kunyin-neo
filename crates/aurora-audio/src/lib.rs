@@ -27,6 +27,8 @@ use symphonia::core::formats::{FormatOptions, FormatReader, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 
+pub mod stream_plan;
+
 mod qmc2;
 pub use qmc2::{decrypt_qmc2_chunk, Qmc2Decryptor};
 
@@ -1064,8 +1066,8 @@ impl NativeAudioDecoder {
     pub fn seek_ms(&mut self, target_ms: u64) -> Result<(), AudioDecodeError> {
         use symphonia::core::units::Time;
         let secs = (target_ms as f64) / 1000.0;
-        let time = Time::try_from_secs_f64(secs)
-            .unwrap_or_else(|| Time::from((target_ms / 1000) as u32));
+        let time =
+            Time::try_from_secs_f64(secs).unwrap_or_else(|| Time::from((target_ms / 1000) as u32));
         let seek_to = symphonia::core::formats::SeekTo::Time {
             time,
             track_id: Some(self.track_id),
@@ -1424,9 +1426,7 @@ fn wait_until_playing_or_stop(
     stop: &AtomicBool,
 ) -> bool {
     let (lock, wake) = &**state;
-    let mut guard = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     while guard.status != NativePlaybackStatus::Playing && !stop.load(Ordering::Acquire) {
         guard = wake
             .wait(guard)
@@ -1606,9 +1606,8 @@ impl NativePlaybackEngine {
         let source_codec_id = decoder.codec_id;
         let duration_frames = decoder.info().duration_frames;
         let capacity_frames = source_format.sample_rate.saturating_mul(2) as usize;
-        let output = AudioOutputEndpoint::Hardware(NativeOutputController::open(
-            capacity_frames.max(1),
-        )?);
+        let output =
+            AudioOutputEndpoint::Hardware(NativeOutputController::open(capacity_frames.max(1))?);
         Self::from_decoder(path, decoder, source_codec_id, duration_frames, output)
     }
 
@@ -1733,11 +1732,11 @@ impl NativePlaybackEngine {
     }
 
     pub fn queue_next(&mut self, path: &Path, track_index: usize) {
-        let feed = match start_gapless_track_feed(path.to_path_buf(), track_index, self.source_format)
-        {
-            Ok(feed) => feed,
-            Err(_) => return,
-        };
+        let feed =
+            match start_gapless_track_feed(path.to_path_buf(), track_index, self.source_format) {
+                Ok(feed) => feed,
+                Err(_) => return,
+            };
         let mut gapless = self
             .gapless
             .lock()

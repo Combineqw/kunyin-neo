@@ -13,8 +13,8 @@ import { useSettingsStore } from '../stores/settings'
 import { useDownloadStore } from '../stores/download'
 import { useArtistStore, type ArtistTab } from '../stores/artist'
 import { coverUrl } from '../utils/cover'
+import { buildAlbumDownloadOptions } from '../utils/albumDownload'
 import {
-  albumFolderName,
   getMusicItemKey,
   publishTimestamp,
   publishYear,
@@ -246,7 +246,7 @@ function downloadSelectedAlbums(): void {
   if (!albumSelection.value.length) return
   albumQualityDialog.value = true
 }
-/** 选定音质后逐个专辑拉歌，按「年份 艺人 - 专辑名」子目录 + 曲目号加入下载队列 */
+/** 选定音质后逐个专辑拉歌，使用与专辑页相同的归组、目录和曲号。 */
 async function onAlbumQualityPicked(qualityId: string): Promise<void> {
   const selected = [...albumSelection.value]
   albumQualityDialog.value = false
@@ -258,16 +258,12 @@ async function onAlbumQualityPicked(qualityId: string): Promise<void> {
       const res = await window.api.discover
         .albumSongs(album.source, album.id, 0, 200)
         .catch(() => null)
-      const list = res?.result ?? []
-      const subDir = albumFolderName({
-        name: album.name,
-        artist: album.artist || info.value?.name,
-        publishTime: album.publishTime
+      if (!res) continue
+      const options = buildAlbumDownloadOptions({ ...album, artist: album.artist || info.value?.name }, res)
+      res.result.forEach((song, i) => {
+        void download.add(song, qualityId, options[i])
       })
-      list.forEach((song, i) => {
-        void download.add(song, qualityId, { subDir, trackNumber: i + 1 })
-      })
-      songCount += list.length
+      songCount += res.result.length
     }
     showToast(`已加入下载 ${selected.length} 张专辑（${songCount} 首）`)
   } finally {

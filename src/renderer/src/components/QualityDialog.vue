@@ -4,6 +4,7 @@ import { storeToRefs } from 'pinia'
 import { QUALITY_IDS, QUALITY_NAMES, blockedQualityIds, type MusicItem } from '@common'
 import { useSettingsStore } from '../stores/settings'
 import { useDownloadStore } from '../stores/download'
+import type { AlbumDownloadOptions } from '../utils/albumDownload'
 
 // 下载音质选择弹窗（LX DownloadModal / DownloadMultipleModal 风格：
 // 居中标题 + 竖排音质按钮，点选即开始下载）。
@@ -13,10 +14,8 @@ import { useDownloadStore } from '../stores/download'
 const props = defineProps<{
   items: MusicItem[]
   listName?: string
-  /** 整专下载：所有曲目保存到该子目录（专辑名） */
-  subDir?: string
-  /** 整专下载：按曲目顺序给文件名加两位轨号（配合「文件名前缀轨号」设置） */
-  numbered?: boolean
+  /** 仅整专入口传入；按 items 顺序提供专辑和分碟信息。 */
+  albumOptions?: readonly AlbumDownloadOptions[]
   /** 自定义标题（纯音质选择模式用，例如「下载 N 张专辑」；items 为空时仅选档不下载） */
   label?: string
 }>()
@@ -59,15 +58,8 @@ function fmtSize(bytes: number): string {
 }
 
 function pick(id: string): void {
-  const base = {
-    listName: props.listName,
-    subDir: props.subDir
-  }
   props.items.forEach((item, i) => {
-    void download.add(item, id, {
-      ...base,
-      trackNumber: props.numbered ? i + 1 : undefined
-    })
+    void download.add(item, id, { listName: props.listName, ...props.albumOptions?.[i] })
   })
   emit('added', id)
   emit('close')

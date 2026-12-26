@@ -6,6 +6,13 @@ import type { MusicItem } from './music'
 
 export type DownloadStatus = 'waiting' | 'downloading' | 'paused' | 'completed' | 'failed'
 
+/** 多碟专辑的碟号、碟名和碟内曲号（不同于整专连续曲号）。 */
+export interface DownloadDisc {
+  no: number
+  name?: string
+  trackNumber?: number
+}
+
 export interface DownloadTask {
   /** 唯一键：`source_id_qualityId` */
   taskKey: string
@@ -27,7 +34,10 @@ export interface DownloadTask {
   /** 完成后的最终文件路径 */
   filePath: string
   errorMessage: string
-  /** 整专下载时的子目录（专辑名） */
+  /** 由整专下载入口生成；普通单曲不参与归组。 */
+  albumKey?: string
+  disc?: DownloadDisc
+  /** 整专下载时共用的子目录（不含分碟目录） */
   subDir: string
   /** 按歌单名分组下载时的子目录（歌单名，groupByListName 开启时使用） */
   listName: string
@@ -40,6 +50,10 @@ export interface AddDownloadInput {
   item: MusicItem
   /** 指定音质 id；不给则按首选音质从高到低选可用的 */
   qualityId?: string
+  albumKey?: string
+  disc?: DownloadDisc
+  /** 专辑级元数据，合辑的艺人可能和各轨歌手不同。 */
+  albumInfo?: { name: string; artist?: string; year?: string }
   subDir?: string
   trackNumber?: number
   /** 歌单名（groupByListName 开启时作为下载目录下的子目录名） */

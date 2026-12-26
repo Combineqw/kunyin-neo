@@ -217,10 +217,10 @@ fn spawn_deck(source: DeckSource, spec: DeckSpec) -> Deck {
         };
 
         let feed_chunk = |chunk: DecodedPcmChunk,
-                              resampler: &mut Option<StreamResampler>,
-                              source_head_skip: &mut u64,
-                              output_head_skip: &mut u64,
-                              first_format: &mut Option<PcmFormat>|
+                          resampler: &mut Option<StreamResampler>,
+                          source_head_skip: &mut u64,
+                          output_head_skip: &mut u64,
+                          first_format: &mut Option<PcmFormat>|
          -> bool {
             let fmt = chunk.format;
             if resampler.is_none() {
@@ -785,7 +785,11 @@ impl MixEngine {
         let padding = self.current_padding;
         let was_playing = self.phase == Phase::Playing;
         let format = self.open_stream(cache, hint, mime, track_id, padding, Some(start_ms))?;
-        self.phase = if was_playing { Phase::Playing } else { Phase::Paused };
+        self.phase = if was_playing {
+            Phase::Playing
+        } else {
+            Phase::Paused
+        };
         Ok(format)
     }
 
@@ -1845,7 +1849,10 @@ mod tests {
             let local = i as f32;
             let (ga, gb) = overlap_gains(&plan, local, 1000.0);
             let power = ga * ga + gb * gb;
-            assert!((power - 1.0).abs() < 1e-4, "local {local}: ga={ga} gb={gb} power={power}");
+            assert!(
+                (power - 1.0).abs() < 1e-4,
+                "local {local}: ga={ga} gb={gb} power={power}"
+            );
         }
         let (ga0, gb0) = overlap_gains(&plan, 0.0, 1000.0);
         assert!((ga0 - 1.0).abs() < 1e-6 && gb0.abs() < 1e-6);
@@ -1869,7 +1876,10 @@ mod tests {
         let (_, gb_start) = overlap_gains(&plan, 1000.0, 2000.0);
         assert!(gb_start.abs() < 1e-6);
         let (ga_before, _) = overlap_gains(&plan, 500.0, 2000.0);
-        assert!((ga_before - 0.9239).abs() < 1e-3, "A fades slowly from the start: {ga_before}");
+        assert!(
+            (ga_before - 0.9239).abs() < 1e-3,
+            "A fades slowly from the start: {ga_before}"
+        );
     }
 
     #[test]
@@ -1894,630 +1904,793 @@ mod tests {
         let hp_at_2000 = run(Biquad::high_pass(400.0, sr, 0.707), 2000.0);
         let lp_reject_db = 10.0 * (lp_at_2000 / lp_at_80).log10();
         let hp_reject_db = 10.0 * (hp_at_80 / hp_at_2000).log10();
-        assert!(lp_reject_db < -12.0, "low-pass must attenuate 2 kHz by >= 12 dB relative to 80 Hz: {lp_reject_db} dB");
-        assert!(hp_reject_db < -12.0, "high-pass must attenuate 80 Hz by >= 12 dB relative to 2 kHz: {hp_reject_db} dB");
+        assert!(
+            lp_reject_db < -12.0,
+            "low-pass must attenuate 2 kHz by >= 12 dB relative to 80 Hz: {lp_reject_db} dB"
+        );
+        assert!(
+            hp_reject_db < -12.0,
+            "high-pass must attenuate 80 Hz by >= 12 dB relative to 2 kHz: {hp_reject_db} dB"
+        );
     }
-// ── T3: mixing anti-clipping (limiter ceiling) at the engine level ──
-// Two full-scale decks (A: 1 kHz, B: 1.1 kHz at amplitude 1.0) crossfaded;
-// the summed output must never exceed -0.3 dBFS.
+    // ── T3: mixing anti-clipping (limiter ceiling) at the engine level ──
+    // Two full-scale decks (A: 1 kHz, B: 1.1 kHz at amplitude 1.0) crossfaded;
+    // the summed output must never exceed -0.3 dBFS.
 
-fn test_queue(capacity_frames: usize) -> SharedPcmQueue {
-    SharedPcmQueue::new(
-        PcmFormat {
+    fn test_queue(capacity_frames: usize) -> SharedPcmQueue {
+        SharedPcmQueue::new(
+            PcmFormat {
+                sample_rate: 48_000,
+                channels: 2,
+            },
+            capacity_frames,
+        )
+    }
+
+    fn drain_queue_into(queue: &SharedPcmQueue, out: &mut Vec<f32>) {
+        let ch = usize::from(queue.format().channels.max(1));
+        let mut buf = vec![0.0f32; 8192 * ch];
+        loop {
+            let frames = queue.pop_interleaved(&mut buf);
+            if frames == 0 {
+                break;
+            }
+            out.extend_from_slice(&buf[..frames * ch]);
+        }
+    }
+
+    #[test]
+    fn t3_full_scale_crossfade_never_exceeds_minus_point_three_dbfs() {
+        // Engine-level: single 48 kHz stereo WAV cache, B armed from a WAV cache switched in later.
+        let a_bytes = wav_bytes_full_scale(48_000, 2, 1.2, 1000.0, 1.0);
+        let b_bytes = wav_bytes_full_scale(48_000, 2, 1.2, 1100.0, 1.0);
+        let a = cache_from("t3-a", &a_bytes);
+        let b = cache_from("t3-b", &b_bytes);
+        let format = PcmFormat {
             sample_rate: 48_000,
             channels: 2,
-        },
-        capacity_frames,
-    )
-}
-
-
-fn drain_queue_into(queue: &SharedPcmQueue, out: &mut Vec<f32>) {
-    let ch = usize::from(queue.format().channels.max(1));
-    let mut buf = vec![0.0f32; 8192 * ch];
-    loop {
-        let frames = queue.pop_interleaved(&mut buf);
-        if frames == 0 {
-            break;
-        }
-        out.extend_from_slice(&buf[..frames * ch]);
-    }
-}
-
-
-#[test]
-fn t3_full_scale_crossfade_never_exceeds_minus_point_three_dbfs() {
-    // Engine-level: single 48 kHz stereo WAV cache, B armed from a WAV cache switched in later.
-    let a_bytes = wav_bytes_full_scale(48_000, 2, 1.2, 1000.0, 1.0);
-    let b_bytes = wav_bytes_full_scale(48_000, 2, 1.2, 1100.0, 1.0);
-    let a = cache_from("t3-a", &a_bytes);
-    let b = cache_from("t3-b", &b_bytes);
-    let format = PcmFormat {
-        sample_rate: 48_000,
-        channels: 2,
-    };
-    let queue = test_queue(96_000);
-    let options = MixOptions {
-        mode: MixMode::AutoMix,
-        ..MixOptions::default()
-    };
-    let mut engine = MixEngine::new(format, queue.clone(), options);
-    engine
-        .open_stream(a, Some("wav".into()), None, 0, PaddingTrim::default(), None)
-        .unwrap();
-    engine.play();
-    // Let the engine buffer a little, then arm B from a local path for analysis.
-    let path_a = std::env::temp_dir().join(format!("kunyin-t3-a-{}.wav", std::process::id()));
-    let path_b = std::env::temp_dir().join(format!("kunyin-t3-b-{}.wav", std::process::id()));
-    std::fs::write(&path_a, &a_bytes).unwrap();
-    std::fs::write(&path_b, &b_bytes).unwrap();
-    // Explicit arm: both full-scale; force an equal-power crossfade plan.
-    let mut plan = TransitionPlan::gapless(TransitionLogEntry {
-        strategy: "crossfade".into(),
-        outcome: "planned".into(),
-        ..Default::default()
-    });
-    plan.strategy = TransitionStrategy::Crossfade;
-    let overlap = 24_000u64; // 0.5 s
-    plan.overlap_frames = overlap;
-    plan.fade_in_frames = overlap;
-    plan.fade_out_frames = overlap;
-    plan.audible_switch_offset = overlap / 2;
-    plan.b_entry_delay_frames = 0;
-    plan.gain_a = 1.0;
-    plan.gain_b = 1.0;
-    engine.arm_cached_with_plan(b, 1, format, Some(57_600), plan);
-    let mut pcm: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(20);
-    loop {
-        engine.tick_successor();
-        engine.tick_successor();
-    let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut pcm);
-        engine.refresh_audible();
-        if engine.phase_name() == "ended" {
-            break;
-        }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(
-            std::time::Instant::now() < deadline,
-            "engine stuck: {}",
-            engine.drain_summary()
-        );
-        thread::sleep(Duration::from_millis(1));
-    }
-    engine.tick_successor();
-    let _ = engine.pump(1024);
-    drain_queue_into(&queue, &mut pcm);
-    let _ = std::fs::remove_file(&path_a);
-    let _ = std::fs::remove_file(&path_b);
-    let peak = pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
-    let ceiling = 10.0f32.powf(-0.3 / 20.0);
-    assert!(
-        pcm.len() > 10_000,
-        "not enough audio: {} samples",
-        pcm.len()
-    );
-    assert!(
-        peak <= ceiling + 1e-3,
-        "peak {peak} exceeds ceiling {ceiling}"
-    );
-    assert_eq!(engine.transitions_completed, 1);
-    assert_eq!(engine.audible_track_id(), Some(1));
-    let snapshot = engine.limiter_snapshot();
-    assert!(snapshot.limited_frames > 0, "limiter did not engage");
-}
-
-fn wav_bytes_full_scale(
-    sample_rate: u32,
-    channels: u16,
-    seconds: f32,
-    freq: f32,
-    amplitude: f32,
-) -> Vec<u8> {
-    let frames = (seconds * sample_rate as f32) as usize;
-    let data_len = frames * usize::from(channels) * 2;
-    let mut bytes = Vec::with_capacity(44 + data_len);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&sample_rate.to_le_bytes());
-    bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
-    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
-    for i in 0..frames {
-        let v =
-            amplitude * (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate as f32).sin();
-        let s = (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-        for _ in 0..channels {
-            bytes.extend_from_slice(&s.to_le_bytes());
-        }
-    }
-    bytes
-}
-
-fn cache_from(id: &str, bytes: &[u8]) -> Arc<Mutex<StreamCache>> {
-    let cache = Arc::new(Mutex::new(StreamCache::new(id, 16 * 1024 * 1024, None)));
-    {
-        let mut c = cache.lock().unwrap();
-        c.set_total_length(bytes.len() as u64);
-        c.write_chunk(0, bytes).unwrap();
-    }
-    cache
-}
-
-// ── T4: BeatAlign alignment precision (15 ms) with synthetic click tracks ──
-
-fn click_wav_bytes(
-    sample_rate: u32,
-    bpm: f32,
-    seconds: f32,
-    phase_ms: f32,
-    click_freq: f32,
-) -> Vec<u8> {
-    let channels = 2u16;
-    let frames = (seconds * sample_rate as f32) as usize;
-    let data_len = frames * usize::from(channels) * 2;
-    let mut bytes = Vec::with_capacity(44 + data_len);
-    bytes.extend_from_slice(b"RIFF");
-    bytes.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
-    bytes.extend_from_slice(b"WAVEfmt ");
-    bytes.extend_from_slice(&16u32.to_le_bytes());
-    bytes.extend_from_slice(&1u16.to_le_bytes());
-    bytes.extend_from_slice(&channels.to_le_bytes());
-    bytes.extend_from_slice(&sample_rate.to_le_bytes());
-    bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
-    bytes.extend_from_slice(&(channels * 2).to_le_bytes());
-    bytes.extend_from_slice(&16u16.to_le_bytes());
-    bytes.extend_from_slice(b"data");
-    bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
-    let mut samples = vec![0.0f32; frames];
-    let period = 60.0 / bpm;
-    let mut t = phase_ms / 1000.0;
-    while t < seconds {
-        let start = (t * sample_rate as f32) as usize;
-        let len = ((0.010 * sample_rate as f32) as usize).min(frames.saturating_sub(start));
-        for (i, slot) in samples[start..start + len].iter_mut().enumerate() {
-            let env = (-(i as f32) / (0.0025 * sample_rate as f32)).exp();
-            *slot += 0.7
-                * env
-                * (2.0 * std::f32::consts::PI * click_freq * i as f32 / sample_rate as f32).sin();
-        }
-        t += period;
-    }
-    for s in &samples {
-        let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
-        for _ in 0..channels {
-            bytes.extend_from_slice(&v.to_le_bytes());
-        }
-    }
-    bytes
-}
-
-/// Detect click onset times (ms) in an interleaved stereo buffer by threshold
-/// Goertzel band power at `freq` over a window of interleaved stereo samples.
-fn goertzel_power(pcm: &[f32], start_frame: usize, frames: usize, freq: f32, sample_rate: u32) -> f32 {
-    let n = frames.min(pcm.len() / 2 - start_frame) as f32;
-    if n <= 1.0 {
-        return 0.0;
-    }
-    let w = 2.0 * std::f32::consts::PI * freq / sample_rate as f32;
-    let coeff = 2.0 * w.cos();
-    let (mut s1, mut s2) = (0.0f32, 0.0f32);
-    for i in 0..n as usize {
-        let x = pcm[(start_frame + i) * 2];
-        let s0 = x + coeff * s1 - s2;
-        s2 = s1;
-        s1 = s0;
-    }
-    (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (n * n)
-}
-
-/// Onset detector for one frequency band: returns the first sample-time (ms) of
-/// each burst whose band power crosses `threshold`, with a `min_gap_ms` refractory.
-fn detect_band_onsets(
-    pcm: &[f32],
-    sample_rate: u32,
-    band_hz: f32,
-    min_gap_ms: f32,
-    threshold: f32,
-) -> Vec<f32> {
-    let window = (0.012 * sample_rate as f32) as usize;
-    let step = (0.001 * sample_rate as f32) as usize;
-    let frames = pcm.len() / 2;
-    let mut onsets = Vec::new();
-    let mut last: Option<usize> = None;
-    let min_gap = (min_gap_ms * sample_rate as f32 / 1000.0) as usize;
-    let mut frame = 0usize;
-    while frame + window < frames {
-        if last.map(|l| frame >= l + min_gap).unwrap_or(true) {
-            let power = goertzel_power(pcm, frame, window, band_hz, sample_rate);
-            if power > threshold {
-                onsets.push(frame as f32 * 1000.0 / sample_rate as f32);
-                last = Some(frame);
-                frame += min_gap;
-                continue;
-            }
-        }
-        frame += step;
-    }
-    onsets
-}
-
-#[test]
-fn t4_beat_align_lands_click_grid_within_15ms() {
-    // A = 120 BPM @ 48k (2 kHz clicks every 500 ms from 0); B = 124 BPM @ 48k
-    // (3 kHz clicks, first at 40 ms then every 483.87 ms). Plan: 2 s overlap
-    // ending at A's 3 s end (start 1000 ms); B nudged to 120/124 speed so its
-    // clicks land on A's 500 ms grid, then ramps back to 1.0x.
-    let sr = 48_000u32;
-    let a_bytes = click_wav_bytes(sr, 120.0, 3.0, 0.0, 2000.0);
-    let b_bytes = click_wav_bytes(sr, 124.0, 4.0, 40.0, 3000.0);
-    let format = PcmFormat { sample_rate: sr, channels: 2 };
-    let queue = test_queue(96_000);
-    let options = MixOptions {
-        mode: MixMode::AutoMix,
-        ..MixOptions::default()
-    };
-    let mut engine = MixEngine::new(format, queue.clone(), options);
-    engine
-        .open_stream(cache_from("t4-a", &a_bytes), Some("wav".into()), None, 0, PaddingTrim::default(), None)
-        .unwrap();
-    engine.play();
-    let bpm_a = 120.0f32;
-    let bpm_b = 124.0f32;
-    let speed = bpm_a / bpm_b;
-    let overlap_frames = (sr as u64) * 2;
-    let period_b = 60_000.0 / bpm_b;
-    // B click n=2 occurs in output time at (40 + 2*period_b)/speed ms after B enters.
-    // Choose the entry delay so that this click lands on the local 1000 ms grid line.
-    let t_out_2 = (40.0 + 2.0 * period_b) / speed;
-    let entry_delay_ms = (1_000.0f32 - t_out_2).rem_euclid(500.0);
-    let entry_delay_frames = (entry_delay_ms * sr as f32 / 1000.0).round() as u64;
-    let fade_in_frames = overlap_frames - entry_delay_frames;
-    let mut plan = TransitionPlan::gapless(TransitionLogEntry {
-        strategy: "beatAlign".into(),
-        outcome: "planned".into(),
-        ..Default::default()
-    });
-    plan.strategy = TransitionStrategy::BeatAlign;
-    plan.overlap_frames = overlap_frames;
-    plan.b_entry_delay_frames = entry_delay_frames;
-    plan.fade_in_frames = fade_in_frames;
-    plan.fade_out_frames = overlap_frames;
-    plan.b_speed = speed;
-    plan.tempo_adjust = true;
-    plan.bass_swap = false;
-    plan.audible_switch_offset = entry_delay_frames;
-    plan.b_ramp_back_frames = (sr as u64) / 2;
-    plan.gain_a = 1.0;
-    plan.gain_b = 1.0;
-    engine.arm_cached_with_plan(
-        cache_from("t4-b", &b_bytes),
-        1,
-        format,
-        Some((4.0 * sr as f32) as u64),
-        plan,
-    );
-    let mut pcm: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(30);
-    loop {
-        engine.tick_successor();
-        let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut pcm);
-        engine.refresh_audible();
-        if engine.phase_name() == "ended" {
-            break;
-        }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine stuck: {}", engine.drain_summary());
-        thread::sleep(Duration::from_millis(1));
-    }
-    engine.tick_successor();
-    let _ = engine.pump(1024);
-    drain_queue_into(&queue, &mut pcm);
-    assert_eq!(engine.transitions_completed, 1);
-    // A's 2 kHz clicks and B's 3 kHz clicks live in distinct bands.
-    let a_onsets = detect_band_onsets(&pcm, sr, 2000.0, 300.0, 0.0006);
-    let b_onsets = detect_band_onsets(&pcm, sr, 3000.0, 300.0, 0.0006);
-    let overlap_start_ms = 1000.0f32;
-    let overlap_end_ms = overlap_start_ms + 2000.0;
-    let b_in_overlap: Vec<f32> = b_onsets
-        .iter()
-        .cloned()
-        .filter(|t| *t >= overlap_start_ms && *t <= overlap_end_ms)
-        .collect();
-    let a_in_overlap: Vec<f32> = a_onsets
-        .iter()
-        .cloned()
-        .filter(|t| *t >= overlap_start_ms && *t < overlap_end_ms)
-        .collect();
-    assert!(a_in_overlap.len() >= 3, "expected at least 3 A clicks inside the overlap, got {:?}", a_in_overlap);
-    assert!(b_in_overlap.len() >= 3, "expected at least 3 B clicks inside the overlap, got {:?} (all B: {:?})", b_in_overlap, b_onsets);
-    // Every B click inside the overlap must land within 15 ms of A's 500 ms grid.
-    let mut worst = 0.0f32;
-    for t in &b_in_overlap {
-        let rel = (t - overlap_start_ms) % 500.0;
-        let err = rel.min(500.0 - rel);
-        worst = worst.max(err);
-    }
-    assert!(worst <= 15.0, "B clicks off A's grid by {worst} ms: {:?} (A: {:?})", b_in_overlap, a_in_overlap);
-    // After the overlap B runs at 1.0x (124 BPM): spacing ≈ 483.87 ms.
-    let tail_b: Vec<f32> = b_onsets
-        .iter()
-        .cloned()
-        .filter(|t| *t >= overlap_end_ms + 1_000.0)
-        .collect();
-    assert!(tail_b.len() >= 2, "expected B clicks after settling: {:?}", b_onsets);
-    let spacing = tail_b[tail_b.len() - 1] - tail_b[tail_b.len() - 2];
-    assert!((spacing - 60_000.0 / 124.0).abs() < 12.0, "after the overlap B should run at 1.0x (spacing ≈ 483.9 ms), got {spacing} ms: {:?}", tail_b);
-}
-
-
-
-fn crossfade_plan_for(overlap_frames: u64) -> TransitionPlan {
-    let mut plan = TransitionPlan::gapless(TransitionLogEntry {
-        strategy: "crossfade".into(),
-        outcome: "planned".into(),
-        ..Default::default()
-    });
-    plan.strategy = TransitionStrategy::Crossfade;
-    plan.overlap_frames = overlap_frames;
-    plan.fade_in_frames = overlap_frames;
-    plan.fade_out_frames = overlap_frames;
-    plan.b_entry_delay_frames = 0;
-    plan.audible_switch_offset = overlap_frames / 2;
-    plan.gain_a = 1.0;
-    plan.gain_b = 1.0;
-    plan
-}
-
-fn run_engine_until(engine: &mut MixEngine, queue: &SharedPcmQueue, pcm: &mut Vec<f32>, min_frames: usize, max_ms: u64) {
-    let deadline = std::time::Instant::now() + Duration::from_millis(max_ms);
-    loop {
-        engine.tick_successor();
-        let _ = engine.pump(512);
-        drain_queue_into(queue, pcm);
-        engine.refresh_audible();
-        if pcm.len() / 2 >= min_frames {
-            break;
-        }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine stalled: {}", engine.drain_summary());
-        thread::sleep(Duration::from_millis(1));
-    }
-}
-
-#[test]
-fn t5_cancel_during_crossfade_drops_incoming_track_and_keeps_a_playing() {
-    let sr = 48_000u32;
-    let format = PcmFormat { sample_rate: sr, channels: 2 };
-    let queue = test_queue(96_000);
-    let options = MixOptions {
-        mode: MixMode::AutoMix,
-        ..MixOptions::default()
-    };
-    let mut engine = MixEngine::new(format, queue.clone(), options);
-    let a_bytes = wav_bytes_full_scale(sr, 2, 2.0, 1000.0, 0.5);
-    let b_bytes = wav_bytes_full_scale(sr, 2, 2.0, 2500.0, 0.5);
-    engine
-        .open_stream(cache_from("t5a-a", &a_bytes), Some("wav".into()), None, 0, PaddingTrim::default(), None)
-        .unwrap();
-    engine.play();
-    // Crossfade window [1.0 s, 2.0 s): overlap 1.0 s ending at A's 2.0 s end.
-    let overlap = sr as u64; // 48000 frames
-    engine.arm_cached_with_plan(
-        cache_from("t5a-b", &b_bytes),
-        1,
-        format,
-        Some(2 * sr as u64),
-        crossfade_plan_for(overlap),
-    );
-    let mut pcm: Vec<f32> = Vec::new();
-    // Run until 0.25 s into the overlap (1.25 s output): B (2.5 kHz) is now clearly present
-    // and the audible switch (overlap midpoint, 1.5 s) has not happened yet.
-    run_engine_until(&mut engine, &queue, &mut pcm, 60_000, 20_000);
-    assert_eq!(engine.transition_snapshot().map(|t| t.state), Some("running".to_string()));
-    let mid_slice_start = pcm.len() / 2 - 4_800; // last 100 ms
-    let power_b_mid = goertzel_power(&pcm, mid_slice_start, 4_800, 2500.0, sr);
-    let power_a_mid = goertzel_power(&pcm, mid_slice_start, 4_800, 1000.0, sr);
-    assert!(power_b_mid > power_a_mid * 0.01, "B should be audible mid-crossfade: b={power_b_mid} a={power_a_mid}");
-    assert_eq!(engine.audible_track_id(), Some(0), "switch happens at the midpoint of the overlap");
-    // Cancel mid-transition (what a seek / skip does in the sink).
-    engine.cancel_transition("seek");
-    assert!(engine.transition_snapshot().is_none());
-    assert_eq!(engine.transitions_cancelled, 1);
-    assert_eq!(engine.audible_track_id(), Some(0), "A stays the audible track after cancelling");
-    // Pump 0.3 s more: only A (1 kHz) may be emitted; the incoming 2.5 kHz track must be gone.
-    let mut after: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    while after.len() / 2 < (sr as usize * 3) / 10 {
-        let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut after);
-        engine.refresh_audible();
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine stalled after cancel");
-        thread::sleep(Duration::from_millis(1));
-    }
-    // Skip the first 100 ms (limiter look-ahead latency + tail of overlap already in flight).
-    let check_start = (sr as usize) / 10;
-    let check_frames = (sr as usize) / 8;
-    let power_b_after = goertzel_power(&after, check_start, check_frames, 2500.0, sr);
-    let power_a_after = goertzel_power(&after, check_start, check_frames, 1000.0, sr);
-    assert!(power_a_after > 0.005, "A must keep playing after the cancel: {power_a_after}");
-    assert!(
-        power_b_after < power_a_after * 0.005,
-        "incoming track leaked after cancel: b={power_b_after} a={power_a_after}"
-    );
-    // Let A finish naturally: Ended with no transition completed and no errors.
-    let mut rest: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut rest);
-        engine.refresh_audible();
-        if engine.phase_name() == "ended" {
-            break;
-        }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine never ended: {}", engine.drain_summary());
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(engine.transitions_completed, 0);
-    assert_eq!(engine.audible_track_id(), Some(0));
-}
-
-#[test]
-fn t5_rearm_during_prefetch_replaces_target_and_skip_cancels_it() {
-    let sr = 48_000u32;
-    let format = PcmFormat { sample_rate: sr, channels: 2 };
-    let queue = test_queue(96_000);
-    let options = MixOptions {
-        mode: MixMode::AutoMix,
-        ..MixOptions::default()
-    };
-    let mut engine = MixEngine::new(format, queue.clone(), options);
-    let a_bytes = wav_bytes_full_scale(sr, 2, 1.0, 1000.0, 0.4);
-    let b_bytes = wav_bytes_full_scale(sr, 2, 1.0, 2500.0, 0.4);
-    let c_bytes = wav_bytes_full_scale(sr, 2, 1.0, 3500.0, 0.4);
-    engine
-        .open_stream(cache_from("t5b-a", &a_bytes), Some("wav".into()), None, 0, PaddingTrim::default(), None)
-        .unwrap();
-    engine.play();
-    // 1) Arm B, then immediately re-arm C before the look-ahead window: C must win.
-    let b_cache = cache_from("t5b-b", &b_bytes);
-    let c_cache = cache_from("t5b-c", &c_bytes);
-    engine.arm_cached_with_plan(b_cache.clone(), 1, format, Some(sr as u64), crossfade_plan_for(sr as u64 / 2));
-    engine.arm_cached_with_plan(c_cache.clone(), 2, format, Some(sr as u64), crossfade_plan_for(sr as u64 / 2));
-    // 2) Then cancel everything (a skip / queueNext(null)).
-    engine.cancel_transition("skip");
-    assert!(engine.transition_snapshot().is_none());
-    assert!(!engine.is_armed());
-    // Run to the natural end: A alone, no transition, B/C never audible.
-    let mut pcm: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        engine.tick_successor();
-        let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut pcm);
-        engine.refresh_audible();
-        if engine.phase_name() == "ended" {
-            break;
-        }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine never ended: {}", engine.drain_summary());
-        thread::sleep(Duration::from_millis(1));
-    }
-    assert_eq!(engine.transitions_completed, 0);
-    assert_eq!(engine.transitions_cancelled, 1);
-    let frames = pcm.len() / 2;
-    // Only A's duration (1 s → 48000 frames ± limiter latency edge).
-    assert!(frames.abs_diff(48_000) <= 200, "expected ~48000 frames, got {frames}");
-    let pb = goertzel_power(&pcm, 4_800, 16_000, 2500.0, sr);
-    let pc = goertzel_power(&pcm, 4_800, 16_000, 3500.0, sr);
-    assert!(pb < 1e-4 && pc < 1e-4, "cancelled successors leaked: b={pb} c={pc}");
-}
-
-#[test]
-fn t5_seek_mid_crossfade_restarts_cleanly_at_target() {
-    let sr = 48_000u32;
-    let format = PcmFormat { sample_rate: sr, channels: 2 };
-    let queue = test_queue(96_000);
-    let options = MixOptions {
-        mode: MixMode::AutoMix,
-        ..MixOptions::default()
-    };
-    let mut engine = MixEngine::new(format, queue.clone(), options);
-    let a_bytes = wav_bytes_full_scale(sr, 2, 2.0, 1000.0, 0.5);
-    let b_bytes = wav_bytes_full_scale(sr, 2, 2.0, 2500.0, 0.5);
-    engine
-        .open_stream(cache_from("t5c-a", &a_bytes), Some("wav".into()), None, 0, PaddingTrim::default(), None)
-        .unwrap();
-    engine.play();
-    engine.arm_cached_with_plan(
-        cache_from("t5c-b", &b_bytes),
-        1,
-        format,
-        Some(2 * sr as u64),
-        crossfade_plan_for(sr as u64),
-    );
-    let mut pcm: Vec<f32> = Vec::new();
-    run_engine_until(&mut engine, &queue, &mut pcm, 60_000, 20_000);
-    assert!(engine.transition_snapshot().is_some());
-    // Seek to 0.5 s while the crossfade is running (what seek_ms does on the mix path).
-    engine.cancel_transition("seek");
-    let _ = engine.pump(1024);
-    drain_queue_into(&queue, &mut pcm);
-    // The sink flushes the endpoint queue on seek; emulate that and restart the deck.
-    let consumed_before = queue.consumed_frames();
-    queue.clear();
-    engine.seek_restart(500).unwrap();
-    engine.play();
-    // Position restarts at 500 ms (within a small tolerance for the limiter look-ahead).
-    let snapshot_after = {
-        engine.tick_successor();
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        let mut fresh: Vec<f32> = Vec::new();
+        };
+        let queue = test_queue(96_000);
+        let options = MixOptions {
+            mode: MixMode::AutoMix,
+            ..MixOptions::default()
+        };
+        let mut engine = MixEngine::new(format, queue.clone(), options);
+        engine
+            .open_stream(a, Some("wav".into()), None, 0, PaddingTrim::default(), None)
+            .unwrap();
+        engine.play();
+        // Let the engine buffer a little, then arm B from a local path for analysis.
+        let path_a = std::env::temp_dir().join(format!("kunyin-t3-a-{}.wav", std::process::id()));
+        let path_b = std::env::temp_dir().join(format!("kunyin-t3-b-{}.wav", std::process::id()));
+        std::fs::write(&path_a, &a_bytes).unwrap();
+        std::fs::write(&path_b, &b_bytes).unwrap();
+        // Explicit arm: both full-scale; force an equal-power crossfade plan.
+        let mut plan = TransitionPlan::gapless(TransitionLogEntry {
+            strategy: "crossfade".into(),
+            outcome: "planned".into(),
+            ..Default::default()
+        });
+        plan.strategy = TransitionStrategy::Crossfade;
+        let overlap = 24_000u64; // 0.5 s
+        plan.overlap_frames = overlap;
+        plan.fade_in_frames = overlap;
+        plan.fade_out_frames = overlap;
+        plan.audible_switch_offset = overlap / 2;
+        plan.b_entry_delay_frames = 0;
+        plan.gain_a = 1.0;
+        plan.gain_b = 1.0;
+        engine.arm_cached_with_plan(b, 1, format, Some(57_600), plan);
+        let mut pcm: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
         loop {
+            engine.tick_successor();
+            engine.tick_successor();
             let _ = engine.pump(1024);
-            drain_queue_into(&queue, &mut fresh);
+            drain_queue_into(&queue, &mut pcm);
             engine.refresh_audible();
-            if fresh.len() / 2 >= 4_800 {
+            if engine.phase_name() == "ended" {
                 break;
             }
             assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-            assert!(std::time::Instant::now() < deadline, "no audio after seek: {}", engine.drain_summary());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine stuck: {}",
+                engine.drain_summary()
+            );
             thread::sleep(Duration::from_millis(1));
         }
-        (fresh, engine.position_ms(), engine.audible_track_id())
-    };
-    let (fresh, position_ms, audible) = snapshot_after;
-    assert_eq!(audible, Some(0), "after a seek the outgoing track is audible again");
-    // The position is measured from consumed frames: the 500 ms seek target plus whatever
-    // has already been drained from the restarted deck (fresh frames).
-    let fresh_ms = (fresh.len() / 2) as u64 * 1000 / u64::from(sr);
-    assert!(
+        engine.tick_successor();
+        let _ = engine.pump(1024);
+        drain_queue_into(&queue, &mut pcm);
+        let _ = std::fs::remove_file(&path_a);
+        let _ = std::fs::remove_file(&path_b);
+        let peak = pcm.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+        let ceiling = 10.0f32.powf(-0.3 / 20.0);
+        assert!(
+            pcm.len() > 10_000,
+            "not enough audio: {} samples",
+            pcm.len()
+        );
+        assert!(
+            peak <= ceiling + 1e-3,
+            "peak {peak} exceeds ceiling {ceiling}"
+        );
+        assert_eq!(engine.transitions_completed, 1);
+        assert_eq!(engine.audible_track_id(), Some(1));
+        let snapshot = engine.limiter_snapshot();
+        assert!(snapshot.limited_frames > 0, "limiter did not engage");
+    }
+
+    fn wav_bytes_full_scale(
+        sample_rate: u32,
+        channels: u16,
+        seconds: f32,
+        freq: f32,
+        amplitude: f32,
+    ) -> Vec<u8> {
+        let frames = (seconds * sample_rate as f32) as usize;
+        let data_len = frames * usize::from(channels) * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
+        for i in 0..frames {
+            let v = amplitude
+                * (2.0 * std::f32::consts::PI * freq * i as f32 / sample_rate as f32).sin();
+            let s = (v.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            for _ in 0..channels {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    fn cache_from(id: &str, bytes: &[u8]) -> Arc<Mutex<StreamCache>> {
+        let cache = Arc::new(Mutex::new(StreamCache::new(id, 16 * 1024 * 1024, None)));
+        {
+            let mut c = cache.lock().unwrap();
+            c.set_total_length(bytes.len() as u64);
+            c.write_chunk(0, bytes).unwrap();
+        }
+        cache
+    }
+
+    // ── T4: BeatAlign alignment precision (15 ms) with synthetic click tracks ──
+
+    fn click_wav_bytes(
+        sample_rate: u32,
+        bpm: f32,
+        seconds: f32,
+        phase_ms: f32,
+        click_freq: f32,
+    ) -> Vec<u8> {
+        let channels = 2u16;
+        let frames = (seconds * sample_rate as f32) as usize;
+        let data_len = frames * usize::from(channels) * 2;
+        let mut bytes = Vec::with_capacity(44 + data_len);
+        bytes.extend_from_slice(b"RIFF");
+        bytes.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+        bytes.extend_from_slice(b"WAVEfmt ");
+        bytes.extend_from_slice(&16u32.to_le_bytes());
+        bytes.extend_from_slice(&1u16.to_le_bytes());
+        bytes.extend_from_slice(&channels.to_le_bytes());
+        bytes.extend_from_slice(&sample_rate.to_le_bytes());
+        bytes.extend_from_slice(&(sample_rate * u32::from(channels) * 2).to_le_bytes());
+        bytes.extend_from_slice(&(channels * 2).to_le_bytes());
+        bytes.extend_from_slice(&16u16.to_le_bytes());
+        bytes.extend_from_slice(b"data");
+        bytes.extend_from_slice(&(data_len as u32).to_le_bytes());
+        let mut samples = vec![0.0f32; frames];
+        let period = 60.0 / bpm;
+        let mut t = phase_ms / 1000.0;
+        while t < seconds {
+            let start = (t * sample_rate as f32) as usize;
+            let len = ((0.010 * sample_rate as f32) as usize).min(frames.saturating_sub(start));
+            for (i, slot) in samples[start..start + len].iter_mut().enumerate() {
+                let env = (-(i as f32) / (0.0025 * sample_rate as f32)).exp();
+                *slot += 0.7
+                    * env
+                    * (2.0 * std::f32::consts::PI * click_freq * i as f32 / sample_rate as f32)
+                        .sin();
+            }
+            t += period;
+        }
+        for s in &samples {
+            let v = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
+            for _ in 0..channels {
+                bytes.extend_from_slice(&v.to_le_bytes());
+            }
+        }
+        bytes
+    }
+
+    /// Detect click onset times (ms) in an interleaved stereo buffer by threshold
+    /// Goertzel band power at `freq` over a window of interleaved stereo samples.
+    fn goertzel_power(
+        pcm: &[f32],
+        start_frame: usize,
+        frames: usize,
+        freq: f32,
+        sample_rate: u32,
+    ) -> f32 {
+        let n = frames.min(pcm.len() / 2 - start_frame) as f32;
+        if n <= 1.0 {
+            return 0.0;
+        }
+        let w = 2.0 * std::f32::consts::PI * freq / sample_rate as f32;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0f32, 0.0f32);
+        for i in 0..n as usize {
+            let x = pcm[(start_frame + i) * 2];
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - coeff * s1 * s2) / (n * n)
+    }
+
+    /// Onset detector for one frequency band: returns the first sample-time (ms) of
+    /// each burst whose band power crosses `threshold`, with a `min_gap_ms` refractory.
+    fn detect_band_onsets(
+        pcm: &[f32],
+        sample_rate: u32,
+        band_hz: f32,
+        min_gap_ms: f32,
+        threshold: f32,
+    ) -> Vec<f32> {
+        let window = (0.012 * sample_rate as f32) as usize;
+        let step = (0.001 * sample_rate as f32) as usize;
+        let frames = pcm.len() / 2;
+        let mut onsets = Vec::new();
+        let mut last: Option<usize> = None;
+        let min_gap = (min_gap_ms * sample_rate as f32 / 1000.0) as usize;
+        let mut frame = 0usize;
+        while frame + window < frames {
+            if last.map(|l| frame >= l + min_gap).unwrap_or(true) {
+                let power = goertzel_power(pcm, frame, window, band_hz, sample_rate);
+                if power > threshold {
+                    onsets.push(frame as f32 * 1000.0 / sample_rate as f32);
+                    last = Some(frame);
+                    frame += min_gap;
+                    continue;
+                }
+            }
+            frame += step;
+        }
+        onsets
+    }
+
+    #[test]
+    fn t4_beat_align_lands_click_grid_within_15ms() {
+        // A = 120 BPM @ 48k (2 kHz clicks every 500 ms from 0); B = 124 BPM @ 48k
+        // (3 kHz clicks, first at 40 ms then every 483.87 ms). Plan: 2 s overlap
+        // ending at A's 3 s end (start 1000 ms); B nudged to 120/124 speed so its
+        // clicks land on A's 500 ms grid, then ramps back to 1.0x.
+        let sr = 48_000u32;
+        let a_bytes = click_wav_bytes(sr, 120.0, 3.0, 0.0, 2000.0);
+        let b_bytes = click_wav_bytes(sr, 124.0, 4.0, 40.0, 3000.0);
+        let format = PcmFormat {
+            sample_rate: sr,
+            channels: 2,
+        };
+        let queue = test_queue(96_000);
+        let options = MixOptions {
+            mode: MixMode::AutoMix,
+            ..MixOptions::default()
+        };
+        let mut engine = MixEngine::new(format, queue.clone(), options);
+        engine
+            .open_stream(
+                cache_from("t4-a", &a_bytes),
+                Some("wav".into()),
+                None,
+                0,
+                PaddingTrim::default(),
+                None,
+            )
+            .unwrap();
+        engine.play();
+        let bpm_a = 120.0f32;
+        let bpm_b = 124.0f32;
+        let speed = bpm_a / bpm_b;
+        let overlap_frames = (sr as u64) * 2;
+        let period_b = 60_000.0 / bpm_b;
+        // B click n=2 occurs in output time at (40 + 2*period_b)/speed ms after B enters.
+        // Choose the entry delay so that this click lands on the local 1000 ms grid line.
+        let t_out_2 = (40.0 + 2.0 * period_b) / speed;
+        let entry_delay_ms = (1_000.0f32 - t_out_2).rem_euclid(500.0);
+        let entry_delay_frames = (entry_delay_ms * sr as f32 / 1000.0).round() as u64;
+        let fade_in_frames = overlap_frames - entry_delay_frames;
+        let mut plan = TransitionPlan::gapless(TransitionLogEntry {
+            strategy: "beatAlign".into(),
+            outcome: "planned".into(),
+            ..Default::default()
+        });
+        plan.strategy = TransitionStrategy::BeatAlign;
+        plan.overlap_frames = overlap_frames;
+        plan.b_entry_delay_frames = entry_delay_frames;
+        plan.fade_in_frames = fade_in_frames;
+        plan.fade_out_frames = overlap_frames;
+        plan.b_speed = speed;
+        plan.tempo_adjust = true;
+        plan.bass_swap = false;
+        plan.audible_switch_offset = entry_delay_frames;
+        plan.b_ramp_back_frames = (sr as u64) / 2;
+        plan.gain_a = 1.0;
+        plan.gain_b = 1.0;
+        engine.arm_cached_with_plan(
+            cache_from("t4-b", &b_bytes),
+            1,
+            format,
+            Some((4.0 * sr as f32) as u64),
+            plan,
+        );
+        let mut pcm: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(30);
+        loop {
+            engine.tick_successor();
+            let _ = engine.pump(1024);
+            drain_queue_into(&queue, &mut pcm);
+            engine.refresh_audible();
+            if engine.phase_name() == "ended" {
+                break;
+            }
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine stuck: {}",
+                engine.drain_summary()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        engine.tick_successor();
+        let _ = engine.pump(1024);
+        drain_queue_into(&queue, &mut pcm);
+        assert_eq!(engine.transitions_completed, 1);
+        // A's 2 kHz clicks and B's 3 kHz clicks live in distinct bands.
+        let a_onsets = detect_band_onsets(&pcm, sr, 2000.0, 300.0, 0.0006);
+        let b_onsets = detect_band_onsets(&pcm, sr, 3000.0, 300.0, 0.0006);
+        let overlap_start_ms = 1000.0f32;
+        let overlap_end_ms = overlap_start_ms + 2000.0;
+        let b_in_overlap: Vec<f32> = b_onsets
+            .iter()
+            .cloned()
+            .filter(|t| *t >= overlap_start_ms && *t <= overlap_end_ms)
+            .collect();
+        let a_in_overlap: Vec<f32> = a_onsets
+            .iter()
+            .cloned()
+            .filter(|t| *t >= overlap_start_ms && *t < overlap_end_ms)
+            .collect();
+        assert!(
+            a_in_overlap.len() >= 3,
+            "expected at least 3 A clicks inside the overlap, got {:?}",
+            a_in_overlap
+        );
+        assert!(
+            b_in_overlap.len() >= 3,
+            "expected at least 3 B clicks inside the overlap, got {:?} (all B: {:?})",
+            b_in_overlap,
+            b_onsets
+        );
+        // Every B click inside the overlap must land within 15 ms of A's 500 ms grid.
+        let mut worst = 0.0f32;
+        for t in &b_in_overlap {
+            let rel = (t - overlap_start_ms) % 500.0;
+            let err = rel.min(500.0 - rel);
+            worst = worst.max(err);
+        }
+        assert!(
+            worst <= 15.0,
+            "B clicks off A's grid by {worst} ms: {:?} (A: {:?})",
+            b_in_overlap,
+            a_in_overlap
+        );
+        // After the overlap B runs at 1.0x (124 BPM): spacing ≈ 483.87 ms.
+        let tail_b: Vec<f32> = b_onsets
+            .iter()
+            .cloned()
+            .filter(|t| *t >= overlap_end_ms + 1_000.0)
+            .collect();
+        assert!(
+            tail_b.len() >= 2,
+            "expected B clicks after settling: {:?}",
+            b_onsets
+        );
+        let spacing = tail_b[tail_b.len() - 1] - tail_b[tail_b.len() - 2];
+        assert!(
+            (spacing - 60_000.0 / 124.0).abs() < 12.0,
+            "after the overlap B should run at 1.0x (spacing ≈ 483.9 ms), got {spacing} ms: {:?}",
+            tail_b
+        );
+    }
+
+    fn crossfade_plan_for(overlap_frames: u64) -> TransitionPlan {
+        let mut plan = TransitionPlan::gapless(TransitionLogEntry {
+            strategy: "crossfade".into(),
+            outcome: "planned".into(),
+            ..Default::default()
+        });
+        plan.strategy = TransitionStrategy::Crossfade;
+        plan.overlap_frames = overlap_frames;
+        plan.fade_in_frames = overlap_frames;
+        plan.fade_out_frames = overlap_frames;
+        plan.b_entry_delay_frames = 0;
+        plan.audible_switch_offset = overlap_frames / 2;
+        plan.gain_a = 1.0;
+        plan.gain_b = 1.0;
+        plan
+    }
+
+    fn run_engine_until(
+        engine: &mut MixEngine,
+        queue: &SharedPcmQueue,
+        pcm: &mut Vec<f32>,
+        min_frames: usize,
+        max_ms: u64,
+    ) {
+        let deadline = std::time::Instant::now() + Duration::from_millis(max_ms);
+        loop {
+            engine.tick_successor();
+            let _ = engine.pump(512);
+            drain_queue_into(queue, pcm);
+            engine.refresh_audible();
+            if pcm.len() / 2 >= min_frames {
+                break;
+            }
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine stalled: {}",
+                engine.drain_summary()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn t5_cancel_during_crossfade_drops_incoming_track_and_keeps_a_playing() {
+        let sr = 48_000u32;
+        let format = PcmFormat {
+            sample_rate: sr,
+            channels: 2,
+        };
+        let queue = test_queue(96_000);
+        let options = MixOptions {
+            mode: MixMode::AutoMix,
+            ..MixOptions::default()
+        };
+        let mut engine = MixEngine::new(format, queue.clone(), options);
+        let a_bytes = wav_bytes_full_scale(sr, 2, 2.0, 1000.0, 0.5);
+        let b_bytes = wav_bytes_full_scale(sr, 2, 2.0, 2500.0, 0.5);
+        engine
+            .open_stream(
+                cache_from("t5a-a", &a_bytes),
+                Some("wav".into()),
+                None,
+                0,
+                PaddingTrim::default(),
+                None,
+            )
+            .unwrap();
+        engine.play();
+        // Crossfade window [1.0 s, 2.0 s): overlap 1.0 s ending at A's 2.0 s end.
+        let overlap = sr as u64; // 48000 frames
+        engine.arm_cached_with_plan(
+            cache_from("t5a-b", &b_bytes),
+            1,
+            format,
+            Some(2 * sr as u64),
+            crossfade_plan_for(overlap),
+        );
+        let mut pcm: Vec<f32> = Vec::new();
+        // Run until 0.25 s into the overlap (1.25 s output): B (2.5 kHz) is now clearly present
+        // and the audible switch (overlap midpoint, 1.5 s) has not happened yet.
+        run_engine_until(&mut engine, &queue, &mut pcm, 60_000, 20_000);
+        assert_eq!(
+            engine.transition_snapshot().map(|t| t.state),
+            Some("running".to_string())
+        );
+        let mid_slice_start = pcm.len() / 2 - 4_800; // last 100 ms
+        let power_b_mid = goertzel_power(&pcm, mid_slice_start, 4_800, 2500.0, sr);
+        let power_a_mid = goertzel_power(&pcm, mid_slice_start, 4_800, 1000.0, sr);
+        assert!(
+            power_b_mid > power_a_mid * 0.01,
+            "B should be audible mid-crossfade: b={power_b_mid} a={power_a_mid}"
+        );
+        assert_eq!(
+            engine.audible_track_id(),
+            Some(0),
+            "switch happens at the midpoint of the overlap"
+        );
+        // Cancel mid-transition (what a seek / skip does in the sink).
+        engine.cancel_transition("seek");
+        assert!(engine.transition_snapshot().is_none());
+        assert_eq!(engine.transitions_cancelled, 1);
+        assert_eq!(
+            engine.audible_track_id(),
+            Some(0),
+            "A stays the audible track after cancelling"
+        );
+        // Pump 0.3 s more: only A (1 kHz) may be emitted; the incoming 2.5 kHz track must be gone.
+        let mut after: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while after.len() / 2 < (sr as usize * 3) / 10 {
+            let _ = engine.pump(1024);
+            drain_queue_into(&queue, &mut after);
+            engine.refresh_audible();
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine stalled after cancel"
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        // Skip the first 100 ms (limiter look-ahead latency + tail of overlap already in flight).
+        let check_start = (sr as usize) / 10;
+        let check_frames = (sr as usize) / 8;
+        let power_b_after = goertzel_power(&after, check_start, check_frames, 2500.0, sr);
+        let power_a_after = goertzel_power(&after, check_start, check_frames, 1000.0, sr);
+        assert!(
+            power_a_after > 0.005,
+            "A must keep playing after the cancel: {power_a_after}"
+        );
+        assert!(
+            power_b_after < power_a_after * 0.005,
+            "incoming track leaked after cancel: b={power_b_after} a={power_a_after}"
+        );
+        // Let A finish naturally: Ended with no transition completed and no errors.
+        let mut rest: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let _ = engine.pump(1024);
+            drain_queue_into(&queue, &mut rest);
+            engine.refresh_audible();
+            if engine.phase_name() == "ended" {
+                break;
+            }
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine never ended: {}",
+                engine.drain_summary()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(engine.transitions_completed, 0);
+        assert_eq!(engine.audible_track_id(), Some(0));
+    }
+
+    #[test]
+    fn t5_rearm_during_prefetch_replaces_target_and_skip_cancels_it() {
+        let sr = 48_000u32;
+        let format = PcmFormat {
+            sample_rate: sr,
+            channels: 2,
+        };
+        let queue = test_queue(96_000);
+        let options = MixOptions {
+            mode: MixMode::AutoMix,
+            ..MixOptions::default()
+        };
+        let mut engine = MixEngine::new(format, queue.clone(), options);
+        let a_bytes = wav_bytes_full_scale(sr, 2, 1.0, 1000.0, 0.4);
+        let b_bytes = wav_bytes_full_scale(sr, 2, 1.0, 2500.0, 0.4);
+        let c_bytes = wav_bytes_full_scale(sr, 2, 1.0, 3500.0, 0.4);
+        engine
+            .open_stream(
+                cache_from("t5b-a", &a_bytes),
+                Some("wav".into()),
+                None,
+                0,
+                PaddingTrim::default(),
+                None,
+            )
+            .unwrap();
+        engine.play();
+        // 1) Arm B, then immediately re-arm C before the look-ahead window: C must win.
+        let b_cache = cache_from("t5b-b", &b_bytes);
+        let c_cache = cache_from("t5b-c", &c_bytes);
+        engine.arm_cached_with_plan(
+            b_cache.clone(),
+            1,
+            format,
+            Some(sr as u64),
+            crossfade_plan_for(sr as u64 / 2),
+        );
+        engine.arm_cached_with_plan(
+            c_cache.clone(),
+            2,
+            format,
+            Some(sr as u64),
+            crossfade_plan_for(sr as u64 / 2),
+        );
+        // 2) Then cancel everything (a skip / queueNext(null)).
+        engine.cancel_transition("skip");
+        assert!(engine.transition_snapshot().is_none());
+        assert!(!engine.is_armed());
+        // Run to the natural end: A alone, no transition, B/C never audible.
+        let mut pcm: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            engine.tick_successor();
+            let _ = engine.pump(1024);
+            drain_queue_into(&queue, &mut pcm);
+            engine.refresh_audible();
+            if engine.phase_name() == "ended" {
+                break;
+            }
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine never ended: {}",
+                engine.drain_summary()
+            );
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(engine.transitions_completed, 0);
+        assert_eq!(engine.transitions_cancelled, 1);
+        let frames = pcm.len() / 2;
+        // Only A's duration (1 s → 48000 frames ± limiter latency edge).
+        assert!(
+            frames.abs_diff(48_000) <= 200,
+            "expected ~48000 frames, got {frames}"
+        );
+        let pb = goertzel_power(&pcm, 4_800, 16_000, 2500.0, sr);
+        let pc = goertzel_power(&pcm, 4_800, 16_000, 3500.0, sr);
+        assert!(
+            pb < 1e-4 && pc < 1e-4,
+            "cancelled successors leaked: b={pb} c={pc}"
+        );
+    }
+
+    #[test]
+    fn t5_seek_mid_crossfade_restarts_cleanly_at_target() {
+        let sr = 48_000u32;
+        let format = PcmFormat {
+            sample_rate: sr,
+            channels: 2,
+        };
+        let queue = test_queue(96_000);
+        let options = MixOptions {
+            mode: MixMode::AutoMix,
+            ..MixOptions::default()
+        };
+        let mut engine = MixEngine::new(format, queue.clone(), options);
+        let a_bytes = wav_bytes_full_scale(sr, 2, 2.0, 1000.0, 0.5);
+        let b_bytes = wav_bytes_full_scale(sr, 2, 2.0, 2500.0, 0.5);
+        engine
+            .open_stream(
+                cache_from("t5c-a", &a_bytes),
+                Some("wav".into()),
+                None,
+                0,
+                PaddingTrim::default(),
+                None,
+            )
+            .unwrap();
+        engine.play();
+        engine.arm_cached_with_plan(
+            cache_from("t5c-b", &b_bytes),
+            1,
+            format,
+            Some(2 * sr as u64),
+            crossfade_plan_for(sr as u64),
+        );
+        let mut pcm: Vec<f32> = Vec::new();
+        run_engine_until(&mut engine, &queue, &mut pcm, 60_000, 20_000);
+        assert!(engine.transition_snapshot().is_some());
+        // Seek to 0.5 s while the crossfade is running (what seek_ms does on the mix path).
+        engine.cancel_transition("seek");
+        let _ = engine.pump(1024);
+        drain_queue_into(&queue, &mut pcm);
+        // The sink flushes the endpoint queue on seek; emulate that and restart the deck.
+        let consumed_before = queue.consumed_frames();
+        queue.clear();
+        engine.seek_restart(500).unwrap();
+        engine.play();
+        // Position restarts at 500 ms (within a small tolerance for the limiter look-ahead).
+        let snapshot_after = {
+            engine.tick_successor();
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut fresh: Vec<f32> = Vec::new();
+            loop {
+                let _ = engine.pump(1024);
+                drain_queue_into(&queue, &mut fresh);
+                engine.refresh_audible();
+                if fresh.len() / 2 >= 4_800 {
+                    break;
+                }
+                assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "no audio after seek: {}",
+                    engine.drain_summary()
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            (fresh, engine.position_ms(), engine.audible_track_id())
+        };
+        let (fresh, position_ms, audible) = snapshot_after;
+        assert_eq!(
+            audible,
+            Some(0),
+            "after a seek the outgoing track is audible again"
+        );
+        // The position is measured from consumed frames: the 500 ms seek target plus whatever
+        // has already been drained from the restarted deck (fresh frames).
+        let fresh_ms = (fresh.len() / 2) as u64 * 1000 / u64::from(sr);
+        assert!(
         position_ms >= 480 && position_ms <= 500 + fresh_ms + 60,
         "position should start at the 500 ms seek target plus drained audio ({fresh_ms} ms), got {position_ms}"
     );
-    let power_a = goertzel_power(&fresh, 0, fresh.len() / 2, 1000.0, sr);
-    let power_b = goertzel_power(&fresh, 0, fresh.len() / 2, 2500.0, sr);
-    assert!(power_a > 0.005, "A audio missing after seek: {power_a}");
-    assert!(power_b < power_a * 0.002, "old incoming track leaked after seek: b={power_b} a={power_a}");
-    // The new position must be < the old consumed position (it moved back to 500 ms).
-    assert!(consumed_before > 60_000, "sanity: we were past 1.25 s before the seek");
-    // No armed successor remains; A plays to the end alone.
-    let mut rest: Vec<f32> = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    loop {
-        engine.tick_successor();
-        let _ = engine.pump(1024);
-        drain_queue_into(&queue, &mut rest);
-        engine.refresh_audible();
-        if engine.phase_name() == "ended" {
-            break;
+        let power_a = goertzel_power(&fresh, 0, fresh.len() / 2, 1000.0, sr);
+        let power_b = goertzel_power(&fresh, 0, fresh.len() / 2, 2500.0, sr);
+        assert!(power_a > 0.005, "A audio missing after seek: {power_a}");
+        assert!(
+            power_b < power_a * 0.002,
+            "old incoming track leaked after seek: b={power_b} a={power_a}"
+        );
+        // The new position must be < the old consumed position (it moved back to 500 ms).
+        assert!(
+            consumed_before > 60_000,
+            "sanity: we were past 1.25 s before the seek"
+        );
+        // No armed successor remains; A plays to the end alone.
+        let mut rest: Vec<f32> = Vec::new();
+        let deadline = std::time::Instant::now() + Duration::from_secs(15);
+        loop {
+            engine.tick_successor();
+            let _ = engine.pump(1024);
+            drain_queue_into(&queue, &mut rest);
+            engine.refresh_audible();
+            if engine.phase_name() == "ended" {
+                break;
+            }
+            assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
+            assert!(
+                std::time::Instant::now() < deadline,
+                "engine never ended after seek: {}",
+                engine.drain_summary()
+            );
+            thread::sleep(Duration::from_millis(1));
         }
-        assert_ne!(engine.phase_name(), "error", "{:?}", engine.error_message());
-        assert!(std::time::Instant::now() < deadline, "engine never ended after seek: {}", engine.drain_summary());
-        thread::sleep(Duration::from_millis(1));
+        assert_eq!(engine.transitions_completed, 0);
+        assert_eq!(engine.transitions_cancelled, 1);
+        // Remaining A audio after the seek: ~1.5 s (2.0 − 0.5) → about 72000 frames ± edges.
+        let rest_frames = fresh.len() / 2 + rest.len() / 2;
+        assert!(
+            // Decoder seek granularity (packet boundary) can leave up to ~25 ms extra.
+            (rest_frames as i64 - 72_000).abs() <= 1_500,
+            "expected about 72000 frames after the 500 ms seek, got {rest_frames}"
+        );
+        let leaked_b = goertzel_power(
+            &rest,
+            (rest.len() / 2).saturating_sub(9_600),
+            9_600,
+            2500.0,
+            sr,
+        );
+        let tail_a = goertzel_power(
+            &rest,
+            (rest.len() / 2).saturating_sub(9_600),
+            9_600,
+            1000.0,
+            sr,
+        );
+        assert!(
+            leaked_b < tail_a * 0.002,
+            "incoming track leaked into the restarted playback: b={leaked_b} a={tail_a}"
+        );
     }
-    assert_eq!(engine.transitions_completed, 0);
-    assert_eq!(engine.transitions_cancelled, 1);
-    // Remaining A audio after the seek: ~1.5 s (2.0 − 0.5) → about 72000 frames ± edges.
-    let rest_frames = fresh.len() / 2 + rest.len() / 2;
-    assert!(
-        // Decoder seek granularity (packet boundary) can leave up to ~25 ms extra.
-        (rest_frames as i64 - 72_000).abs() <= 1_500,
-        "expected about 72000 frames after the 500 ms seek, got {rest_frames}"
-    );
-    let leaked_b = goertzel_power(&rest, (rest.len() / 2).saturating_sub(9_600), 9_600, 2500.0, sr);
-    let tail_a = goertzel_power(&rest, (rest.len() / 2).saturating_sub(9_600), 9_600, 1000.0, sr);
-    assert!(leaked_b < tail_a * 0.002, "incoming track leaked into the restarted playback: b={leaked_b} a={tail_a}");
-}
-
 }

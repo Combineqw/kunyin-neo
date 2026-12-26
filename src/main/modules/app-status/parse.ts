@@ -3,6 +3,7 @@
  * 口径对齐上游 v1.1.3+ 的 appStatus 模块。
  */
 import { createHash } from 'node:crypto'
+import { callNativeMr07Raw } from '../mr07-dispatch.js'
 import type { AppFreeMode, AppStatus, AppStatusNotice } from '@common'
 
 export const EMPTY_FREE_MODE: AppFreeMode = {
@@ -41,6 +42,8 @@ export function computeNoticeId(notice: AppStatusNotice): string {
 
 /** 解析 { code: "200", data: { banned, ban_message, notice, free_mode } }；格式不符返回 null */
 export function parseAppStatusResponse(raw: unknown, now = Date.now()): AppStatus | null {
+  const native = callNativeMr07Raw('nativeAppStatusParseResponse', JSON.stringify(raw), now)
+  if (typeof native === 'string') return JSON.parse(native) as AppStatus | null
   const envelope = record(raw)
   if (!envelope || String(envelope.code ?? '') !== '200') return null
   const data = record(envelope.data)
@@ -82,6 +85,8 @@ export function parseAppStatusResponse(raw: unknown, now = Date.now()): AppStatu
 
 /** 是否应自动弹出公告/停用提示：停用必弹；公告未读（或公告已更换）才弹 */
 export function shouldAutoShowAppStatus(status: AppStatus, dismissedNoticeId: string): boolean {
+  const native = callNativeMr07Raw('nativeAppStatusShouldAutoShow', JSON.stringify(status), dismissedNoticeId)
+  if (typeof native === 'boolean') return native
   if (status.banned) return true
   return (
     status.notice !== null && status.noticeId !== '' && status.noticeId !== dismissedNoticeId
@@ -90,6 +95,8 @@ export function shouldAutoShowAppStatus(status: AppStatus, dismissedNoticeId: st
 
 /** 公告按钮链接只允许 http/https，且不得内嵌凭据 */
 export function isSafeNoticeUrl(raw: string): boolean {
+  const native = callNativeMr07Raw('nativeAppStatusIsSafeUrl', raw)
+  if (typeof native === 'boolean') return native
   try {
     const url = new URL(raw.trim())
     if (url.protocol !== 'http:' && url.protocol !== 'https:') return false

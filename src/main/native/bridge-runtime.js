@@ -1697,3 +1697,128 @@ export function nativeDownloadShouldTrySegmented(inputJson) {
   if (typeof call !== 'function') return null
   return call(inputJson)
 }
+
+// Streaming protocol state-machine planning (MR-06). Missing export -> null;
+// Rust errors propagate unchanged.
+export function nativeStreamProtocolResolveLocalRange(range, size) {
+  const call = loadBinding()?.streamProtocolResolveLocalRange
+  return typeof call === 'function' ? call(range ?? null, size) : null
+}
+export function nativeStreamProtocolLocalFilePlan(path, exists, size, range) {
+  const call = loadBinding()?.streamProtocolLocalFilePlan
+  return typeof call === 'function' ? call(path, exists, size, range ?? null) : null
+}
+export function nativeStreamProtocolRegistryRegister(inputJson) {
+  const call = loadBinding()?.streamProtocolRegistryRegister
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolRegistryTouch(token) {
+  const call = loadBinding()?.streamProtocolRegistryTouch
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolRegistryClearToken(token) {
+  const call = loadBinding()?.streamProtocolRegistryClearToken
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolRegistryClearCencKey(token) {
+  const call = loadBinding()?.streamProtocolRegistryClearCencKey
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolRegistryResetForTests() {
+  const call = loadBinding()?.streamProtocolRegistryResetForTests
+  return typeof call === 'function' ? call() : null
+}
+export function nativeStreamProtocolPlanUpstreamRequest(inputJson) {
+  const call = loadBinding()?.streamProtocolPlanUpstreamRequest
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPlanRetry(inputJson) {
+  const call = loadBinding()?.streamProtocolPlanRetry
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPlanUpstreamResponse(inputJson) {
+  const call = loadBinding()?.streamProtocolPlanUpstreamResponse
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPrefetchEligible(inputJson) {
+  const call = loadBinding()?.streamProtocolPrefetchEligible
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolRequiresAv3aProbe(url, source, quality) {
+  const call = loadBinding()?.streamProtocolRequiresAv3aProbe
+  return typeof call === 'function' ? call(url, source, quality) : null
+}
+export function nativeStreamProtocolMimeFromUrl(url) {
+  const call = loadBinding()?.streamProtocolMimeFromUrl
+  return typeof call === 'function' ? call(url) : null
+}
+export function nativeStreamProtocolCencBoxHeader(bytes, offset, fileSize) {
+  const call = loadBinding()?.streamProtocolCencBoxHeader
+  return typeof call === 'function' ? call(bytes, offset, fileSize) : null
+}
+export function nativeStreamProtocolCencBoxAction(inputJson) {
+  const call = loadBinding()?.streamProtocolCencBoxAction
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolCencChunkPlan(inputJson) {
+  const call = loadBinding()?.streamProtocolCencChunkPlan
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolIsValidCencHex(value) {
+  const call = loadBinding()?.streamProtocolIsValidCencHex
+  return typeof call === 'function' ? call(value) : null
+}
+export function nativeStreamProtocolCencNextStep(inputJson) {
+  const call = loadBinding()?.streamProtocolCencNextStep
+  return typeof call === 'function' ? call(inputJson) : null
+}
+
+// MR-07 updater/app-status/CDK auth wrappers (F3/F2). Missing export -> null.
+export function nativeUpdaterSelectUpdate(releasesJson, current, target) {
+  const call = loadBinding()?.updaterSelectUpdate
+  return typeof call === 'function' ? call(releasesJson, current, target) : null
+}
+export function nativeUpdaterInstallerFor(platform, arch, isDeb) {
+  const call = loadBinding()?.updaterInstallerFor
+  return typeof call === 'function' ? (call(platform, arch, isDeb) ?? null) : null
+}
+export function nativeUpdaterTransition(inputJson) {
+  const call = loadBinding()?.updaterTransition
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeUpdaterIsAllowedUrl(candidate, releaseUrl, downloadUrl) {
+  const call = loadBinding()?.updaterIsAllowedUrl
+  return typeof call === 'function' ? call(candidate, releaseUrl, downloadUrl) : null
+}
+export function nativeUpdaterVerifyIntegrity(actualSize, actualSha256, expectedSize, expectedSha256) {
+  const call = loadBinding()?.updaterVerifyIntegrity
+  return typeof call === 'function' ? call(actualSize, actualSha256, expectedSize, expectedSha256) : null
+}
+export function nativeAppStatusParseResponse(inputJson, nowMs) {
+  const call = loadBinding()?.appStatusParseResponse
+  return typeof call === 'function' ? call(inputJson, nowMs) : null
+}
+export function nativeAppStatusShouldAutoShow(statusJson, dismissedId) {
+  const call = loadBinding()?.appStatusShouldAutoShow
+  return typeof call === 'function' ? call(statusJson, dismissedId) : null
+}
+export function nativeAppStatusIsSafeUrl(raw) {
+  const call = loadBinding()?.appStatusIsSafeUrl
+  return typeof call === 'function' ? call(raw) : null
+}
+export function nativeAuthClassifyCheckSuccess(bodyJson, authst) {
+  const call = loadBinding()?.authClassifyCheckSuccess
+  return typeof call === 'function' ? call(bodyJson, authst) : null
+}
+export function nativeAuthClassifyCheckError(inputJson, authst) {
+  const call = loadBinding()?.authClassifyCheckError
+  return typeof call === 'function' ? call(inputJson, authst) : null
+}
+export function nativeAuthPlanValidateAndSave(inputJson) {
+  const call = loadBinding()?.authPlanValidateAndSave
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeAuthParseCdkQuery(status, bodyJson) {
+  const call = loadBinding()?.authParseCdkQuery
+  return typeof call === 'function' ? call(status, bodyJson) : null
+}

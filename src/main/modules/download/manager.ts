@@ -44,6 +44,8 @@ import {
 } from '../../native/bridge-runtime.js'
 import type {
   AddDownloadInput,
+  AppSettings,
+  DownloadDisc,
   DownloadTask,
   Lyric,
   MediaInfoResult,
@@ -81,34 +83,40 @@ export function buildAlbumFolderName(input: {
   artist: string
   albumName: string
   source?: string
-  tasks?: Array<Record<string, unknown>>
+  tasks?: readonly (DownloadTask | Record<string, unknown>)[]
 }): string | null {
-  const settings = getSettings().download as unknown as Record<string, unknown>
-  const style = typeof settings.albumFolderNamingStyle === 'string' ? settings.albumFolderNamingStyle : ''
+  const { albumFolderNamingStyle: style, albumFolderTemplate: customTemplate } =
+    getSettings().download
   if (!style) return null
-  const customTemplate = typeof settings.albumFolderTemplate === 'string' ? settings.albumFolderTemplate : ''
   let sampleRateLabel = ''
   let formatLabel = ''
   if (input.tasks && input.tasks.length > 0) {
-    const rawSummary = callNativeDownloadRaw('nativeDownloadResolveAlbumAudioSummary', JSON.stringify(input.tasks))
+    const rawSummary = callNativeDownloadRaw(
+      'nativeDownloadResolveAlbumAudioSummary',
+      JSON.stringify(input.tasks)
+    )
     if (typeof rawSummary === 'string') {
       const summary = JSON.parse(rawSummary) as { sampleRateLabel: string; formatLabel: string }
       sampleRateLabel = summary.sampleRateLabel
       formatLabel = summary.formatLabel
     }
   }
-  const raw = callNativeDownloadRaw('nativeDownloadBuildAlbumSubDir', JSON.stringify({
-    year: input.year ?? '',
-    artist: input.artist,
-    albumName: input.albumName,
-    source: input.source ?? '',
-    style,
-    customTemplate,
-    sampleRateLabel,
-    formatLabel
-  }))
+  const raw = callNativeDownloadRaw(
+    'nativeDownloadBuildAlbumSubDir',
+    JSON.stringify({
+      year: input.year ?? '',
+      artist: input.artist,
+      albumName: input.albumName,
+      source: input.source ?? '',
+      style,
+      customTemplate,
+      sampleRateLabel,
+      formatLabel
+    })
+  )
   return typeof raw === 'string' ? raw : null
 }
+
 const PROGRESS_INTERVAL_MS = 500
 /** 单次下载最多续传重试次数（服务端断流、原生写失败各占一次），避免无限重连 */
 const MAX_RESUME_ATTEMPTS = 2
@@ -147,6 +155,62 @@ function defaultDownloadDir(): string {
   const configured = getSettings().download.path
   if (configured) return configured
   return join(app.getPath('music'), 'KUNYIN')
+}
+
+/** 入队时固定整专目录；合辑歌手、下载完成顺序和重启都不应导致同一专辑拆目录。 */
+export function resolveAlbumSubDir(
+  task: DownloadTask,
+  albumInfo?: AddDownloadInput['albumInfo']
+): string {
+  if (!task.albumKey || !getSettings().download.albumFolderNamingStyle) return task.subDir
+  const albumTasks = [task]
+  for (const other of tasks.values()) {
+    if (other.albumKey !== task.albumKey || other.taskKey === task.taskKey) continue
+    if (other.subDir) return other.subDir
+    albumTasks.push(other)
+  }
+
+  // 兼容只传 albumFolderName 结果的入口：仅在后缀与本专辑精确匹配时提取年份和艺人。
+  const albumName = albumInfo?.name || task.album
+  const suffix = ` - ${albumName}`
+  const head =
+    !albumInfo && albumName && task.subDir.endsWith(suffix)
+      ? task.subDir.slice(0, -suffix.length)
+      : ''
+  const year = head.match(/^\d{4}(?= |$)/)?.[0]
+  // 摘要只取已完成任务；没有样本时交给原生清理空占位符，不猜测实际音质。
+  const folder = buildAlbumFolderName({
+    year: albumInfo?.year ?? year,
+    artist: albumInfo?.artist ?? (head ? head.slice(year?.length ?? 0).trim() : task.artist),
+    albumName,
+    source: task.source,
+    tasks: albumTasks
+  })
+  return folder ?? task.subDir
+}
+
+/** 每张碟只生成一个安全目录段；严格原生模式的错误由 dispatch 原样抛出。 */
+export function sanitizeDiscFolderName(disc: DownloadDisc): string {
+  const raw = callNativeDownloadRaw('nativeDownloadSanitizeDiscFolder', JSON.stringify(disc))
+  if (typeof raw === 'string') return raw
+  // 旧桥回退也按上游的 180 字节上限截断，Buffer.write 不截断 UTF-8 码点。
+  const label = disc.name ? `CD${disc.no} - ${disc.name}` : `CD${disc.no}`
+  // eslint-disable-next-line no-control-regex
+  const cleaned = label.replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim().replace(/\.+$/, '')
+  const buffer = Buffer.alloc(180)
+  const bytes = buffer.write(cleaned, 0, 'utf8')
+  return buffer.toString('utf8', 0, bytes).trim().replace(/\.+$/, '')
+}
+
+/** 专辑优先于歌单；碟名另作一段解析，不能把两层合并清洗或拼接未经校验的路径。 */
+export function resolveTaskDownloadDir(
+  root: string,
+  task: DownloadTask,
+  s = getSettings().download
+): string | null {
+  const dir = resolveDownloadDir(root, task.subDir, s.groupByListName ? task.listName : '')
+  if (!dir || !s.discSubDir || !task.disc) return dir
+  return resolveDownloadDir(dir, sanitizeDiscFolderName(task.disc))
 }
 
 function extFor(qualityId: string): string {
@@ -206,8 +270,8 @@ async function assertClearM4a(path: string): Promise<void> {
   }
 }
 
-function buildFileName(task: DownloadTask): string {
-  const s = getSettings().download
+export function buildFileName(task: DownloadTask, s = getSettings().download): string {
+  const trackNo = s.discSubDir && task.disc ? task.disc.trackNumber : task.trackNumber
   const native = callNativeDownloadRaw(
     'nativeDownloadBuildTrackFileName',
     JSON.stringify({
@@ -215,17 +279,20 @@ function buildFileName(task: DownloadTask): string {
       trackNumberPrefix: s.trackNumberPrefix,
       title: task.title,
       artist: task.artist,
-      trackNumber: task.trackNumber,
+      trackNumber: trackNo ?? 0,
       fallbackId: task.songId,
       useUpstreamArtistCollapse: false
     })
   )
   if (typeof native === 'string') return native
-  return buildFileNameLegacy(task)
+  return buildFileNameLegacy(task, trackNo ?? 0, s)
 }
 
-function buildFileNameLegacy(task: DownloadTask): string {
-  const s = getSettings().download
+function buildFileNameLegacy(
+  task: DownloadTask,
+  trackNo: number,
+  s: AppSettings['download']
+): string {
   let base: string
   switch (s.namingStyle) {
     case 'title-artist':
@@ -238,8 +305,8 @@ function buildFileNameLegacy(task: DownloadTask): string {
       base = `${sanitize(task.artist)} - ${sanitize(task.title)}`
   }
   // trackNumber 仅整专/批量专辑下载时 >0，故此前缀等价于「整专文件名带曲目号」
-  if (s.trackNumberPrefix && task.trackNumber > 0) {
-    return `${String(task.trackNumber).padStart(2, '0')}.${base}`
+  if (s.trackNumberPrefix && trackNo > 0) {
+    return `${String(trackNo).padStart(2, '0')}.${base}`
   }
   return base
 }
@@ -319,7 +386,18 @@ function flacQualityTag(filePath: string): string | null {
 }
 
 // —— 任务表操作 ——
-function upsertTask(task: DownloadTask): void {
+function upsertTask(input: AddDownloadInput, task: DownloadTask): void {
+  if (!input.mvQuality) {
+    if (input.disc) task.disc = { ...input.disc }
+    const albumKey = input.albumKey?.trim()
+    if (albumKey) {
+      task.albumKey = albumKey
+      task.subDir = resolveAlbumSubDir(task, input.albumInfo)
+    }
+  }
+  // 命名成功后再替换已完成或失败的旧记录，重下任务排到队尾。
+  if (task.status === 'waiting') tasks.delete(task.taskKey)
+  songCache.set(task.taskKey, input.item)
   tasks.set(task.taskKey, task)
 }
 function patchTask(taskKey: string, patch: Partial<DownloadTask>): void {
@@ -441,7 +519,7 @@ export function addTask(input: AddDownloadInput): void {
     // 该曲只剩被屏蔽的 AI 音质版本：记一条失败任务说明原因，别让用户点了下载毫无反应
     if (!isMv && onlyBlockedQualities(item)) {
       const target = input.qualityId || getSettings().download.preferredQuality
-      addBlockedTask(item, target, subDir, listName, trackNumber)
+      addBlockedTask(input, target)
     }
     return
   }
@@ -449,20 +527,16 @@ export function addTask(input: AddDownloadInput): void {
   const taskKey = `${source}_${item.id}_${qualityId}`
 
   const existing = tasks.get(taskKey)
-  if (existing) {
-    if (
-      existing.status === 'waiting' ||
-      existing.status === 'downloading' ||
-      existing.status === 'paused'
-    )
-      return
-    // completed/failed：允许重下，清掉旧记录
-    tasks.delete(taskKey)
+  if (
+    existing?.status === 'waiting' ||
+    existing?.status === 'downloading' ||
+    existing?.status === 'paused'
+  ) {
+    return
   }
 
-  songCache.set(taskKey, item)
   const q = isMv ? undefined : item.qualities[qualityId]
-  upsertTask({
+  upsertTask(input, {
     taskKey,
     songId: item.id,
     source,
@@ -500,18 +574,12 @@ function onlyBlockedQualities(item: MusicItem): boolean {
  * 记一条「仅剩 AI 音质版本」的失败任务，让用户在下载列表里看得到跳过原因。
  * 任务本身按原目标档登记：用户若改主意关掉屏蔽，直接点重试即可下到该版本。
  */
-function addBlockedTask(
-  item: MusicItem,
-  target: string,
-  subDir: string,
-  listName: string,
-  trackNumber: number
-): void {
+function addBlockedTask(input: AddDownloadInput, target: string): void {
+  const { item, subDir = '', listName = '', trackNumber = 0 } = input
   const taskKey = `${item.type}_${item.id}_${target}`
   const existing = tasks.get(taskKey)
   if (existing && existing.status !== 'failed') return
-  songCache.set(taskKey, item)
-  upsertTask({
+  upsertTask(input, {
     taskKey,
     songId: item.id,
     source: item.type,
@@ -641,17 +709,11 @@ async function executeDownload(taskKey: string): Promise<void> {
     const cenc = info.encryptionInfo?.cenc
 
     const s = getSettings().download
-    // 整专下载存到「下载目录/专辑名/」，否则按歌单分组。子目录先过滤再校验没跑出下载根目录：
-    // `..` 之类的段绝不能把文件写到下载目录之外。
-    const dir = resolveDownloadDir(
-      defaultDownloadDir(),
-      task.subDir,
-      s.groupByListName ? task.listName : ''
-    )
+    const dir = resolveTaskDownloadDir(defaultDownloadDir(), task, s)
     if (!dir) throw new Error('下载目录非法：子目录解析后超出下载根目录')
     if (!existsSync(dir)) mkdirSync(dir, { recursive: true })
 
-    let baseName = buildFileName(task)
+    let baseName = buildFileName(task, s)
     const appleFlac =
       !!apple &&
       s.appleAlacToFlac &&
@@ -935,12 +997,12 @@ async function executeDownload(taskKey: string): Promise<void> {
 
     // 整专封面 first-write-wins（复用已取回的封面字节）
     if (s.saveAlbumCover && task.subDir && coverBytes) {
-      if (!albumCoverDirs.has(task.subDir)) {
-        albumCoverDirs.add(task.subDir)
+      if (!albumCoverDirs.has(dir)) {
+        albumCoverDirs.add(dir)
         try {
           writeFileSync(join(dir, `cover${sniffImageExt(coverBytes)}`), coverBytes)
         } catch {
-          albumCoverDirs.delete(task.subDir)
+          albumCoverDirs.delete(dir)
         }
       }
     }

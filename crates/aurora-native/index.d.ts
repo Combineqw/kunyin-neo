@@ -34,6 +34,18 @@ export declare function commitLiveLibraryWrite(sessionId: number): boolean
 export declare function rollbackLiveLibraryWrite(sessionId: number): boolean
 /** Close pooled Rust writers so the database files can be removed on Windows. */
 export declare function closeLiveLibraryConnections(): void
+export declare function updaterSelectUpdate(releasesJson: string, current: string, target: string): string
+export declare function updaterInstallerFor(platform: string, arch: string, isDeb: boolean): string | null
+export declare function updaterTransition(inputJson: string): string
+export declare function updaterIsAllowedUrl(candidate: string, releaseUrl: string, downloadUrl: string): boolean
+export declare function updaterVerifyIntegrity(actualSize: number, actualSha256: string, expectedSize: number, expectedSha256: string): boolean
+export declare function appStatusParseResponse(inputJson: string, nowMs: number): string
+export declare function appStatusShouldAutoShow(statusJson: string, dismissedId: string): boolean
+export declare function appStatusIsSafeUrl(raw: string): boolean
+export declare function authClassifyCheckSuccess(bodyJson: string, authst: string): string
+export declare function authClassifyCheckError(inputJson: string, authst: string): string
+export declare function authPlanValidateAndSave(inputJson: string): string
+export declare function authParseCdkQuery(status: number, bodyJson: string): string
 /** Read a bounded local file and fill its stream cache on a libuv worker. */
 export declare function streamCacheLoadFile(cacheId: string, path: string): Promise<void>
 /** Cancel a pending local audio load before it publishes its cache. */
@@ -43,6 +55,24 @@ export declare function readRecentPlayHistory(path: string, beforeId: number | u
 export declare function providerParseQsTrackBatch(rowsJson: string): Promise<string>
 /** Map one bounded Qishui album, artist, or playlist page in a Rust worker thread. */
 export declare function providerParseQsCatalogBatch(kind: string, rowsJson: string): Promise<string>
+export declare function streamProtocolResolveLocalRange(range: string | undefined | null, size: number): string
+export declare function streamProtocolLocalFilePlan(path: string, exists: boolean, size: number, range?: string | undefined | null): string
+export declare function streamProtocolRegistryRegister(inputJson: string): string
+export declare function streamProtocolRegistryTouch(token: string): string
+export declare function streamProtocolRegistryClearToken(token: string): boolean
+export declare function streamProtocolRegistryClearCencKey(token: string): boolean
+export declare function streamProtocolRegistryResetForTests(): void
+export declare function streamProtocolPlanUpstreamRequest(inputJson: string): string
+export declare function streamProtocolPlanRetry(inputJson: string): string
+export declare function streamProtocolPlanUpstreamResponse(inputJson: string): string
+export declare function streamProtocolPrefetchEligible(inputJson: string): boolean
+export declare function streamProtocolRequiresAv3aProbe(url: string, source: string, quality: string): boolean
+export declare function streamProtocolMimeFromUrl(url: string): string | null
+export declare function streamProtocolCencBoxHeader(bytes: Buffer, offset: number, fileSize: number): string
+export declare function streamProtocolCencBoxAction(inputJson: string): string
+export declare function streamProtocolCencChunkPlan(inputJson: string): string
+export declare function streamProtocolIsValidCencHex(value: string): boolean
+export declare function streamProtocolCencNextStep(inputJson: string): string
 export declare function syncSongFromJson(inputJson: string): string
 export declare function syncSongToJson(inputJson: string): string
 export declare function syncDeriveAesKey(password: string): string

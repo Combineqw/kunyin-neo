@@ -23,6 +23,7 @@ import {
 } from '@common'
 import { BaseProvider, type ProviderSearchOptions } from '../base'
 import { parseSearchTracks } from '../parseSearchTracks'
+import { buildWyAlbumDiscs } from '../albumDiscs'
 import { parseCatalogEntries } from '../parseCatalogEntries'
 import { requestJson } from '../../net/request'
 import { eapiPost, extractMusicU, weapiPost } from '../../crypto/netease'
@@ -243,9 +244,13 @@ export class WyProvider extends BaseProvider {
   async getAlbumSongs(albumId: string): Promise<MusicListResult> {
     const p = await this.fetchAlbumPayload(albumId)
     if (!p) return this.emptyList()
-    const items = await parseSearchTracks('wy', p.songs ?? [], parseTrackInfo)
+    const tags: string[] = []
+    const items = await parseSearchTracks('wy', p.songs ?? [], parseTrackInfo, ({ cd }) => {
+      tags.push(typeof cd === 'string' ? cd : '')
+    })
     const result = await this.enrichAll(items)
-    return { source: 'wy', hasNext: false, page: 0, size: result.length, result }
+    const discs = buildWyAlbumDiscs(tags)
+    return { source: 'wy', hasNext: false, page: 0, size: result.length, result, discs }
   }
 
   // —— 歌手 ——
@@ -578,17 +583,20 @@ export class WyProvider extends BaseProvider {
       .filter((x: number) => x > 0)
   }
 
-  private async fetchSongDetails(ids: number[]): Promise<NeteaseMusicItem[]> {
+  private async fetchSongDetails(ids: number[], signal?: AbortSignal): Promise<NeteaseMusicItem[]> {
     const out: NeteaseMusicItem[] = []
     for (let i = 0; i < ids.length; i += 100) {
-      const c = ids
-        .slice(i, i + 100)
-        .map((id) => `{"id":${id}}`)
-        .join(',')
-      const json = await weapiPost('/api/v3/song/detail', { c: `[${c}]` }).catch(() => null)
-      if (json?.code === 200) {
-        const items = await parseSearchTracks('wy', json.songs ?? [], parseTrackInfo)
-        out.push(...items)
+      if (signal?.aborted) break
+      const batch = ids.slice(i, i + 100)
+      const c = JSON.stringify(batch.map((id) => ({ id })))
+      const json = await weapiPost('/api/v3/song/detail', { c }, undefined, signal).catch(
+        () => null
+      )
+      if (signal?.aborted) break
+      if (json?.code !== 200) continue
+      const items = await parseSearchTracks('wy', json.songs ?? [], parseTrackInfo)
+      for (const item of items) {
+        if (batch.includes(item.id)) out.push(item)
       }
     }
     return out
@@ -603,16 +611,45 @@ export class WyProvider extends BaseProvider {
     return enriched ?? item
   }
 
-  /** batch + "/" hack 批量补高级音质 */
+  async refreshSongs(items: MusicItem[], signal?: AbortSignal): Promise<(MusicItem | null)[]> {
+    const ids = new Set<number>()
+    for (const item of items) {
+      if (item.type === 'wy' && Number.isSafeInteger(item.id) && item.id > 0) ids.add(item.id)
+    }
+    if (!ids.size || signal?.aborted) return items.map(() => null)
+
+    const details = await this.fetchSongDetails([...ids], signal)
+    if (!details.length || signal?.aborted) return items.map(() => null)
+    const byId = new Map<number, NeteaseMusicItem>()
+    for (let i = 0; i < details.length; i += 30) {
+      if (signal?.aborted) break
+      const enriched = await this.enrichBatch(details.slice(i, i + 30), signal)
+      // 刷新时整批补全失败就跳过，避免用基础音质覆盖本地已有的高级音质。
+      if (!enriched) continue
+      for (const item of enriched) byId.set(item.id, item)
+    }
+    return items.map((item) => (item.type === 'wy' ? (byId.get(item.id) ?? null) : null))
+  }
+
   private async enrichAll(items: NeteaseMusicItem[]): Promise<NeteaseMusicItem[]> {
+    return (await this.enrichBatch(items)) ?? items
+  }
+
+  /** batch + "/" hack 批量补高级音质；整批失败返回 null，单曲缺键保留基础详情。 */
+  private async enrichBatch(
+    items: NeteaseMusicItem[],
+    signal?: AbortSignal
+  ): Promise<NeteaseMusicItem[] | null> {
     if (!items.length) return items
     const basePath = '/api/song/music/detail/get'
     const keys = items.map((_, i) => basePath + '/'.repeat(i))
     const parts = items.map(
       (it, i) => `${JSON.stringify(keys[i])}:${JSON.stringify(`{'songId':${it.id}}`)}`
     )
-    const json = await eapiPost('/api/batch', `{${parts.join(',')}}`).catch(() => null)
-    if (!json || json.code !== 200) return items
+    const json = await eapiPost('/api/batch', `{${parts.join(',')}}`, undefined, signal).catch(
+      () => null
+    )
+    if (json?.code !== 200 || signal?.aborted) return null
     return items.map((it, i) => (json[keys[i]] ? enrichFromQualityDetail(it, json[keys[i]]) : it))
   }
 

@@ -134,6 +134,11 @@ export abstract class BaseProvider {
     return { source: this.source, playUrl: null, quality, rejectReason: '未实现' }
   }
 
+  /** 按原歌曲身份查询最新元数据；没有精确详情接口的音源不猜测结果。 */
+  async refreshSongs(items: MusicItem[], _signal?: AbortSignal): Promise<(MusicItem | null)[]> {
+    return items.map(() => null)
+  }
+
   // —— 播放 / 歌词 ——
   async getLyric(_item: MusicItem): Promise<Lyric> {
     return { ...EMPTY_LYRIC }

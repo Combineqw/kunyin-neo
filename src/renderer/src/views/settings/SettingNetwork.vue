@@ -3,7 +3,7 @@ import { onMounted, ref, watch } from 'vue'
 import { storeToRefs } from 'pinia'
 import type { ProxyStatus } from '@common'
 import { useSettingsStore } from '../../stores/settings'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 
 const store = useSettingsStore()
 const { settings } = storeToRefs(store)
@@ -33,7 +33,7 @@ watch(
   <dd>
     <h3 id="network_proxy">代理</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_proxy_enable"
         :model-value="settings.network.proxy.enable"
         label="启用代理（HTTP 代理，作用于在线播放与接口请求）"

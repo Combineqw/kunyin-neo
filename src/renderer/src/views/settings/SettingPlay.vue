@@ -26,7 +26,7 @@ import {
   type EqualizerProfile
 } from '@common'
 import BaseBtn from '../../components/BaseBtn.vue'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 
 const store = useSettingsStore()
@@ -460,7 +460,7 @@ function updateMixFlag(
   <dd>
     <h3 id="play_audio">音频处理</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_equalizer_enabled"
         :model-value="settings.player.equalizerEnabled"
         label="启用十段均衡器"
@@ -541,7 +541,7 @@ function updateMixFlag(
         </label>
       </div>
       <div class="srs-panel gap-top aurora-divider">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_srs_enabled"
           :model-value="settings.player.srsEnabled"
           label="启用 SRS 风格空间音效"
@@ -610,7 +610,7 @@ function updateMixFlag(
             />
           </label>
         </div>
-        <BaseCheckbox
+        <MxSwitch
           id="setting_srs_limiter"
           :model-value="settings.player.srsLimiter"
           :disabled="!settings.player.srsEnabled"
@@ -624,7 +624,7 @@ function updateMixFlag(
             <strong>脉冲响应卷积</strong>
             <p>导入个人 IRS 文件后，以卷积方式叠加耳机、房间或设备的频响特征。</p>
           </div>
-          <BaseCheckbox
+          <MxSwitch
             id="setting_irs_enabled"
             :model-value="settings.player.irsEnabled"
             :disabled="!settings.player.irsProfileId"
@@ -671,7 +671,7 @@ function updateMixFlag(
         <p v-else class="irs-empty">导入并选择一个 IRS 文件后，可在这里试听并查看频响预览。</p>
         <p v-if="previewError" class="irs-error">{{ previewError }}</p>
       </div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_fade_enabled"
         :model-value="settings.player.fadeEnabled"
         label="切歌、暂停和恢复播放时使用淡入淡出"
@@ -690,7 +690,7 @@ function updateMixFlag(
         />
       </label>
       <div class="replay-gain-panel gap-top aurora-divider">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_replay_gain_enabled"
           :model-value="settings.player.replayGainEnabled"
           label="启用 ReplayGain 音量均衡"
@@ -741,14 +741,14 @@ function updateMixFlag(
   <dd>
     <h3 id="play_block_ai">AI 音质</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_quality_block_ai"
         :model-value="settings.quality.blockAi"
         label="屏蔽 AI 音质（播放与下载均跳过这些版本）"
         @update:model-value="setBlockAi($event as boolean)"
       />
       <div v-for="q in aiList" :key="q.id" class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           :id="`setting_quality_ai_${q.id}`"
           :model-value="settings.quality.aiQualities.includes(q.id)"
           :disabled="!settings.quality.blockAi"
@@ -796,7 +796,7 @@ function updateMixFlag(
         />
       </label>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mix_allow_tempo"
           :model-value="settings.player.mixAllowTempoAdjust"
           :disabled="settings.player.mixMode !== 'autoMix'"
@@ -805,7 +805,7 @@ function updateMixFlag(
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mix_loudness"
           :model-value="settings.player.mixLoudnessBalance"
           :disabled="settings.player.mixMode !== 'autoMix'"
@@ -1048,5 +1048,26 @@ function updateMixFlag(
   .replay-gain-controls {
     grid-template-columns: 1fr;
   }
+}
+
+/* 原生 type=range 统一为细圆角主题色轨道与小圆点（保留原生 DOM 与事件契约） */
+input[type='range'] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 22%, rgba(128, 136, 145, 0.2));
+  outline: none;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
 }
 </style>

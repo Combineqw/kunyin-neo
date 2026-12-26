@@ -112,8 +112,9 @@ function toggle(): void {
   transform: translateX(calc(var(--mx-switch-travel) - 2px));
 }
 .mx-switch-label {
-  font-size: var(--mx-font-body);
-  color: var(--mx-color-on-surface);
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--color-font, var(--mx-color-on-surface));
   cursor: pointer;
   user-select: none;
 }

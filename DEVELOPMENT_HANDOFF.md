@@ -17,6 +17,13 @@
 - 当前交付技术栈：Electron + Vue 3 + TypeScript；共享 Rust 核心经 N-API 接入。`aurora-app` 为 Win32/GDI 原生壳实验，`src-tauri` 为另一条验证路线；两者均未达到完整产品替代。
 - 当前路线为 Electron 产品交付、共享 Rust 核心迁移和按功能同步上游。[功能与性能开发方案](./RUST_UI_DEVELOPMENT_PLAN.md)
 
+## 2026-12-26 MR-06 流式协议状态机进 Rust（工作区）
+
+- Rust `aurora-audio::stream_plan`（新，6 单测）+ N-API 18 导出（`crates/aurora-native/src/stream_plan_bridge.rs`）：`kunyin://` 注册表 LRU（64 条、命中 touch、淘汰回调）、本地 Range/文件计划、上游请求/重试（超时升 https + 清 DNS）/响应归一（206 缺 CR 降 200、忽略 Range 起点归零）、预取资格、AV3A 门控与汽水 CENC MP4 box/分块区间与补丁计划。`bridge.ts` / `bridge-runtime.js` 双写包装。`.node` 14,706,688 B，sha256 `27e43d27baf86b825ae08f897963087ca289eb9ef7b4b4db8cdf8e8243a52602`。
+- `src/main/audio/protocol.ts` 只保留 `protocol.handle`、网络流、文件流、解密流与原生会话句柄，纯计算与状态决策优先走 Rust（回退保留），开关 `KUNYIN_LEGACY_STREAM_JS=1` / `KUNYIN_STREAM_STRICT_NATIVE=1`（互斥）在 `src/main/audio/stream-dispatch.js`。
+- 验证：`npm run test:stream-native` 8/8，`audio-range` 36/36、`audio-upstream` 27/27（回退路径）、`native-remote` 14/14 通过；NC-186（`work/nc-186/run.mjs`）真实源文件改坏 → 7/1 退出 1 → 还原 8/0，sha256 `2c7600453359751abf3263b66e74e9b2dfcee6e31066bf1c43b3c8016d30f91f` 一致。`aurora-audio` test 101 passed；`npm run verify` 退出 0（`work/verify-mr06.log`）。
+- 严格 Rust 覆盖率 **22/36 ≈ 61%**（A3 ✔，达成计划核心 61% 目标）。GitHub `desktop-v1.2.0-alpha.13` Release 安装包仍是 MR-05 完成时构建包（不含 MR-06，版本仍 `1.2.0-alpha.13`，未提交）。
+
 ## 2026-12-26 MR-05 下载命名/整专归组规则与队列/分段计划进 Rust（工作区）
 
 - Rust `aurora-core::download` 扩展 `naming.rs` 与 `queue.rs`：非法字符净化与 `paths.sanitize` 对齐、上游 v1.1.4 整专命名模板（占位符/空括号清理/群星折叠/180B 截断）与音频摘要（部分非无损/最高位深采样率/格式优先级）、多碟目录名、母带扩展名修复（酷狗 `viper_master` 与 QQ 超分 `master` 存 `.flac`）、队列调度挑选、pause/resume/retry 状态补丁、重启任务恢复与分段区间计划。`download_bridge.rs` 导出 12 个 N-API，双桥同步包装。`.node` 14,498,304 B，sha256 `bfe2331f373840aea71fad042476e6feb407f7f874a239955566eb5fbd437e00`。
@@ -719,3 +726,24 @@ M73 已修复备份恢复与 LX 导入在 SQLite 拒写时误报歌曲成功的�
 - 只记录事实、测试结果和已知边界，不替项目所有者下验收结论。
 
 （2026-12-26 后续补充：已应用户要求用当前工作区重建安装包 `dist/kunyin-desktop-1.2.0-alpha.13-setup.exe`，120,814,328 B，sha256 `9a048109e6dc5dccbe17341c3f4b59819176e14c52e300990ff10d31279bf1e8`，含 MR-01～MR-05 与 R-01/R-02；随包 `resources/assets/aurora-native.win32-x64-msvc.node` sha256 `bfe2331f373840aea71fad042476e6feb407f7f874a239955566eb5fbd437e00` 与源码构建产物完全一致，MR-03/04/05 全部原生导出在位。因此上方各节「未重建安装包」仅描述各批次完成当刻状态。）
+
+## 2026-12-27 Miuix 开关定稿铺开 + 与 Codex 并行批次合流（工作区未提交）
+
+- Miuix 主题色 bug 已修：`theme/miuix.ts` 原正则只认 `#rrggbb` 读不到极光的 `rgb(r,g,b)`，导致开关退回默认 `#00b8a9`；现已支持 rgb/rgba，且开关轨道色直接使用主题种子色（Rust `miuix.rs` 与 TS `miuixTokens.ts` 同步、对拍 9/9）。
+- 开关尺寸经用户确认定稿为 **40×22**（圆点 18/行程 18、标签 12px），MxSlider 圆点 16。布尔型 `BaseCheckbox` 已在 9 个设置页换成 `MxSwitch`（外观与界面/迷你播放器/播放/歌词/网络/其他/同步/桌面歌词/下载），单选 `need` 保留方框；原生 `type="range"` 不动 DOM 只套细圆角样式。真实 Electron 截图已给用户确认（`work/mx-preview/mx-small-*.png`、`spread-*.png`）。
+- Codex 并行完成并已合流：
+  - R-06 本地列表自动刷新：`src/main/modules/library/song-refresh.ts`（启动 4s 延迟、AbortSignal 取消、按源并行详情刷新、mergeRefreshedSong 有差异才写回），wy/kw/qq/kg 实现 `refreshSongs`，`library.ts` 新增 `queryAllPlaylistSongsRaw` / `updateSongsInfoBatch`（Rust `live_commands.rs` 同名原生命令 + TS 回退）；`netease.ts` 增加可选 signal。守卫：`scripts/song-refresh-{tests,wy-kw-tests,qq-kg-tests}.mjs`。
+  - R-05 整专卡片归组：`DownloadView.vue` 可展开整专卡片与整专批量暂停/继续/重试/删除（复用原 IPC），`SettingDownload.vue` 整专命名方式/模板/自动分碟设置（默认配置与上游一致），`AlbumView` / `ArtistView` 等入口传 `albumKey`/`disc`/`albumInfo`（新增 `src/main/providers/albumDiscs.ts`、`src/renderer/src/utils/albumDownload.ts`、`downloadGrouping.ts`），守卫 `scripts/download-album-grouping-tests.mjs`（`npm run test:download-grouping`）。UI 细节后续可再美化。
+  - R-08：`src/renderer/src/stores/search.ts` 记忆上次搜索平台（localStorage 容错回退 `wy`），`search-error-state-tests.mjs` 扩至 14 项。
+- 门禁：原生 `.node` 已重编（含 `updateSongsInfoBatch` 与 MR-06 的 `streamProtocol*`）；4 个 Rust crate clippy `-D warnings` 与 fmt 通过，测试 aurora-core 124 / aurora-library 21 / aurora-audio 101 全过；全量 `npm run verify` **退出 0**（`work/verify-merge-final.log`，已含全部新增守卫）。
+- 待决定：本批合流改动**尚未 commit / push**；GitHub Release `desktop-v1.2.0-alpha.13` 上的安装包仍是早前 MR-05 时点构建（不含 MR-06、Miuix 新开关与 Codex 的 R-05/R-06/R-08）。任务 C 的「统一 UA / 网易云匿名 Cookie / 桌面歌词锁定悬停 Apple 卡顿」按任务书要求未改实现（清单/现状分析见 Codex 汇报）。
+
+## 2026-12-27 R-07 匿名 Cookie + MR-07（F3/F2 部分）与全量合流（1.2.0-alpha.14）
+
+
+◆ R-07 匿名 Cookie + MR-07（F3/F2 部分）+ 版本 1.2.0-alpha.14（2026-12-27）
+- 严格 Rust 覆盖率：22/36≈61% → 23/36≈64%（F3 ✔，F2 因 kunyinAccount/credentials 仍 TS 保持 ◐，不虚报）。
+- R-07：crypto/netease.ts 支持匿名 Cookie（wy_anon.json、30 天 TTL、提前 24h 刷新、code!=200 作废重取一次、MUSIC_A/MUSIC_U 双键支持），未登录 eapiPost 自动回退；真实联网实测 code 200 返回 250 条「晴天」搜索结果；守卫 npm run test:wy-anon 4/4 挂入 test:safety。
+- MR-07：aurora-core::updater（版本挑选/状态机/URL 白名单/公告解析弹窗策略）与 aurora-core::auth（checkAuth 分类脱敏文案/validateAndSave 规划/parseCdkQuery），mr07_bridge.rs 12 个 N-API，双桥 nativeUpdater*/nativeAppStatus*/nativeAuth* 包装，开关 KUNYIN_LEGACY_MR07_JS / KUNYIN_MR07_STRICT_NATIVE 互斥在 src/main/modules/mr07-dispatch.js。守卫 npm run test:mr07 8/8 + NC-187（work/nc-187，改坏 → 6/2 退出 1 → 还原 8/0，sha256 34852598…）挂入 test:safety。aurora-core test 128 passed。
+
+- 版本升级为 `1.2.0-alpha.14`（包含此前未发布的 MR-06、Miuix 40×22 主题色开关铺开与 Codex 合流的 R-05/R-06/R-08），经全量 `npm run verify`（`work/verify-alpha14.log`）与 Rust 门禁后构建安装包、提交并推送到 `Combineqw/kunyin-neo`（推送由用户在终端执行或批准后执行；发布 Release `desktop-v1.2.0-alpha.14` 为预发布）。

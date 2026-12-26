@@ -28,6 +28,7 @@ import {
   type InstallerTarget,
   type UpdateInfo
 } from './release'
+import { callNativeMr07Raw } from '../mr07-dispatch.js'
 
 const UPDATE_DIR_NAME = 'kunyin-desktop-updates'
 const STARTUP_CHECK_DELAY_MS = 2000
@@ -47,6 +48,23 @@ let state: UpdaterState = {
 let checkingInflight = false
 let downloadController: AbortController | null = null
 let startupScheduled = false
+
+
+/** 应用一次 Rust 更新器状态机迁移（缺失导出返回 false 让调用方走原 TS 分支）。 */
+function applyUpdaterTransition(
+  action: string,
+  extra: Record<string, unknown>
+): boolean {
+  const raw = callNativeMr07Raw(
+    'nativeUpdaterTransition',
+    JSON.stringify({ state, action, ...extra })
+  )
+  if (typeof raw !== 'string') return false
+  const next = JSON.parse(raw) as { state: UpdaterState; event: UpdaterEvent | null }
+  state = next.state
+  if (next.event) emit(next.event)
+  return true
+}
 
 function snapshot(): UpdaterState {
   return { ...state, info: state.info ? { ...state.info } : null }
@@ -113,7 +131,9 @@ export async function verifyInstallerFile(path: string, info: UpdateInfo): Promi
       hash.update(buffer.subarray(0, bytesRead))
       size += bytesRead
     }
-    if (size !== info.size || hash.digest('hex') !== info.sha256) {
+    const digestHex = hash.digest('hex')
+    const nativeOk = callNativeMr07Raw('nativeUpdaterVerifyIntegrity', size, digestHex, info.size, info.sha256)
+    if (nativeOk === false || (typeof nativeOk !== 'boolean' && (size !== info.size || digestHex !== info.sha256))) {
       throw new Error('安装包校验失败，请重新下载')
     }
   } finally {
@@ -122,6 +142,39 @@ export async function verifyInstallerFile(path: string, info: UpdateInfo): Promi
 }
 
 async function checkForUpdates(silent = false): Promise<void> {
+  if (checkingInflight || state.status === 'downloading') return
+  const nativeMode =
+    typeof callNativeMr07Raw('nativeUpdaterTransition', JSON.stringify({ state, action: 'noop' })) === 'string'
+  if (!nativeMode) return checkForUpdatesLegacy(silent)
+  checkingInflight = true
+  try {
+    applyUpdaterTransition('checking', { silent })
+    const target = installerFor(process.platform, process.arch, isDebInstall())
+    const info = await checkDesktopRelease(app.getVersion(), target)
+    const sameSha = previousSameDownloadedSha()
+    if (sameSha) {
+      // Handle inside transition with previousFileExists
+      applyUpdaterTransition('checkResult', { info, silent, previousFileExists: true })
+    } else {
+      applyUpdaterTransition('checkResult', { info, silent, previousFileExists: false })
+    }
+    if (info && state.status === 'available') console.info('[updater] 发现新版本', info.version)
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err)
+    console.warn('[updater] 检查更新请求失败', message)
+    applyUpdaterTransition('checkError', { message, silent })
+  } finally {
+    checkingInflight = false
+  }
+}
+
+function previousSameDownloadedSha(): boolean {
+  // When Rust handles previousFileExists=false for non-downloaded states, check equality locally for downloaded reuse:
+  // UpdaterState.info?.sha256 is compared inside Rust; pass the real file existence flag.
+  return Boolean(state.filePath && existsSync(state.filePath))
+}
+
+async function checkForUpdatesLegacy(silent = false): Promise<void> {
   if (checkingInflight || state.status === 'downloading') return
   checkingInflight = true
   const previous = state
@@ -180,16 +233,7 @@ async function downloadUpdate(): Promise<void> {
   downloadController = controller
   const dir = updateDir()
   const partPath = join(dir, `${info.fileName}.${Date.now()}.part`)
-  state = {
-    ...state,
-    status: 'downloading',
-    percent: 0,
-    downloadedBytes: 0,
-    totalBytes: info.size,
-    filePath: '',
-    error: ''
-  }
-  emit({ type: 'progress', percent: 0, downloadedBytes: 0, totalBytes: info.size })
+  applyUpdaterTransition('progress', { downloadedBytes: 0, totalBytes: info.size })
   const total = info.size
   let handle: FileHandle | null = null
   try {
@@ -219,9 +263,7 @@ async function downloadUpdate(): Promise<void> {
       const now = Date.now()
       if (now - lastEmit >= PROGRESS_INTERVAL_MS) {
         lastEmit = now
-        const percent = Math.min(100, (downloaded / total) * 100)
-        state = { ...state, percent, downloadedBytes: downloaded, totalBytes: total }
-        emit({ type: 'progress', percent, downloadedBytes: downloaded, totalBytes: total })
+        applyUpdaterTransition('progress', { downloadedBytes: downloaded, totalBytes: total })
       }
     }
     await file.close()
@@ -233,15 +275,7 @@ async function downloadUpdate(): Promise<void> {
     const finalPath = join(dir, info.fileName)
     safeUnlink(finalPath)
     renameSync(partPath, finalPath)
-    state = {
-      status: 'downloaded',
-      info,
-      percent: 100,
-      downloadedBytes: total,
-      totalBytes: total,
-      filePath: finalPath,
-      error: ''
-    }
+applyUpdaterTransition('downloaded', { info, filePath: finalPath })
     console.info('[updater] 更新安装包下载完成', { version: info.version, bytes: total })
     emit({ type: 'downloaded', info, filePath: finalPath })
   } catch (err) {
@@ -253,16 +287,7 @@ async function downloadUpdate(): Promise<void> {
     const aborted =
       controller.signal.aborted || (err instanceof Error && err.name === 'AbortError')
     if (aborted) {
-      state = {
-        status: 'available',
-        info,
-        percent: 0,
-        downloadedBytes: 0,
-        totalBytes: 0,
-        filePath: '',
-        error: ''
-      }
-      emit({ type: 'cancelled', info })
+applyUpdaterTransition('cancelled', {})
       return
     }
     const message = err instanceof Error ? err.message : String(err)
@@ -316,11 +341,20 @@ async function installUpdate(): Promise<void> {
 
 async function openExternalUrl(url: string): Promise<void> {
   const trimmed = typeof url === 'string' ? url.trim() : ''
-  if (
+  const nativeAllowed = callNativeMr07Raw(
+    'nativeUpdaterIsAllowedUrl',
+    trimmed,
+    state.info?.releaseUrl ?? '',
+    state.info?.downUrl ?? ''
+  )
+  if (nativeAllowed === false) {
+    throw new Error('仅支持打开坤音发布页或当前安装包')
+  }
+  if (typeof nativeAllowed !== 'boolean' && (
     trimmed !== RELEASES_URL &&
     trimmed !== state.info?.releaseUrl &&
     trimmed !== state.info?.downUrl
-  ) {
+  )) {
     throw new Error('仅支持打开坤音发布页或当前安装包')
   }
   await shell.openExternal(trimmed)

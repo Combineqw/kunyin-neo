@@ -26,9 +26,11 @@ import {
 } from '@common'
 import { BaseProvider, type ProviderSearchOptions } from '../base'
 import { parseSearchTracks } from '../parseSearchTracks'
+import { buildQqAlbumDiscs } from '../albumDiscs'
 import { parseCatalogEntries } from '../parseCatalogEntries'
 import { requestJson } from '../../net/request'
 import { num, parseTrackInfo, stripEm } from './item'
+import { fillMissingQqCovers } from './refresh-covers'
 import { zzcSign } from './sign'
 import { decodeLegacyLyric, isLyricEmpty, parseTxLyric } from './lyric'
 import {
@@ -65,7 +67,10 @@ function qqDate(raw: unknown): string | undefined {
   return s && !s.startsWith('0000') ? s : undefined
 }
 
-export async function zzcRequest<T = any>(reqData: Record<string, unknown>): Promise<T> {
+export async function zzcRequest<T = any>(
+  reqData: Record<string, unknown>,
+  signal?: AbortSignal
+): Promise<T> {
   // 签名走 musics.fcg：sign 对实际发送的 body 字节计算，故先 stringify 一次
   const text = JSON.stringify(reqData)
   const sign = zzcSign(text)
@@ -76,8 +81,30 @@ export async function zzcRequest<T = any>(reqData: Record<string, unknown>): Pro
       'Content-Type': 'application/json',
       Referer: 'https://y.qq.com/'
     },
-    body: text
+    body: text,
+    signal
   })
+}
+
+async function fetchQqSongDetailsBatch(ids: number[], signal?: AbortSignal): Promise<QQMusicItem[]> {
+  const details = new Map<number, QQMusicItem>()
+  for (let i = 0; i < ids.length && !signal?.aborted; i += 50) {
+    const batch = ids.slice(i, i + 50)
+    const json = await zzcRequest({
+      comm: { ct: 19, cv: 1859, uin: 0 },
+      req: {
+        module: 'music.trackInfo.UniformRuleCtrl',
+        method: 'CgiGetTrackInfo',
+        param: { ids: batch, types: batch.map(() => 1) }
+      }
+    }, signal).catch(() => null)
+    if (signal?.aborted) break
+    for (const row of asArray(json?.req?.data?.tracks)) {
+      const track = parseTrackInfo(row)
+      if (track && batch.includes(track.id) && !details.has(track.id)) details.set(track.id, track)
+    }
+  }
+  return [...details.values()]
 }
 
 export class QqProvider extends BaseProvider {
@@ -410,13 +437,16 @@ export class QqProvider extends BaseProvider {
 
   async getAlbumSongs(albumMid: string): Promise<MusicListResult> {
     const json = await this.fetchAlbumPayload(albumMid)
-    const list = json?.req_2?.data?.songList ?? []
+    const data = json?.req_2?.data
+    const indices: unknown[] = []
     const result = await parseSearchTracks(
       'qq',
-      asArray<any>(list).map((entry) => entry?.songInfo),
-      parseTrackInfo
+      asArray<any>(data?.songList).map((entry) => entry?.songInfo),
+      parseTrackInfo,
+      ({ index_cd }) => indices.push(index_cd)
     )
-    return { source: 'qq', hasNext: false, page: 0, size: result.length, result }
+    const discs = buildQqAlbumDiscs(indices, data?.cdNameMap, data?.cdNewStyle)
+    return { source: 'qq', hasNext: false, page: 0, size: result.length, result, discs }
   }
 
   async getArtistInfo(singerMid: string): Promise<ArtistInfoResult | null> {
@@ -735,10 +765,14 @@ export class QqProvider extends BaseProvider {
   async fromId(songId: number): Promise<QQMusicItem | null> {
     return this.fetchSongDetail(songId, '')
   }
-  async fromMid(mid: string): Promise<QQMusicItem | null> {
-    return this.fetchSongDetail(0, mid)
+  async fromMid(mid: string, signal?: AbortSignal): Promise<QQMusicItem | null> {
+    return this.fetchSongDetail(0, mid, signal)
   }
-  private async fetchSongDetail(songId: number, songMid: string): Promise<QQMusicItem | null> {
+  private async fetchSongDetail(
+    songId: number,
+    songMid: string,
+    signal?: AbortSignal
+  ): Promise<QQMusicItem | null> {
     const req = {
       comm: { ct: '19', cv: '1859', uin: '0' },
       req: {
@@ -747,10 +781,48 @@ export class QqProvider extends BaseProvider {
         param: { song_type: 0, song_id: songId, song_mid: songMid }
       }
     }
-    const json = await zzcRequest<any>(req).catch(() => null)
+    const json = await zzcRequest<any>(req, signal).catch(() => null)
     if (!json || json.code !== 0 || json.req?.code !== 0) return null
     const trackInfo = json.req.data?.track_info
     return trackInfo ? parseTrackInfo(trackInfo) : null
+  }
+
+  /** 有正整数 id 的走批量详情；仅缺 id 的旧条目用 mid，最多同时查 4 首。 */
+  async refreshSongs(items: MusicItem[], signal?: AbortSignal): Promise<(MusicItem | null)[]> {
+    const ids = new Set<number>()
+    const mids = new Set<string>()
+    for (const item of items) {
+      if (item.type !== 'qq') continue
+      if (Number.isSafeInteger(item.id) && item.id > 0) ids.add(item.id)
+      else if (typeof item.mid === 'string' && item.mid) mids.add(item.mid)
+    }
+    if (signal?.aborted || (!ids.size && !mids.size)) return items.map(() => null)
+
+    const fetched = await fetchQqSongDetailsBatch([...ids], signal)
+    const midOnly = [...mids]
+    let cursor = 0
+    const worker = async (): Promise<void> => {
+      while (!signal?.aborted && cursor < midOnly.length) {
+        const mid = midOnly[cursor++]
+        const detail = await this.fromMid(mid, signal).catch(() => null)
+        if (detail?.mid === mid) fetched.push(detail)
+      }
+    }
+    await Promise.all(Array.from({ length: Math.min(4, midOnly.length) }, worker))
+    if (signal?.aborted || !fetched.length) return items.map(() => null)
+    await fillMissingQqCovers(fetched, signal)
+    if (signal?.aborted) return items.map(() => null)
+
+    const byId = new Map<number, QQMusicItem>()
+    const byMid = new Map<string, QQMusicItem>()
+    for (const detail of fetched) {
+      if (detail.id > 0) byId.set(detail.id, detail)
+      if (detail.mid) byMid.set(detail.mid, detail)
+    }
+    return items.map((item) => {
+      if (item.type !== 'qq') return null
+      return byId.get(item.id) ?? byMid.get(item.mid) ?? null
+    })
   }
 
   async getLyric(item: MusicItem): Promise<Lyric> {

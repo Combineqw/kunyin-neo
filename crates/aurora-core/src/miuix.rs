@@ -231,7 +231,7 @@ pub fn colors(primary_seed: &str, dark: bool) -> MiuixColors {
         let on_surface = ON_SURFACE_DARK;
         let on_surface_variant = ON_SURFACE_VARIANT_DARK;
         MiuixColors {
-            switch_track_on: ensure_contrast(&seed, "#ffffff", 2.2, true),
+            switch_track_on: seed.clone(),
             switch_thumb: "#ffffff".to_string(),
             switch_track_off: "#434852".to_string(),
             primary,
@@ -258,7 +258,7 @@ pub fn colors(primary_seed: &str, dark: bool) -> MiuixColors {
         let on_surface = ON_SURFACE_LIGHT;
         let on_surface_variant = ON_SURFACE_VARIANT_LIGHT;
         MiuixColors {
-            switch_track_on: ensure_contrast(&seed, "#ffffff", 2.2, true),
+            switch_track_on: seed.clone(),
             switch_thumb: "#ffffff".to_string(),
             switch_track_off: "#dfe3e8".to_string(),
             primary,
@@ -300,13 +300,13 @@ pub fn metrics(density: &str) -> MiuixMetrics {
         font_body: 13,
         font_label: 12,
         control_height: if compact { 40 } else { 48 },
-        switch_width: 46,
-        switch_height: 26,
-        switch_thumb: 22,
-        switch_travel: 20,
+        switch_width: 40,
+        switch_height: 22,
+        switch_thumb: 18,
+        switch_travel: 18,
         slider_track: 4,
-        slider_thumb: 20,
-        slider_thumb_active: 24,
+        slider_thumb: 16,
+        slider_thumb_active: 20,
         card_padding: if compact { 14 } else { 16 },
         card_gap: if compact { 10 } else { 12 },
         dialog_width: 420,

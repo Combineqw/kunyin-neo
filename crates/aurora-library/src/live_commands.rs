@@ -489,6 +489,19 @@ fn upsert_songs(connection: &Connection, args: UpsertSongsArgs<'_>) -> CommandRe
     Ok(Value::Null)
 }
 
+fn update_songs_info_batch(
+    connection: &Connection,
+    args: UpsertSongsArgs<'_>,
+) -> CommandResult<Value> {
+    let mut statement =
+        connection.prepare("UPDATE songs SET song_json = ?1 WHERE song_id = ?2 AND source = ?3")?;
+    let mut changed = 0;
+    for song in args.songs {
+        changed += statement.execute(params![song.item.get(), song.storage_id, song.source])?;
+    }
+    Ok(json!(changed))
+}
+
 fn add_to_playlist(connection: &Connection, args: AddToPlaylistArgs<'_>) -> CommandResult<Value> {
     upsert_song(connection, args.storage_id, &args.source, args.item.get())?;
     let existing: Option<i64> = connection
@@ -1039,6 +1052,7 @@ fn run_op(connection: &Connection, op: &str, args_json: &str) -> CommandResult<V
             Ok(Value::Null)
         }
         "upsertSongs" => upsert_songs(connection, parse(args_json)?),
+        "updateSongsInfoBatch" => update_songs_info_batch(connection, parse(args_json)?),
         "addToPlaylist" => add_to_playlist(connection, parse(args_json)?),
         "addToPlaylistBatch" => add_to_playlist_batch(connection, parse(args_json)?),
         "removeFromPlaylist" => remove_from_playlist(connection, parse(args_json)?),
@@ -1296,6 +1310,48 @@ mod tests {
         open(path)
             .query_row(sql, [], |row| row.get(0))
             .expect("count")
+    }
+
+    #[test]
+    fn song_info_refresh_updates_only_existing_rows_and_is_atomic() {
+        let fixture = fixture();
+        let path = fixture.0.as_path();
+        let db = open(path);
+        db.execute_batch(
+            "INSERT INTO songs VALUES (5, 'wy', '{}'), (5, 'qq', '{}');
+             INSERT INTO playlist_songs VALUES (1, 5, 'wy', 100, 4), (2, 5, 'wy', 200, 9);",
+        )
+        .expect("seed songs");
+        let updates = json!({"songs": [
+            {"storageId": 5, "source": "wy", "item": {"title": "New"}},
+            {"storageId": 6, "source": "wy", "item": {"title": "Removed"}}
+        ]});
+        assert_eq!(ok(path, "updateSongsInfoBatch", updates), json!(1));
+        assert_eq!(count(path, "SELECT COUNT(*) FROM songs"), 2);
+        assert_eq!(count(path, "SELECT COUNT(*) FROM playlist_songs"), 2);
+        assert_eq!(positions(path, 1), vec![(5, "wy".into(), 4)]);
+        assert_eq!(positions(path, 2), vec![(5, "wy".into(), 9)]);
+
+        db.execute_batch(
+            "CREATE TRIGGER reject_refresh BEFORE UPDATE ON songs WHEN NEW.source = 'qq'
+               BEGIN SELECT RAISE(ABORT, 'reject refresh'); END;",
+        )
+        .expect("install failure trigger");
+        let updates = json!({"songs": [
+            {"storageId": 5, "source": "wy", "item": {"title": "Must roll back"}},
+            {"storageId": 5, "source": "qq", "item": {"title": "Rejected"}}
+        ]});
+        assert!(error(path, "updateSongsInfoBatch", updates).contains("reject refresh"));
+        let read = |source: &str| {
+            db.query_row(
+                "SELECT song_json FROM songs WHERE song_id = 5 AND source = ?1",
+                [source],
+                |row| row.get::<_, String>(0),
+            )
+            .expect("read song")
+        };
+        assert_eq!(read("wy"), r#"{"title":"New"}"#);
+        assert_eq!(read("qq"), "{}");
     }
 
     #[test]

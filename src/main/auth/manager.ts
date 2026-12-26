@@ -12,6 +12,7 @@ import { appDataPath } from '../core/paths'
 import { parseCdkQuery } from './cdkQuery'
 // 命名空间导入：测试桩（cdk-activation-tests 等）只导出 requestJson，不额外导出 appApi 时保持可链接
 import * as appApi from '../net/appApi'
+import { callNativeMr07Raw } from '../modules/mr07-dispatch.js'
 
 const CHECK_AUTH_PATH = '/app/checkAuth'
 const CDK_QUERY_URL = 'https://c.wwwweb.top/cdk/query'
@@ -62,6 +63,34 @@ function ensureLoaded(): void {
 }
 
 async function callCheckAuth(authst: string): Promise<AuthCheck> {
+  const probe = callNativeMr07Raw('nativeAuthClassifyCheckSuccess', 'null', authst)
+  if (typeof probe !== 'string') return callCheckAuthLegacy(authst)
+  try {
+    const body = await appApi.appApiPostJson<Record<string, unknown> | null>(
+      CHECK_AUTH_PATH,
+      { authst },
+      { signal: AbortSignal.timeout(12_000) }
+    )
+    const raw = callNativeMr07Raw('nativeAuthClassifyCheckSuccess', JSON.stringify(body ?? null), authst)
+    return typeof raw === 'string' ? (JSON.parse(raw) as AuthCheck) : { status: 'unavailable', message: '卡密服务器返回异常，请稍后重试' }
+  } catch (error) {
+    const status = typeof (error as { status?: unknown } | null)?.status === 'number' ? (error as { status: number }).status : null
+    const raw = callNativeMr07Raw(
+      'nativeAuthClassifyCheckError',
+      JSON.stringify({
+        status,
+        body: (error as { body?: unknown } | null)?.body ?? null,
+        name: error instanceof Error ? error.name : '',
+        message: error instanceof Error ? error.message : String(error),
+        isAppApiError: error instanceof appApi.AppApiError
+      }),
+      authst
+    )
+    return typeof raw === 'string' ? (JSON.parse(raw) as AuthCheck) : { status: 'unavailable', message: '无法连接卡密服务器，请检查网络或代理后重试' }
+  }
+}
+
+async function callCheckAuthLegacy(authst: string): Promise<AuthCheck> {
   try {
     // /app/* 已强制走私有协议加密信封（握手 + 会话封包），明文 POST 会被网关拒绝为 403 空响应；
     // appApiPostJson 负责握手/封包/解包，非 2xx 时抛带 status 的 AppApiError。
@@ -194,12 +223,35 @@ export async function validateAndSave(authst: string): Promise<AuthActivationRes
   if (version !== activationVersion) {
     return { ok: false, state: getAuthState(), message: '卡密状态已变更，请重试' }
   }
-  if (status !== 'accepted') {
-    if (status === 'rejected' && state.authst === trimmed) {
-      setMediaAuthState(trimmed, false)
-      state.message = message
+  const rawPlan = callNativeMr07Raw(
+    'nativeAuthPlanValidateAndSave',
+    JSON.stringify({
+      currentKey: state.authst,
+      currentValid: state.isValid,
+      currentMessage: state.message,
+      card: trimmed,
+      check: { status, message },
+      saveOk: true
+    })
+  )
+  if (typeof rawPlan === 'string') {
+    const plan = JSON.parse(rawPlan) as { ok: boolean; state: AuthState; message: string }
+    if (plan.ok) {
+      try {
+        saveToDisk(trimmed)
+      } catch {
+        return { ok: false, state: getAuthState(), message: '无法保存卡密，请检查本地数据目录后重试' }
+      }
+      setMediaAuthState(plan.state.authst, plan.state.isValid)
+      state.message = plan.state.message
+      return { ok: true, state: getAuthState(), message }
     }
-    return { ok: false, state: getAuthState(), message }
+    // Non-accepted or state preservation: only update when plan state differs as planned (rejected current card).
+    if (plan.state.authst !== state.authst || plan.state.isValid !== state.isValid || plan.state.message !== state.message) {
+      setMediaAuthState(plan.state.authst, plan.state.isValid)
+      state.message = plan.state.message
+    }
+    return { ok: false, state: getAuthState(), message: plan.message }
   }
   try {
     saveToDisk(trimmed)

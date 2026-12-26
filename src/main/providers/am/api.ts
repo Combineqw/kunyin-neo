@@ -11,6 +11,7 @@ export interface AmResponse {
   data?: unknown
   info?: unknown
   hasNext?: boolean
+  discs?: unknown
 }
 
 type TransportFn = (

@@ -5,7 +5,7 @@ import { useSettingsStore } from '../../stores/settings'
 import { useApi } from '../../composables/useApi'
 import type { AppSettings, SyncStatusSnapshot } from '@common'
 import BaseBtn from '../../components/BaseBtn.vue'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 
 const store = useSettingsStore()
@@ -52,7 +52,7 @@ onUnmounted(() => syncUnsub?.())
   <dt id="sync">同步设置</dt>
   <dd>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_sync_enable"
         :model-value="settings.sync.enable"
         label="启用 LX 同步（与手机端/其他设备同步收藏与歌单）"
@@ -105,7 +105,7 @@ onUnmounted(() => syncUnsub?.())
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_sync_auto"
           :model-value="settings.sync.autoConnect"
           label="启动时自动连接"

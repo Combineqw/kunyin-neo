@@ -7,9 +7,11 @@ pub mod download_bridge;
 pub mod library_index;
 pub mod library_write;
 pub mod local_audio;
+pub mod mr07_bridge;
 pub mod play_history;
 pub mod prefetch;
 pub mod qs;
+pub mod stream_plan_bridge;
 pub mod sync_bridge;
 
 use std::collections::HashMap;

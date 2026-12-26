@@ -3,7 +3,7 @@
  * 管理音源、分页结果、热搜和本地搜索历史；不同搜索实体共用同一请求时序与分页状态。
  */
 import { defineStore } from 'pinia'
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import type {
   AlbumInfoResult,
   ArtistInfoResult,
@@ -48,8 +48,23 @@ export function supportedSearchTypes(source: MusicSource): SearchType[] {
 }
 
 const HISTORY_KEY = 'kunyin:searchHistory'
+const SOURCE_KEY = 'kunyin:searchSource'
 const HISTORY_MAX = 20
 const PAGE_SIZE = 20
+
+function isSearchPlatform(value: unknown): value is MusicSource {
+  return PLATFORMS.some((platform) => platform === value)
+}
+
+function loadSearchSource(): MusicSource {
+  try {
+    const saved = localStorage.getItem(SOURCE_KEY)
+    if (isSearchPlatform(saved)) return saved
+  } catch {
+    /* localStorage unavailable */
+  }
+  return 'wy'
+}
 
 function loadHistory(): string[] {
   try {
@@ -66,7 +81,19 @@ function loadHistory(): string[] {
  * @returns 搜索响应式状态与检索、分页、历史维护方法。
  */
 export const useSearchStore = defineStore('search', () => {
-  const source = ref<MusicSource>('wy')
+  const source = ref<MusicSource>(loadSearchSource())
+  watch(
+    source,
+    (platform) => {
+      if (!isSearchPlatform(platform)) return
+      try {
+        localStorage.setItem(SOURCE_KEY, platform)
+      } catch {
+        /* localStorage unavailable */
+      }
+    },
+    { flush: 'sync' }
+  )
   const aggregateMode = ref(false)
   const keyword = ref('')
   const searchType = ref<SearchType>('song')

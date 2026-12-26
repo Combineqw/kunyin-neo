@@ -505,6 +505,35 @@ export class KwProvider extends BaseProvider {
     return s ? parseMusicPayItem(s) : null
   }
 
+  async refreshSongs(items: MusicItem[], signal?: AbortSignal): Promise<(MusicItem | null)[]> {
+    const ids = new Set<number>()
+    for (const item of items) {
+      if (item.type === 'kw' && Number.isSafeInteger(item.id) && item.id > 0) ids.add(item.id)
+    }
+    if (!ids.size || signal?.aborted) return items.map(() => null)
+
+    const uniqueIds = [...ids]
+    const byId = new Map<number, KuwoMusicItem>()
+    for (let i = 0; i < uniqueIds.length; i += 50) {
+      if (signal?.aborted) break
+      const batch = uniqueIds.slice(i, i + 50)
+      const url =
+        `https://musicpay.kuwo.cn/music.pay?ver=MUSIC_9.1.1.2_BCS2&src=mbox&op=query&signver=new` +
+        `&action=play&ids=${batch.join(',')}&accttype=1&appuid=38668888`
+      const body = await requestText(url, { signal }).catch(() => '')
+      if (signal?.aborted) break
+      const json = this.parseJson(body)
+      if (!Array.isArray(json?.songs)) continue
+      for (const row of json.songs) {
+        if (typeof row?.N_MINFO !== 'string') continue
+        const item = parseMusicPayItem({ ...row, artistid: String(row.artistid ?? '') })
+        if (item && batch.includes(item.id)) byId.set(item.id, item)
+      }
+    }
+    if (signal?.aborted) return items.map(() => null)
+    return items.map((item) => (item.type === 'kw' ? (byId.get(item.id) ?? null) : null))
+  }
+
   /** 搜索/专辑/歌手歌曲无封面，批量从 musicpay 补 500x500 */
   private async fetchCovers(items: KuwoMusicItem[]): Promise<void> {
     if (!items.length) return

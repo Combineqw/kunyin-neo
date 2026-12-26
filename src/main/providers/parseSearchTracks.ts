@@ -6,7 +6,8 @@ type BatchProvider = 'qq' | 'wy' | 'kg' | 'kw'
 export async function parseSearchTracks<T extends MusicItem>(
   source: BatchProvider,
   rows: readonly unknown[],
-  parseFallback: (row: unknown) => T | null
+  parseFallback: (row: unknown) => T | null,
+  onParsed?: (row: Record<string, unknown>) => void
 ): Promise<T[]> {
   if (!Array.isArray(rows) || !rows.length) return []
   const batch = (await nativeParseProviderTracks(source, rows)) as (T | null)[] | null
@@ -15,7 +16,9 @@ export async function parseSearchTracks<T extends MusicItem>(
     const row = rows[index]
     if (!row || typeof row !== 'object') continue
     const item = batch?.[index] ?? parseFallback(row)
-    if (item) result.push(item)
+    if (!item) continue
+    result.push(item)
+    onParsed?.(row as Record<string, unknown>)
   }
   return result
 }

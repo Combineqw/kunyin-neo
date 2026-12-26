@@ -135,7 +135,7 @@ export function miuixColors(primarySeed: string, dark: boolean): MiuixColors {
       danger: '#ffb4ab',
       onDanger: '#690005',
       scrim: '#000000',
-      switchTrackOn: ensureContrast(seed, '#ffffff', 2.2, true),
+      switchTrackOn: seed,
       switchTrackOff: '#434852',
       switchThumb: '#ffffff'
     }
@@ -162,7 +162,7 @@ export function miuixColors(primarySeed: string, dark: boolean): MiuixColors {
     danger: '#ba1a1a',
     onDanger: '#ffffff',
     scrim: '#000000',
-    switchTrackOn: ensureContrast(seed, '#ffffff', 2.2, true),
+    switchTrackOn: seed,
     switchTrackOff: '#dfe3e8',
     switchThumb: '#ffffff'
   }
@@ -185,13 +185,13 @@ export function miuixMetrics(density: string): MiuixMetrics {
     fontBody: 13,
     fontLabel: 12,
     controlHeight: compact ? 40 : 48,
-    switchWidth: 46,
-    switchHeight: 26,
-    switchThumb: 22,
-    switchTravel: 20,
+    switchWidth: 40,
+    switchHeight: 22,
+    switchThumb: 18,
+    switchTravel: 18,
     sliderTrack: 4,
-    sliderThumb: 20,
-    sliderThumbActive: 24,
+    sliderThumb: 16,
+    sliderThumbActive: 20,
     cardPadding: compact ? 14 : 16,
     cardGap: compact ? 10 : 12,
     dialogWidth: 420,

@@ -112,6 +112,23 @@ export function normalizeSettings(
   if (!isObject(settings.list)) settings.list = cloneValue(DEFAULT_SETTINGS.list)
   settings.list.addToPlaylistPosition =
     settings.list.addToPlaylistPosition === 'top' ? 'top' : 'bottom'
+  if (!isObject(settings.download)) settings.download = cloneValue(DEFAULT_SETTINGS.download)
+  const download = settings.download
+  const style = download.albumFolderNamingStyle
+  if (
+    Object.hasOwn(download, 'albumFolderNamingStyle') &&
+    style !== 'artist_album' &&
+    style !== 'year_artist_album' &&
+    style !== 'custom'
+  ) {
+    download.albumFolderNamingStyle = DEFAULT_SETTINGS.download.albumFolderNamingStyle
+  }
+  const template = download.albumFolderTemplate
+  download.albumFolderTemplate =
+    (typeof template === 'string' && template.trim()) || DEFAULT_SETTINGS.download.albumFolderTemplate
+  if (typeof download.discSubDir !== 'boolean') {
+    download.discSubDir = DEFAULT_SETTINGS.download.discSubDir
+  }
   const player = settings.player
   if (player.miniPlayerAurora !== 'static' && player.miniPlayerAurora !== 'off')
     player.miniPlayerAurora = 'flow'
@@ -224,6 +241,11 @@ function load(): AppSettings {
     }
     // 已移除的桌面歌词描边字段不再带入运行时或后续持久化文件。
     delete (merged.lyrics as unknown as Record<string, unknown>).desktopShadowColor
+    if (!isObject(merged.download)) merged.download = cloneValue(DEFAULT_SETTINGS.download)
+    // 旧配置缺字段不等于显式选了默认命名；无关设置更新、重启后仍沿用原 subDir。
+    if (!Object.hasOwn(parsed.download ?? {}, 'albumFolderNamingStyle')) {
+      delete merged.download.albumFolderNamingStyle
+    }
     // 旧字段 writeLyricMeta 迁移到 embedLyric（歌词写入标签拆分出翻译/罗马音/逐字子开关）。
     const dl = merged.download as unknown as Record<string, unknown>
     if (typeof dl.writeLyricMeta === 'boolean') {

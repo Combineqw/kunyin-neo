@@ -214,6 +214,18 @@ type NativeBinding = {
   audioDecryptQmc2File?(path: string, ekey: string): boolean
   syncNormalizeBaseUrl?(url: string): string
   syncValidateSession?(sessionJson: string): string
+  updaterSelectUpdate?(releasesJson: string, current: string, target: string): string
+  updaterInstallerFor?(platform: string, arch: string, isDeb: boolean): string | null
+  updaterTransition?(inputJson: string): string
+  updaterIsAllowedUrl?(candidate: string, releaseUrl: string, downloadUrl: string): boolean
+  updaterVerifyIntegrity?(actualSize: number, actualSha256: string, expectedSize: number, expectedSha256: string): boolean
+  appStatusParseResponse?(inputJson: string, nowMs: number): string
+  appStatusShouldAutoShow?(statusJson: string, dismissedId: string): boolean
+  appStatusIsSafeUrl?(raw: string): boolean
+  authClassifyCheckSuccess?(bodyJson: string, authst: string): string
+  authClassifyCheckError?(inputJson: string, authst: string): string
+  authPlanValidateAndSave?(inputJson: string): string
+  authParseCdkQuery?(status: number, bodyJson: string): string
   syncSongFromJson?(inputJson: string): string
   syncSongToJson?(inputJson: string): string
   syncDeriveAesKey?(password: string): string
@@ -318,6 +330,21 @@ type NativeBinding = {
   downloadPlanLoadTasks?(tasksJson: string): string
   downloadPlanSegmentRanges?(inputJson: string): string
   downloadShouldTrySegmented?(inputJson: string): boolean
+  streamProtocolCencChunkPlan?(inputJson: string): string
+  streamProtocolResolveLocalRange?(range: string | null, size: number): string
+  streamProtocolLocalFilePlan?(path: string, exists: boolean, size: number, range: string | null): string
+  streamProtocolRegistryRegister?(inputJson: string): string
+  streamProtocolRegistryTouch?(token: string): string
+  streamProtocolRegistryClearToken?(token: string): boolean
+  streamProtocolRegistryClearCencKey?(token: string): boolean
+  streamProtocolPlanUpstreamRequest?(inputJson: string): string
+  streamProtocolPlanRetry?(inputJson: string): string
+  streamProtocolPlanUpstreamResponse?(inputJson: string): string
+  streamProtocolPrefetchEligible?(inputJson: string): boolean
+  streamProtocolRequiresAv3aProbe?(url: string, source: string, quality: string): boolean
+  streamProtocolMimeFromUrl?(url: string): string
+  streamProtocolCencBoxHeader?(bytes: Uint8Array, offset: number, fileSize: number): string
+  streamProtocolCencBoxAction?(inputJson: string): string
   downloadSelectAlternativeCandidate?(targetTitle: string, candidatesJson: string): string | null
 }
 
@@ -2995,4 +3022,113 @@ export function nativeDownloadPlanSegmentRanges(inputJson: string): string | nul
 export function nativeDownloadShouldTrySegmented(inputJson: string): boolean | null {
   const call = loadBinding()?.downloadShouldTrySegmented
   return typeof call === 'function' ? call(inputJson) : null
+}
+
+
+export function nativeStreamProtocolResolveLocalRange(range: string | null, size: number): string | null {
+  const call = loadBinding()?.streamProtocolResolveLocalRange
+  return typeof call === 'function' ? call(range, size) : null
+}
+export function nativeStreamProtocolLocalFilePlan(path: string, exists: boolean, size: number, range: string | null): string | null {
+  const call = loadBinding()?.streamProtocolLocalFilePlan
+  return typeof call === 'function' ? call(path, exists, size, range) : null
+}
+export function nativeStreamProtocolRegistryRegister(inputJson: string): string | null {
+  const call = loadBinding()?.streamProtocolRegistryRegister
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolRegistryTouch(token: string): string | null {
+  const call = loadBinding()?.streamProtocolRegistryTouch
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolRegistryClearToken(token: string): boolean | null {
+  const call = loadBinding()?.streamProtocolRegistryClearToken
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolRegistryClearCencKey(token: string): boolean | null {
+  const call = loadBinding()?.streamProtocolRegistryClearCencKey
+  return typeof call === 'function' ? call(token) : null
+}
+export function nativeStreamProtocolPlanUpstreamRequest(inputJson: string): string | null {
+  const call = loadBinding()?.streamProtocolPlanUpstreamRequest
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPlanRetry(inputJson: string): string | null {
+  const call = loadBinding()?.streamProtocolPlanRetry
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPlanUpstreamResponse(inputJson: string): string | null {
+  const call = loadBinding()?.streamProtocolPlanUpstreamResponse
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolPrefetchEligible(inputJson: string): boolean | null {
+  const call = loadBinding()?.streamProtocolPrefetchEligible
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolRequiresAv3aProbe(url: string, source: string, quality: string): boolean | null {
+  const call = loadBinding()?.streamProtocolRequiresAv3aProbe
+  return typeof call === 'function' ? call(url, source, quality) : null
+}
+export function nativeStreamProtocolMimeFromUrl(url: string): string | null {
+  const call = loadBinding()?.streamProtocolMimeFromUrl
+  return typeof call === 'function' ? call(url) : null
+}
+export function nativeStreamProtocolCencBoxHeader(bytes: Uint8Array, offset: number, fileSize: number): string | null {
+  const call = loadBinding()?.streamProtocolCencBoxHeader
+  return typeof call === 'function' ? call(bytes, offset, fileSize) : null
+}
+export function nativeStreamProtocolCencBoxAction(inputJson: string): string | null {
+  const call = loadBinding()?.streamProtocolCencBoxAction
+  return typeof call === 'function' ? call(inputJson) : null
+}
+export function nativeStreamProtocolCencChunkPlan(inputJson: string): string | null {
+  const key = ('streamProtocolCencChunkPlan') as keyof NativeBinding
+  const call = loadBinding()?.[key]
+  return typeof call === 'function' ? (call as (a: string) => string)(inputJson) : null
+}
+
+function callMr07Str(key: keyof NativeBinding, args: unknown[]): string | null {
+  const fn = loadBinding()?.[key]
+  return typeof fn === 'function' ? (fn as (...a: unknown[]) => string)(...args) : null
+}
+function callMr07Bool(key: keyof NativeBinding, args: unknown[]): boolean | null {
+  const fn = loadBinding()?.[key]
+  return typeof fn === 'function' ? (fn as (...a: unknown[]) => boolean)(...args) : null
+}
+export function nativeUpdaterSelectUpdate(releasesJson: string, current: string, target: string): string | null {
+  return callMr07Str('updaterSelectUpdate', [releasesJson, current, target])
+}
+export function nativeUpdaterInstallerFor(platform: string, arch: string, isDeb: boolean): string | null {
+  const fn = loadBinding()?.updaterInstallerFor
+  return typeof fn === 'function' ? fn(platform, arch, isDeb) ?? null : null
+}
+export function nativeUpdaterTransition(inputJson: string): string | null {
+  return callMr07Str('updaterTransition', [inputJson])
+}
+export function nativeUpdaterIsAllowedUrl(candidate: string, releaseUrl: string, downloadUrl: string): boolean | null {
+  return callMr07Bool('updaterIsAllowedUrl', [candidate, releaseUrl, downloadUrl])
+}
+export function nativeUpdaterVerifyIntegrity(actualSize: number, actualSha256: string, expectedSize: number, expectedSha256: string): boolean | null {
+  return callMr07Bool('updaterVerifyIntegrity', [actualSize, actualSha256, expectedSize, expectedSha256])
+}
+export function nativeAppStatusParseResponse(inputJson: string, nowMs: number): string | null {
+  return callMr07Str('appStatusParseResponse', [inputJson, nowMs])
+}
+export function nativeAppStatusShouldAutoShow(statusJson: string, dismissedId: string): boolean | null {
+  return callMr07Bool('appStatusShouldAutoShow', [statusJson, dismissedId])
+}
+export function nativeAppStatusIsSafeUrl(raw: string): boolean | null {
+  return callMr07Bool('appStatusIsSafeUrl', [raw])
+}
+export function nativeAuthClassifyCheckSuccess(bodyJson: string, authst: string): string | null {
+  return callMr07Str('authClassifyCheckSuccess', [bodyJson, authst])
+}
+export function nativeAuthClassifyCheckError(inputJson: string, authst: string): string | null {
+  return callMr07Str('authClassifyCheckError', [inputJson, authst])
+}
+export function nativeAuthPlanValidateAndSave(inputJson: string): string | null {
+  return callMr07Str('authPlanValidateAndSave', [inputJson])
+}
+export function nativeAuthParseCdkQuery(status: number, bodyJson: string): string | null {
+  return callMr07Str('authParseCdkQuery', [status, bodyJson])
 }

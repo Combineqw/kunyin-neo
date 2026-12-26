@@ -43,6 +43,13 @@ export function readEnvironmentMiuixRequest(): MiuixTokensRequest {
   try {
     const value = getComputedStyle(root).getPropertyValue('--color-primary').trim()
     if (/^#[0-9a-fA-F]{6}$/.test(value)) primarySeed = value
+    else {
+      const m = /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i.exec(value)
+      if (m) {
+        const toHex = (n: string): string => Math.min(255, Math.max(0, Number(n))).toString(16).padStart(2, '0')
+        primarySeed = '#' + toHex(m[1]) + toHex(m[2]) + toHex(m[3])
+      }
+    }
   } catch {
     /* 取不到主色时用 Rust/TS 的内置种子 */
   }

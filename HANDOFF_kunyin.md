@@ -79,3 +79,15 @@
 见 `F:\_炉子状态\kunyin.done` 与本文件对应的会话收尾输出；`sz3.done` 是否齐备由收尾步骤判定。
 
 （2026-12-26 后续补充：已应用户要求用当前工作区重建安装包 `dist/kunyin-desktop-1.2.0-alpha.13-setup.exe`，120,814,328 B，sha256 `9a048109e6dc5dccbe17341c3f4b59819176e14c52e300990ff10d31279bf1e8`，含 MR-01～MR-05 与 R-01/R-02；随包 `resources/assets/aurora-native.win32-x64-msvc.node` sha256 `bfe2331f373840aea71fad042476e6feb407f7f874a239955566eb5fbd437e00` 与源码构建产物完全一致，MR-03/04/05 全部原生导出在位。因此上方各节「未重建安装包」仅描述各批次完成当刻状态。）
+
+2026-12-26 补充：MR-06 完成（`aurora-audio::stream_plan` + 18 N-API 导出，`protocol.ts` 纯计划走 Rust，test:stream-native 8/8 + NC-186 + verify 退出 0，严格口径 **22/36 ≈ 61%**，达成计划原定目标）。GitHub Release 安装包仍为 MR-05 时点构建。
+
+## 2026-12-27 R-07 匿名 Cookie + MR-07（F3/F2 部分）与全量合流（1.2.0-alpha.14）
+
+
+◆ R-07 匿名 Cookie + MR-07（F3/F2 部分）+ 版本 1.2.0-alpha.14（2026-12-27）
+- 严格 Rust 覆盖率：22/36≈61% → 23/36≈64%（F3 ✔，F2 因 kunyinAccount/credentials 仍 TS 保持 ◐，不虚报）。
+- R-07：crypto/netease.ts 支持匿名 Cookie（wy_anon.json、30 天 TTL、提前 24h 刷新、code!=200 作废重取一次、MUSIC_A/MUSIC_U 双键支持），未登录 eapiPost 自动回退；真实联网实测 code 200 返回 250 条「晴天」搜索结果；守卫 npm run test:wy-anon 4/4 挂入 test:safety。
+- MR-07：aurora-core::updater（版本挑选/状态机/URL 白名单/公告解析弹窗策略）与 aurora-core::auth（checkAuth 分类脱敏文案/validateAndSave 规划/parseCdkQuery），mr07_bridge.rs 12 个 N-API，双桥 nativeUpdater*/nativeAppStatus*/nativeAuth* 包装，开关 KUNYIN_LEGACY_MR07_JS / KUNYIN_MR07_STRICT_NATIVE 互斥在 src/main/modules/mr07-dispatch.js。守卫 npm run test:mr07 8/8 + NC-187（work/nc-187，改坏 → 6/2 退出 1 → 还原 8/0，sha256 34852598…）挂入 test:safety。aurora-core test 128 passed。
+
+- 版本升级为 `1.2.0-alpha.14`（包含此前未发布的 MR-06、Miuix 40×22 主题色开关铺开与 Codex 合流的 R-05/R-06/R-08），经全量 `npm run verify`（`work/verify-alpha14.log`）与 Rust 门禁后构建安装包、提交并推送到 `Combineqw/kunyin-neo`（推送由用户在终端执行或批准后执行；发布 Release `desktop-v1.2.0-alpha.14` 为预发布）。

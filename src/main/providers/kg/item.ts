@@ -224,6 +224,46 @@ export function parsePlaylistTrack(track: KgPlaylistTrack): KugouMusicItem | nul
   }
 }
 
+/** gateway 单曲详情。timelength 已经是毫秒；与专辑列表不同，这里优先用 hash/filesize。 */
+export function parseKgAudioInfo(o: any): KugouMusicItem | null {
+  const ai = o?.audio_info ?? {}
+  const hash = ai.hash ?? ai.hash_128
+  if (typeof hash !== 'string' || !hash) return null
+  const { q, allHash } = buildFromHashes(
+    hash,
+    typeof ai.hash_320 === 'string' ? ai.hash_320 : undefined,
+    typeof ai.hash_flac === 'string' ? ai.hash_flac : undefined,
+    typeof ai.hash_high === 'string' ? ai.hash_high : undefined,
+    num(ai.filesize ?? ai.filesize_128),
+    num(ai.filesize_320),
+    num(ai.filesize_flac),
+    num(ai.filesize_high)
+  )
+  if (!Object.keys(q).length) return null
+  const base = o.base ?? {}
+  const album = o.album_info ?? {}
+  const audioId = String(base.album_audio_id ?? ai.album_audio_id ?? ai.audio_id ?? '')
+  const id = num(audioId)
+  const artist = limitSingers(cleanText(o.author_name ?? base.author_name ?? ''))
+  const cover = album.sizable_cover ?? album.cover
+  return {
+    type: 'kg',
+    id,
+    title: cleanText(o.songname ?? base.audio_name ?? o.ori_audio_name ?? ''),
+    artist,
+    album: cleanText(album.album_name ?? ''),
+    albumId: album.album_id != null && String(album.album_id) !== '0' ? String(album.album_id) : undefined,
+    cover: cover ? String(cover).replace('{size}', '480') : '',
+    duration: num(ai.timelength ?? ai.duration),
+    qualities: q,
+    hash,
+    allHash,
+    audioId,
+    mixsongmid: id,
+    singers: toSingersWithId(artist, Array.isArray(o.authors) ? o.authors : undefined)
+  }
+}
+
 /** 专辑歌曲（嵌套 base/album_info/audio_info） */
 export function parseKgAlbumSong(o: any): KugouMusicItem | null {
   const ai = o.audio_info ?? {}

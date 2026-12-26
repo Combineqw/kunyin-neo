@@ -15,6 +15,13 @@ export enum SearchType {
   Artist = 'artist'
 }
 
+/** 专辑接口按 result 中的顺序返回各碟的连续曲目数。 */
+export interface AlbumDisc {
+  no: number
+  name?: string
+  count: number
+}
+
 /** 歌曲列表结果（搜索 / 歌单曲目 / 专辑曲目 / 歌手热门 共用） */
 export interface MusicListResult {
   source: MusicSource
@@ -22,6 +29,8 @@ export interface MusicListResult {
   page: number
   size: number
   result: MusicItem[]
+  /** 仅在专辑接口返回可与 result 一一对应的多碟信息时提供。 */
+  discs?: AlbumDisc[]
   /** 同步/导入场景：跳过的本地歌曲数 */
   skippedLocalSongs?: number
 }

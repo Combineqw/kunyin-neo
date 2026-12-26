@@ -4,7 +4,7 @@ import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 import { useApi } from '../../composables/useApi'
 import { listSystemFonts } from '../../composables/useFonts'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 
 const store = useSettingsStore()
@@ -32,7 +32,7 @@ function setLyricFont(font: string): void {
     <h3 id="lyric_content">歌词内容</h3>
     <div>
       <div>
-        <BaseCheckbox
+        <MxSwitch
           id="setting_lyric_translation"
           :model-value="settings.lyrics.showTranslation"
           label="显示歌词翻译"
@@ -40,7 +40,7 @@ function setLyricFont(font: string): void {
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_lyric_roman"
           :model-value="settings.lyrics.showRomanization"
           label="显示歌词音译"

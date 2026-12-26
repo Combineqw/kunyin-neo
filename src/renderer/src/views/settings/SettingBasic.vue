@@ -7,6 +7,7 @@ import { listSystemFonts } from '../../composables/useFonts'
 import { FONT_SIZE_LIST, WINDOW_HEIGHT_RANGE, WINDOW_WIDTH_RANGE, type ComfortLevel } from '@common'
 import { COMFORT_LEVELS } from '../../theme/comfort'
 import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 import ThemePicker from './components/ThemePicker.vue'
 
@@ -148,30 +149,30 @@ function commitWindowSize(): void {
   <dd>
     <h3 id="basic_behavior">动画与窗口</h3>
     <div class="behavior-options">
-      <BaseCheckbox
+      <MxSwitch
         id="setting_show_animation"
         :model-value="settings.behavior.showAnimation"
         label="显示动画效果"
-        @update:model-value="store.update({ behavior: { showAnimation: $event as boolean } })"
+        @update:model-value="store.update({ behavior: { showAnimation: $event === true } })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_random_animation"
         :disabled="!settings.behavior.showAnimation"
         :model-value="settings.behavior.randomAnimation"
         label="弹出层随机动画"
-        @update:model-value="store.update({ behavior: { randomAnimation: $event as boolean } })"
+        @update:model-value="store.update({ behavior: { randomAnimation: $event === true } })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_start_in_fullscreen"
         :model-value="settings.behavior.startInFullscreen"
         label="以全屏模式启动"
-        @update:model-value="store.update({ behavior: { startInFullscreen: $event as boolean } })"
+        @update:model-value="store.update({ behavior: { startInFullscreen: $event === true } })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_close_to_tray"
         :model-value="settings.behavior.closeToTray"
         label="关闭窗口时不退出软件，将其最小化到系统托盘"
-        @update:model-value="store.update({ behavior: { closeToTray: $event as boolean } })"
+        @update:model-value="store.update({ behavior: { closeToTray: $event === true } })"
       />
     </div>
   </dd>
@@ -256,11 +257,11 @@ function commitWindowSize(): void {
   <dd>
     <h3 id="basic_list">列表</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_list_show_operation_buttons"
         :model-value="settings.list.showOperationButtons"
         label="显示列表操作按钮"
-        @update:model-value="store.update({ list: { showOperationButtons: $event as boolean } })"
+        @update:model-value="store.update({ list: { showOperationButtons: $event === true } })"
       />
     </div>
     <div class="playlist-position">
@@ -285,7 +286,7 @@ function commitWindowSize(): void {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: 2px;
+  gap: 10px;
 }
 .playlist-position {
   display: flex;
@@ -377,5 +378,25 @@ function commitWindowSize(): void {
   .glass-sample {
     min-height: 42px;
   }
+}
+
+.range-item input[type='range'] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 22%, rgba(128, 136, 145, 0.2));
+  outline: none;
+  cursor: pointer;
+}
+.range-item input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
 }
 </style>

@@ -3,12 +3,14 @@ import { computed } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useSettingsStore } from '../../stores/settings'
 import {
+  DEFAULT_SETTINGS,
   QUALITY_IDS,
   QUALITY_NAMES,
   blockedQualityIds,
   type AppSettings,
   type QualityId
 } from '@common'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseCheckbox from '../../components/BaseCheckbox.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 import BaseBtn from '../../components/BaseBtn.vue'
@@ -21,6 +23,19 @@ const namingList = [
   { id: 'title-artist', label: '歌名 - 歌手' },
   { id: 'title-only', label: '仅歌名' }
 ]
+
+const albumNamingList = [
+  { id: 'artist_album', label: '艺术家 - 专辑' },
+  { id: 'year_artist_album', label: '年份 艺术家 - 专辑' },
+  { id: 'custom', label: '自定义' }
+] as const
+
+// 老配置未选过命名方式，仍使用入口提供的目录，不能把它显示成已选择新规则。
+const albumNamingOptions = computed(() =>
+  settings.value.download.albumFolderNamingStyle
+    ? [...albumNamingList]
+    : [{ id: '', label: '沿用原目录名' }, ...albumNamingList]
+)
 
 const lrcFormatList = [
   { id: 'utf8', label: 'UTF-8' },
@@ -40,6 +55,20 @@ function setNaming(id: string): void {
   void store.update({
     download: { namingStyle: id as AppSettings['download']['namingStyle'] }
   })
+}
+
+function setAlbumNaming(id: string): void {
+  const style = albumNamingList.find((option) => option.id === id)?.id
+  if (style) void store.update({ download: { albumFolderNamingStyle: style } })
+}
+
+function setAlbumTemplate(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const template = input.value.trim() || DEFAULT_SETTINGS.download.albumFolderTemplate
+  input.value = template
+  if (template !== settings.value.download.albumFolderTemplate) {
+    void store.update({ download: { albumFolderTemplate: template } })
+  }
 }
 
 function setQuality(id: string): void {
@@ -68,14 +97,14 @@ function openDir(): void {
 
   <dd>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_download_enable"
         :model-value="settings.download.enabled"
         label="启用下载功能"
         @update:model-value="store.update({ download: { enabled: $event as boolean } })"
       />
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_download_skip_exist_file"
           :model-value="settings.download.skipExistFile"
           label="跳过已存在的文件"
@@ -83,7 +112,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_download_overwrite"
           :model-value="settings.download.overwriteExisting"
           :disabled="settings.download.skipExistFile"
@@ -92,7 +121,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_download_group_by_list"
           :model-value="settings.download.groupByListName"
           label="按歌单名分组保存到子目录"
@@ -124,7 +153,7 @@ function openDir(): void {
         @update:model-value="setQuality"
       />
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_apple_flac"
           :model-value="settings.download.appleAlacToFlac"
           label="将 Apple Music 无损音频保存为 FLAC"
@@ -144,11 +173,48 @@ function openDir(): void {
         @update:model-value="setNaming"
       />
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_download_track_number"
           :model-value="settings.download.trackNumberPrefix"
           label="整专下载文件名前缀曲目号（如 01.歌手 - 歌名）"
           @update:model-value="store.update({ download: { trackNumberPrefix: $event as boolean } })"
+        />
+      </div>
+    </div>
+  </dd>
+
+  <dd>
+    <h3 id="download_album_naming">整专文件夹命名方式</h3>
+    <div>
+      <BaseSelect
+        aria-labelledby="download_album_naming"
+        :model-value="settings.download.albumFolderNamingStyle ?? ''"
+        :list="albumNamingOptions"
+        @update:model-value="setAlbumNaming"
+      />
+      <div v-if="settings.download.albumFolderNamingStyle === 'custom'" class="gap-top">
+        <label for="download_album_template">自定义模板</label>
+        <input
+          id="download_album_template"
+          class="album-template"
+          type="text"
+          spellcheck="false"
+          aria-describedby="download_album_template_hint"
+          :value="settings.download.albumFolderTemplate"
+          :placeholder="DEFAULT_SETTINGS.download.albumFolderTemplate"
+          @change="setAlbumTemplate"
+        />
+        <p id="download_album_template_hint" class="p">
+          可用占位符：{year} {artist} {album} {platform} {source} {sampleRate}
+          {format}。留空恢复默认模板。
+        </p>
+      </div>
+      <div class="gap-top">
+        <MxSwitch
+          id="setting_download_disc_sub_dir"
+          :model-value="settings.download.discSubDir"
+          label="多碟专辑自动分碟建子目录"
+          @update:model-value="store.update({ download: { discSubDir: $event as boolean } })"
         />
       </div>
     </div>
@@ -175,14 +241,14 @@ function openDir(): void {
   <dd>
     <h3 id="download_data_embed">写入音频标签</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_embed_cover"
         :model-value="settings.download.embedCover"
         label="嵌入歌曲封面"
         @update:model-value="store.update({ download: { embedCover: $event as boolean } })"
       />
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_embed_lyric"
           :model-value="settings.download.embedLyric"
           label="嵌入歌词"
@@ -190,7 +256,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_embed_lyric_t"
           :model-value="settings.download.embedLyricT"
           :disabled="!settings.download.embedLyric"
@@ -199,7 +265,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_embed_lyric_r"
           :model-value="settings.download.embedLyricR"
           :disabled="!settings.download.embedLyric"
@@ -208,7 +274,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_embed_lyric_lx"
           :model-value="settings.download.embedLyricLx"
           :disabled="!settings.download.embedLyric"
@@ -222,14 +288,14 @@ function openDir(): void {
   <dd>
     <h3 id="download_lyric">歌词文件</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_lrc"
         :model-value="settings.download.saveLrcFile"
         label="额外保存 .lrc 歌词文件"
         @update:model-value="store.update({ download: { saveLrcFile: $event as boolean } })"
       />
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_lrc_t"
           :model-value="settings.download.saveLrcT"
           :disabled="!settings.download.saveLrcFile"
@@ -238,7 +304,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_lrc_r"
           :model-value="settings.download.saveLrcR"
           :disabled="!settings.download.saveLrcFile"
@@ -247,7 +313,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top gap-left">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_lrc_lx"
           :model-value="settings.download.saveLrcLx"
           :disabled="!settings.download.saveLrcFile"
@@ -276,14 +342,14 @@ function openDir(): void {
   <dd>
     <h3 id="download_extra">附加</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_quality_tag"
         :model-value="settings.download.appendQualityTag"
         label="无损文件名附加音质标记"
         @update:model-value="store.update({ download: { appendQualityTag: $event as boolean } })"
       />
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_album_cover"
           :model-value="settings.download.saveAlbumCover"
           label="整专单独保存封面"
@@ -291,7 +357,7 @@ function openDir(): void {
         />
       </div>
       <div class="gap-top">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_other_source"
           :model-value="settings.download.useOtherSource"
           label="音源不可用时换源下载"
@@ -303,6 +369,11 @@ function openDir(): void {
 </template>
 
 <style scoped>
+.album-template {
+  display: block;
+  width: 100%;
+  margin: 6px 0 3px;
+}
 .num {
   width: 64px;
   padding: 6px 10px;

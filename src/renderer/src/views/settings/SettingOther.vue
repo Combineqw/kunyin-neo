@@ -15,7 +15,7 @@ import type {
 } from '@common'
 import AccountLoginDialog from '../../components/AccountLoginDialog.vue'
 import BaseBtn from '../../components/BaseBtn.vue'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import SettingKunyinAccount from './SettingKunyinAccount.vue'
 
 // 其他设置：平台账号登录管理 + 卡密激活
@@ -162,7 +162,7 @@ async function clearCache(kind: CacheKind): Promise<void> {
   <dd v-if="isWindows">
     <h3 id="other_audio_output">音频输出</h3>
     <div>
-      <BaseCheckbox
+      <MxSwitch
         id="setting_native_remote_audio"
         :model-value="settings.player.nativeRemoteAudioEnabled"
         label="试用 Rust 在线音频输出"

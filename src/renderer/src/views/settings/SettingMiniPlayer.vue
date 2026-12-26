@@ -346,10 +346,10 @@ onUnmounted(clearPreview)
 }
 .option-item small {
   display: block;
-  margin: 5px 0 0 0;
+  margin: 3px 0 0 50px;
   color: var(--color-font-label);
-  font-size: 9px;
-  line-height: 1.35;
+  font-size: 11px;
+  line-height: 1.45;
 }
 .setting-row {
   display: flex;
@@ -370,7 +370,22 @@ onUnmounted(clearPreview)
 }
 .opacity-row input {
   width: 100%;
+  height: 6px;
+  border-radius: 999px;
   accent-color: var(--color-primary);
+  appearance: none;
+  background: color-mix(in srgb, var(--color-primary) 22%, rgba(128, 136, 145, 0.2));
+  outline: none;
+  cursor: pointer;
+}
+.opacity-row input::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
 }
 
 /* 让 MxSwitch 自带的文字标签与开关中线对齐，避免紧贴 */

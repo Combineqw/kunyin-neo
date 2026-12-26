@@ -5,13 +5,8 @@ import DetailHeader from '../components/DetailHeader.vue'
 import SongRow from '../components/SongRow.vue'
 import QualityDialog from '../components/QualityDialog.vue'
 import { usePlayerStore, type QueueSource } from '../stores/player'
-import {
-  albumFolderName,
-  getMusicItemKey,
-  publishYear,
-  type MusicItem,
-  type MusicSource
-} from '@common'
+import { buildAlbumDownloadOptions } from '../utils/albumDownload'
+import { getMusicItemKey, publishYear, type MusicItem, type MusicListResult, type MusicSource } from '@common'
 
 const route = useRoute()
 const player = usePlayerStore()
@@ -23,17 +18,13 @@ const album = ref<{
   total?: number
   publishTime?: string
 }>({ name: '' })
-const tracks = ref<MusicItem[]>([])
+const albumSongs = ref<{ key: { source: MusicSource; id: string }; songs: MusicListResult } | null>(null)
+const tracks = computed(() => albumSongs.value?.songs.result ?? [])
 const loading = ref(false)
-
-/** 整专下载目录名：`年份 艺人 - 专辑名`（专辑接口没给艺人时退回首曲艺人） */
-const downloadDir = computed(() =>
-  albumFolderName({
-    name: album.value.name,
-    artist: album.value.artist || tracks.value[0]?.artist,
-    publishTime: album.value.publishTime
-  })
-)
+const albumOptions = computed(() => {
+  const loaded = albumSongs.value
+  return loaded ? buildAlbumDownloadOptions({ ...album.value, ...loaded.key }, loaded.songs) : undefined
+})
 const headerMeta = computed(() => {
   const year = publishYear(album.value.publishTime)
   return [`专辑 · ${album.value.total ?? tracks.value.length} 首`, year].filter(Boolean).join(' · ')
@@ -66,13 +57,18 @@ function parseKey(): { source: MusicSource; id: string } | null {
   return { source: raw.slice(0, idx) as MusicSource, id: raw.slice(idx + 1) }
 }
 
+let loadVersion = 0
 async function load(): Promise<void> {
+  const version = ++loadVersion
   const key = parseKey()
+  qualityDialog.value = false
+  album.value = { name: '' }
+  albumSongs.value = null
+  loading.value = !!key
   if (!key) return
-  loading.value = true
-  tracks.value = []
   try {
     const info = await window.api.discover.albumInfo(key.source, key.id)
+    if (version !== loadVersion) return
     album.value = info
       ? {
           name: info.name,
@@ -81,11 +77,11 @@ async function load(): Promise<void> {
           total: info.total,
           publishTime: info.publishTime
         }
-      : { name: '专辑' }
-    const res = await window.api.discover.albumSongs(key.source, key.id, 0, 100)
-    tracks.value = res.result
+      : { name: '' }
+    const songs = await window.api.discover.albumSongs(key.source, key.id, 0, 100)
+    if (version === loadVersion) albumSongs.value = { key, songs }
   } finally {
-    loading.value = false
+    if (version === loadVersion) loading.value = false
   }
 }
 
@@ -112,7 +108,7 @@ function playAll(): void {
   <div class="page">
     <DetailHeader
       :cover="album.cover"
-      :title="album.name"
+      :title="album.name || '专辑'"
       :subtitle="album.artist"
       :meta="headerMeta"
       download
@@ -134,8 +130,7 @@ function playAll(): void {
     <QualityDialog
       v-if="qualityDialog"
       :items="tracks"
-      :sub-dir="downloadDir"
-      numbered
+      :album-options="albumOptions"
       @added="onDownloadAdded"
       @close="qualityDialog = false"
     />

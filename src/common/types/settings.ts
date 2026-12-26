@@ -357,6 +357,11 @@ export interface AppSettings {
     namingStyle: 'artist-title' | 'title-artist' | 'title-only'
     /** 整专下载的文件名前缀两位曲目号，如 `01.歌手 - 歌名`（对应 downloadTrackNumber） */
     trackNumberPrefix: boolean
+    /** 整专目录命名方式；旧配置未选择时沿用下载入口给出的子目录。 */
+    albumFolderNamingStyle?: 'artist_album' | 'year_artist_album' | 'custom'
+    albumFolderTemplate: string
+    /** 多碟专辑分碟建目录，并使用碟内曲号作为文件名前缀。 */
+    discSubDir: boolean
     /** 同名文件是否覆盖（否则自动追加序号，对应 downloadOverwriteExisting） */
     overwriteExisting: boolean
     /** 存在同名文件时跳过下载（优先于 overwriteExisting；对应 download.skipExistFile） */
@@ -570,6 +575,9 @@ export const DEFAULT_SETTINGS: AppSettings = {
     maxConcurrent: 3,
     namingStyle: 'artist-title',
     trackNumberPrefix: true,
+    albumFolderNamingStyle: 'year_artist_album',
+    albumFolderTemplate: '{year} {artist} - {album} WEB {platform} [{sampleRate}] {format}',
+    discSubDir: true,
     overwriteExisting: false,
     skipExistFile: false,
     groupByListName: false,

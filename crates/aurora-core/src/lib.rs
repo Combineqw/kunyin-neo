@@ -1,5 +1,6 @@
 //! Host-neutral Rust core shared by the Electron and Tauri adapters.
 
+pub mod auth;
 pub mod download;
 pub mod error;
 pub mod joox;
@@ -15,6 +16,7 @@ pub mod scan;
 pub mod settings_io;
 pub mod sync;
 pub mod theme;
+pub mod updater;
 
 pub use error::AuroraError;
 pub use matcher::{

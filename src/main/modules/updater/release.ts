@@ -7,6 +7,8 @@
  * 安装包资产必须带 size 与 sha256 digest，下载完成后再由主进程核对。
  */
 
+import { callNativeMr07Raw } from '../mr07-dispatch.js'
+
 export const RELEASE_REPO = 'Combineqw/kunyin-neo'
 export const RELEASES_URL = `https://github.com/${RELEASE_REPO}/releases`
 export const UPDATE_INDEX_URL = `https://raw.githubusercontent.com/${RELEASE_REPO}/desktop-updates/version.json`
@@ -25,6 +27,8 @@ export interface UpdateInfo {
 }
 
 export function installerFor(platform: string, arch: string, isDeb: boolean): InstallerTarget {
+  const raw = callNativeMr07Raw('nativeUpdaterInstallerFor', platform, arch, isDeb)
+  if (typeof raw === 'string') return raw as InstallerTarget
   if (platform === 'win32' && arch === 'x64') return 'nsis'
   if (platform === 'darwin' && arch === 'arm64') return 'dmg'
   if (platform === 'linux' && arch === 'x64') return isDeb ? 'deb' : 'AppImage'
@@ -64,6 +68,16 @@ export function selectUpdate(
   current: string,
   target: InstallerTarget
 ): UpdateInfo | null {
+  const rawNative = callNativeMr07Raw(
+    'nativeUpdaterSelectUpdate',
+    JSON.stringify(releases),
+    current,
+    target
+  )
+  if (typeof rawNative === 'string') {
+    const picked = JSON.parse(rawNative) as UpdateInfo | null
+    return picked
+  }
   if (!Array.isArray(releases)) throw new Error('GitHub 更新清单格式无效')
   let best: UpdateInfo | null = null
   for (const release of releases) {

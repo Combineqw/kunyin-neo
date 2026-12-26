@@ -4,6 +4,31 @@
 
 > 注：下方 M0–M7 各里程碑条目携带的短哈希属于**更早/被压平的历史**。本仓库可复现的根提交为 `c856e56`（`git rev-list --count --all` 的数值随后续提交增长，需要时现算），这些哈希在本仓库 `git cat-file -t` 一律 `fatal: Not a valid object name`，属历史记账而非可复现指针。
 
+## 2026-12-27 · 工作区 · R-07 网易云匿名 Cookie + MR-07（F3/F2 部分）进 Rust（版本 1.2.0-alpha.14）
+
+- **R-07 网易云匿名 Cookie**：`src/main/crypto/netease.ts` 新增设备指纹编码、匿名注册（`/api/register/anonimous`）、磁盘缓存 `wy_anon.json`（默认 TTL 30 天，提前 24h 刷新）、未登录 `eapiPost` 匿名回退与 `code!=200` 缓存失效重试、并发去重；已登录 `musicU` 不受影响。真实联网实测不登录搜索返回 `code:200`、250 条结果；离线守卫 `npm run test:wy-anon` 4/4。
+- **MR-07（F3 ✔，F2 部分）**：`aurora-core::updater`（版本选择、SHA-256 资产 fail-closed、状态机迁移、URL 白名单、公告/免费模式解析与弹窗策略）与 `aurora-core::auth`（卡密 `checkAuth` 分类与文案脱敏、激活状态规划、`parseCdkQuery`）；`crates/aurora-native/src/mr07_bridge.rs` 导出 12 个 N-API，双桥包装，`release.ts`、`updater/index.ts`、`app-status/parse.ts`、`cdkQuery.ts`、`auth/manager.ts` 优先走 Rust（原逻辑回退，开关 `KUNYIN_LEGACY_MR07_JS` / `KUNYIN_MR07_STRICT_NATIVE` 互斥）。守卫 `npm run test:mr07` 8/8 + NC-187（`work/nc-187/run.mjs`）闭环。
+- 覆盖率：F3 ✔，F2 仍 ◐（账号登录与凭据存储留 TS），严格 Rust 覆盖率 **23/36 ≈ 64%**。版本升至 `1.2.0-alpha.14`（包含 MR-06、Miuix 开关铺开及 Codex 的 R-05/R-06/R-08）。
+
+
+## 2026-12-27 · 工作区 · Miuix 开关主题色融合与铺开 + Codex 并行任务合流（R-05 卡片 UI / R-06 自动刷新 / R-08 平台记忆）
+
+- **Miuix 主题色根因修复与控件统一（用户实机视觉确认 40×22 比例「合适」）**：
+  - 修复 `src/renderer/src/theme/miuix.ts` 只认 `#rrggbb` 导致一直读不到主题主色（实际变量为 `rgb(r,g,b)`）而退回默认青蓝 `#00b8a9` 的问题；现在同时解析 `rgb()`/`rgba()`，且 `switch_track_on` 直接使用主题种子色（不再被 4.5 对比度压暗）。
+  - `MxSwitch` 尺寸定稿为 **40×22**（圆点 18、行程 18），文字 12px；`MxSlider` 圆点收小到 16px。Rust `miuix.rs`、TS `miuixTokens.ts` 与 `miuix-design-tests` 同步更新，重编 `.node` 后 parity 9/9 通过。
+  - 替换范围：外观与界面（布尔开关 5 项）、迷你播放器（13 项开关+圆角滑块+不透明度细轨样式）、播放（10 项开关 + 原生滑杆统一细轨样式）、歌词（2）、网络（1）、账户与其他（1）、同步（2）、桌面歌词（布尔 18 项）、下载（布尔 19 项）中的布尔 `BaseCheckbox` 全部换为 `MxSwitch`；单选 `need` 项保留方框单选，原生 `type="range"` 保留 DOM 与 `@input/@change` 契约并套统一细轨道样式（不影响静态守卫）。
+- **Codex 并行任务合流**（详见 Codex 执行记录与 `work/codex-task-brief.md`）：
+  - R-06：新增 `src/main/modules/library/song-refresh.ts`（启动延迟刷新、按源分组取消、有差异才写回），provider 新增 `refreshSongs`（wy/kw/qq/kg 精确详情查询），`library.ts` 新增 `queryAllPlaylistSongsRaw`/`updateSongsInfoBatch`（走 `live_commands.rs` 新增的 `updateSongsInfoBatch` 原生事务命令并保留 TS 回退）；`netease.ts` 透传可选 `AbortSignal`。
+  - R-05：整专卡片归组 UI（`DownloadView.vue`、`downloadGrouping.ts`）、`SettingDownload.vue` 命名模板与分碟开关、默认设置字段、`AlbumView`/`ArtistView` 等整专入口传递 `albumKey`/`disc`/`albumInfo`（含 `albumDiscs.ts` / `albumDownload.ts`）。
+  - R-08：`stores/search.ts` 记忆上次搜索平台。
+- **门禁**：原生 `.node` 已重编（含 `updateSongsInfoBatch` 与 `streamProtocol*`）；Rust 四 crate clippy 与 aurora-core/library/audio 测试（124/21/101）全过；全量 `npm run verify` 结果见 `work/verify-merge-final.log`。本次合流改动未提交，GitHub Release `desktop-v1.2.0-alpha.13` 仍为早前构建包。
+
+## 2026-12-26 · 工作区 · MR-06 流式协议状态机进 Rust（A3）
+
+- Rust：`crates/aurora-audio/src/stream_plan.rs`（注册表 LRU 64 条、Range/本地文件计划、上游请求与重试/响应归一、预取窗口资格、AV3A 门控、汽水 CENC MP4 box 与分块区间/补丁计划）；`crates/aurora-native/src/stream_plan_bridge.rs` 新增 18 个 `streamProtocol*` N-API，双桥包装（缺导出返回 null）。`.node` 14,706,688 B（sha256 `27e43d27…`）。
+- 主进程：`src/main/audio/protocol.ts` 的本地 Range/文件响应、注册表 LRU、`requiresAv3aProbe`、上游请求头与重试决策、响应归一、CENC box 与分块区间补丁计算优先走 Rust 计划，原 TS 逻辑保留回退；开关 `KUNYIN_LEGACY_STREAM_JS=1` / `KUNYIN_STREAM_STRICT_NATIVE=1`（互斥）在 `stream-dispatch.js`。
+- 守卫与门禁：`npm run test:stream-native` 8/8（挂入 `test:safety`），`audio-range` 36/36、`audio-upstream` 27/27、`native-remote` 14/14 通过；NC-186（`work/nc-186/run.mjs`）改坏 → 7/1 退出 1 → 还原 8/0 且 sha256 一致。`aurora-audio` cargo test 101 passed；`npm run verify` 退出 0（`work/verify-mr06.log`）。严格 Rust 覆盖率 **22/36 ≈ 61%**（A3 ✔，达成计划原定 ≥61% 目标线）。GitHub Release `desktop-v1.2.0-alpha.13` 的线上安装包未含本批（未重打上传）。版本仍 `1.2.0-alpha.13`，未提交。
+
 ## 2026-12-26 · 工作区 · 本地安装包重建（`1.2.0-alpha.13`，含 MR-01～MR-05）
 （2026-12-26 19:2x 更新：按用户反馈修正 MxSwitch 视觉（52×32→46×26、滑块 22、轨道开启色不再被 4.5 对比度压成深墨绿而是鲜亮的主题种子色、关闭轨道改浅灰 #dfe3e8、细白点轻投影、去掉外框缩小，并修掉 SettingMiniPlayer 旧 25px 说明缩进），重新打包覆盖同名安装包。最新 `dist/kunyin-desktop-1.2.0-alpha.13-setup.exe` 120,812,599 B，sha256 `d5a1f946eafe84df722a70a42a7b38f2d652ff3b1d206fb06f288dc47eb99f97`；`npm run test:miuix` 9/9、typecheck/lint 均通过。）
 

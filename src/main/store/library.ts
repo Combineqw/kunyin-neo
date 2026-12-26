@@ -66,9 +66,9 @@ function notifyChange(): void {
 }
 
 function refreshLibraryRevision(): number {
-  const { changes, data_version } = getDb().prepare(
-    'SELECT total_changes() AS changes, data_version FROM pragma_data_version'
-  ).get() as {
+  const { changes, data_version } = getDb()
+    .prepare('SELECT total_changes() AS changes, data_version FROM pragma_data_version')
+    .get() as {
     changes: number
     data_version: number
   }
@@ -114,8 +114,10 @@ export function runLibraryBatch<T>(work: () => T): T {
 function translateLiveWriteError(error: unknown): unknown {
   if (!(error instanceof Error)) return error
   if (error.message.includes('playlist does not exist')) return new Error('歌单不存在')
-  if (error.message.includes('Qishui storage ID collision')) return new Error('汽水歌曲的本地标识冲突')
-  if (error.message.includes('Kugou storage ID collision')) return new Error('酷狗歌曲的本地标识冲突')
+  if (error.message.includes('Qishui storage ID collision'))
+    return new Error('汽水歌曲的本地标识冲突')
+  if (error.message.includes('Kugou storage ID collision'))
+    return new Error('酷狗歌曲的本地标识冲突')
   return error
 }
 
@@ -136,8 +138,9 @@ function upsertSong(item: MusicItem): void {
   const db = getDb()
   const storageId = getMusicItemStorageId(item)
   assertSongStorageId(db, item, storageId)
-  db.prepare(`INSERT OR REPLACE INTO ${TABLE_SONGS} (song_id, source, song_json) VALUES (?, ?, ?)`)
-    .run(storageId, item.type, JSON.stringify(item))
+  db.prepare(
+    `INSERT OR REPLACE INTO ${TABLE_SONGS} (song_id, source, song_json) VALUES (?, ?, ?)`
+  ).run(storageId, item.type, JSON.stringify(item))
 }
 
 function querySystemPlaylistId(kind: string): number {
@@ -148,7 +151,11 @@ function querySystemPlaylistId(kind: string): number {
 }
 
 function ensureSystemPlaylist(kind: string, name: string, createdAt: number): number {
-  const native = liveWrite<{ id: number }>('ensureSystemPlaylist', () => ({ kind, name, createdAt }))
+  const native = liveWrite<{ id: number }>('ensureSystemPlaylist', () => ({
+    kind,
+    name,
+    createdAt
+  }))
   if (native.done) return native.value.id
   const existing = querySystemPlaylistId(kind)
   if (existing > 0) return existing
@@ -981,6 +988,71 @@ export function setAutoRefresh(playlistId: number, enabled: boolean): void {
   notifyChange()
 }
 
+interface PlaylistSongRow {
+  songId: number
+  source: string
+  item: MusicItem
+}
+
+const knownSongSources: ReadonlySet<string> = new Set<MusicSource>([
+  'wy',
+  'qq',
+  'qqc',
+  'kg',
+  'kw',
+  'joox',
+  'am',
+  'qs',
+  'local'
+])
+
+/** 同一首歌可能在多个歌单里，只按 SQLite 原始存储键返回一次。 */
+export function queryAllPlaylistSongsRaw(): PlaylistSongRow[] {
+  const rows = getDb()
+    .prepare(
+      `SELECT DISTINCT s.song_id AS songId, s.source, s.song_json AS rawJson
+       FROM ${TABLE_SONGS} s INNER JOIN ${TABLE_PLAYLIST_SONGS} ps USING(song_id, source)`
+    )
+    .all() as { songId: number; source: string; rawJson: string }[]
+  const songs: PlaylistSongRow[] = []
+  for (const { songId, source, rawJson } of rows) {
+    if (!knownSongSources.has(source)) continue
+    try {
+      const item = JSON.parse(rawJson) as MusicItem | null
+      if (item && knownSongSources.has(item.type)) songs.push({ songId, source, item })
+    } catch {
+      // 一条损坏记录不妨碍刷新其余歌曲。
+    }
+  }
+  return songs
+}
+
+/** 只更新已存在的歌曲，不重新插入刷新期间删除的行，也不改动歌单关联。 */
+export function updateSongsInfoBatch(updates: PlaylistSongRow[]): number {
+  if (!updates.length) return 0
+  const native = liveWrite<number>('updateSongsInfoBatch', () => ({
+    songs: updates.map(({ songId, source, item }) => ({ storageId: songId, source, item }))
+  }))
+  let changed: number
+  if (native.done) {
+    changed = native.value
+  } else {
+    const db = getDb()
+    const update = db.prepare(
+      `UPDATE ${TABLE_SONGS} SET song_json = ? WHERE song_id = ? AND source = ?`
+    )
+    changed = db.transaction(() => {
+      let count = 0
+      for (const { songId, source, item } of updates) {
+        count += update.run(JSON.stringify(item), songId, source).changes
+      }
+      return count
+    })()
+  }
+  if (changed > 0) notifyChange()
+  return changed
+}
+
 /** 刷新已存歌曲信息（音质/封面刷新后回写）。 */
 export function updateSongInfo(item: MusicItem): void {
   const native = liveWrite<null>('upsertSong', () => ({
@@ -1366,12 +1438,10 @@ export function setRedirect(source: MusicItem, target: MusicItem): void {
   const id = getMusicItemStorageId(source)
   const db = getDb()
   assertSongStorageId(db, source, id)
-  db
-    .prepare(
-      `INSERT OR REPLACE INTO ${TABLE_SONG_REDIRECTS}
+  db.prepare(
+    `INSERT OR REPLACE INTO ${TABLE_SONG_REDIRECTS}
         (song_id, source, target_song_json, created_at) VALUES (?, ?, ?, ?)`
-    )
-    .run(id, source.type, JSON.stringify(target), Date.now())
+  ).run(id, source.type, JSON.stringify(target), Date.now())
   redirectCache.set(storageKey(source), target)
   refreshFavoritesCache()
   notifyChange()
@@ -1393,9 +1463,10 @@ export function clearRedirect(item: MusicItem): void {
   const db = getDb()
   const id = getMusicItemStorageId(item)
   assertSongStorageId(db, item, id)
-  db
-    .prepare(`DELETE FROM ${TABLE_SONG_REDIRECTS} WHERE song_id = ? AND source = ?`)
-    .run(id, item.type)
+  db.prepare(`DELETE FROM ${TABLE_SONG_REDIRECTS} WHERE song_id = ? AND source = ?`).run(
+    id,
+    item.type
+  )
   if (redirectCache.delete(storageKey(item))) {
     refreshFavoritesCache()
     notifyChange()

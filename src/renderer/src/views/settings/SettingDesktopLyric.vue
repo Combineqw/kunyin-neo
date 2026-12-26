@@ -7,6 +7,7 @@ import { usePlayerStore } from '../../stores/player'
 import { useApi } from '../../composables/useApi'
 import { listSystemFonts } from '../../composables/useFonts'
 import BaseBtn from '../../components/BaseBtn.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import BaseCheckbox from '../../components/BaseCheckbox.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
 import AuroraCurrents from '../../components/AuroraCurrents.vue'
@@ -219,7 +220,7 @@ function resetAll(): void {
   <dd class="master-card">
     <div class="master-row">
       <div>
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_enable"
           :model-value="settings.lyrics.desktopEnabled"
           label="启用桌面歌词"
@@ -249,7 +250,7 @@ function resetAll(): void {
     </div>
     <div class="option-grid">
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_lock"
           :model-value="settings.lyrics.desktopLocked"
           label="锁定并允许点击穿透"
@@ -258,7 +259,7 @@ function resetAll(): void {
         <small>解锁后可拖动歌词窗口右下角调整大小。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_always_top"
           :model-value="settings.lyrics.desktopAlwaysOnTop"
           label="窗口置顶"
@@ -267,7 +268,7 @@ function resetAll(): void {
         <small>保持歌词位于普通窗口上方。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_always_top_loop"
           :model-value="settings.lyrics.desktopAlwaysOnTopLoop"
           :disabled="!settings.lyrics.desktopAlwaysOnTop"
@@ -277,7 +278,7 @@ function resetAll(): void {
         <small>适用于会抢占置顶层级的程序。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_taskbar"
           :model-value="settings.lyrics.desktopShowTaskbar"
           label="在任务栏显示"
@@ -286,7 +287,7 @@ function resetAll(): void {
         <small>把桌面歌词作为独立窗口显示。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_fullscreen_hide"
           :model-value="settings.lyrics.desktopFullscreenHide"
           label="主窗口全屏时隐藏"
@@ -295,7 +296,7 @@ function resetAll(): void {
         <small>离开全屏后自动恢复。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_pause_hide"
           :model-value="settings.lyrics.desktopPauseHide"
           label="暂停时淡出"
@@ -304,7 +305,7 @@ function resetAll(): void {
         <small>鼠标移入未锁定窗口可临时显示。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_lock_screen"
           :model-value="settings.lyrics.desktopLockScreen"
           label="限制在屏幕范围内"
@@ -313,7 +314,7 @@ function resetAll(): void {
         <small>移动或缩放时不超出当前显示器。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_hover_hide"
           :model-value="settings.lyrics.desktopHoverHide"
           label="鼠标划过时淡出"
@@ -322,7 +323,7 @@ function resetAll(): void {
         <small>避免歌词挡住下方内容。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_dl_visualizer"
           :model-value="settings.lyrics.desktopAudioVisualization"
           label="显示实时音频频谱"
@@ -409,19 +410,19 @@ function resetAll(): void {
       </div>
     </div>
     <div class="option-grid compact">
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_delay_scroll"
         :model-value="settings.lyrics.desktopDelayScroll"
         label="舒缓延迟滚动"
         @update:model-value="updateLyrics({ desktopDelayScroll: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_ellipsis"
         :model-value="settings.lyrics.desktopEllipsis"
         label="长歌词只显示一行"
         @update:model-value="updateLyrics({ desktopEllipsis: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_zoom"
         :model-value="settings.lyrics.desktopZoomActive"
         label="放大当前播放行"
@@ -654,31 +655,31 @@ function resetAll(): void {
       </label>
     </div>
     <div class="option-grid compact weight-options aurora-divider">
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_bold_syllable"
         :model-value="settings.lyrics.desktopBoldSyllable"
         label="加粗逐字歌词"
         @update:model-value="updateLyrics({ desktopBoldSyllable: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_bold_line"
         :model-value="settings.lyrics.desktopBoldLine"
         label="加粗逐行歌词"
         @update:model-value="updateLyrics({ desktopBoldLine: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_bold_extended"
         :model-value="settings.lyrics.desktopBoldExtended"
         label="加粗翻译和音译"
         @update:model-value="updateLyrics({ desktopBoldExtended: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_shadow"
         :model-value="settings.lyrics.desktopShadowEnabled"
         label="显示文字阴影"
         @update:model-value="updateLyrics({ desktopShadowEnabled: $event as boolean })"
       />
-      <BaseCheckbox
+      <MxSwitch
         id="setting_dl_gradient_bar"
         :model-value="settings.lyrics.desktopGradientBar"
         label="显示黑色渐变底条"
@@ -996,5 +997,26 @@ function resetAll(): void {
   .color-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+}
+
+/* 原生 type=range 统一为细圆角主题色轨道与小圆点（保留原生 DOM 与事件契约） */
+input[type='range'] {
+  appearance: none;
+  -webkit-appearance: none;
+  height: 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--color-primary) 22%, rgba(128, 136, 145, 0.2));
+  outline: none;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: var(--color-primary);
+  border: 2px solid #fff;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.22);
 }
 </style>

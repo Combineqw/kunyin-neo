@@ -29,6 +29,7 @@ import {
   cleanText,
   num,
   parseKgAlbumSong,
+  parseKgAudioInfo,
   parseKgAuthorSong,
   parsePlaylistTrack,
   parseSearchItem
@@ -93,9 +94,94 @@ function extractPlaylistId(input: string): string | undefined {
   )
 }
 
+/** 每次最多 100 个 hash。网关会偶发返回空列表，仅整批无结果时重试。 */
+async function fetchKgAudioInfos(hashes: string[], signal?: AbortSignal): Promise<KugouMusicItem[]> {
+  const out: KugouMusicItem[] = []
+  const seen = new Set<string>()
+  for (let i = 0; i < hashes.length && !signal?.aborted; i += 100) {
+    const batch = hashes.slice(i, i + 100)
+    let rows: unknown[] = []
+    for (let attempt = 0; attempt < 3 && !rows.length && !signal?.aborted; attempt++) {
+      const json = await requestJson<{ error_code: number; data?: unknown[] }>(
+        'http://gateway.kugou.com/v2/album_audio/audio',
+        {
+          method: 'POST',
+          signal,
+          headers: {
+            'KG-THash': '13a3164',
+            'KG-RC': '1',
+            'KG-Fake': '0',
+            'KG-RF': '00869891',
+            'x-router': 'kmr.service.kugou.com'
+          },
+          body: {
+            area_code: '1',
+            show_privilege: 1,
+            show_album_info: '1',
+            is_publish: '',
+            appid: 1005,
+            clientver: 11451,
+            mid: '1',
+            dfid: '-',
+            clienttime: Date.now(),
+            key: "OIlwieks28dk2k092lksi2UIkp",
+            fields: 'album_info,author_name,audio_info,ori_audio_name,base,songname',
+            data: batch.map((hash) => ({ hash }))
+          }
+        }
+      ).catch(() => null)
+      if (json?.error_code === 0 && Array.isArray(json.data)) rows = json.data
+    }
+    if (signal?.aborted) break
+    for (const row of rows) {
+      const item = parseKgAudioInfo(Array.isArray(row) ? row[0] : row)
+      if (!item) continue
+      const key = item.audioId || item.hash
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(item)
+    }
+  }
+  return out
+}
+
 export class KgProvider extends BaseProvider {
   readonly source = 'kg' as const
   readonly displayName = '酷狗音乐'
+
+  async refreshSongs(items: MusicItem[], signal?: AbortSignal): Promise<(MusicItem | null)[]> {
+    if (signal?.aborted) return items.map(() => null)
+    const hashes = new Map<string, string>()
+    for (const item of items) {
+      if (item.type !== 'kg' || typeof item.hash !== 'string' || !item.hash) continue
+      const lower = item.hash.toLowerCase()
+      if (!hashes.has(lower)) hashes.set(lower, item.hash)
+    }
+    if (!hashes.size) return items.map(() => null)
+
+    const fetched = await fetchKgAudioInfos([...hashes.values()], signal)
+    if (signal?.aborted || !fetched.length) return items.map(() => null)
+    const missing = fetched.filter((item) => !item.cover)
+    for (let i = 0; i < missing.length && !signal?.aborted; i += 50) {
+      await this.fetchCovers(missing.slice(i, i + 50), signal).catch(() => {})
+    }
+    if (signal?.aborted) return items.map(() => null)
+
+    // 同一首歌的各音质 hash 不同；文件换版时再用相同的 audioId 匹配。
+    const byHash = new Map<string, KugouMusicItem>()
+    const byAudioId = new Map<string, KugouMusicItem>()
+    for (const detail of fetched) {
+      byHash.set(detail.hash.toLowerCase(), detail)
+      for (const hash of detail.allHash ?? []) {
+        if (hash) byHash.set(hash.toLowerCase(), detail)
+      }
+      if (detail.audioId) byAudioId.set(detail.audioId, detail)
+    }
+    return items.map((item) => {
+      if (item.type !== 'kg' || typeof item.hash !== 'string' || !item.hash) return null
+      return byHash.get(item.hash.toLowerCase()) ?? (item.audioId ? byAudioId.get(item.audioId) : undefined) ?? null
+    })
+  }
 
   async getLyric(item: MusicItem): Promise<Lyric> {
     return getKgLyric(item as KugouMusicItem)
@@ -605,9 +691,9 @@ export class KgProvider extends BaseProvider {
     return json && json.status === 1 ? json.data : null
   }
 
-  /** 搜索结果无封面，批量从 media.store 补 */
-  private async fetchCovers(items: KugouMusicItem[]): Promise<void> {
-    if (!items.length) return
+  /** 搜索或详情缺封面时，批量从 media.store 补。 */
+  private async fetchCovers(items: KugouMusicItem[], signal?: AbortSignal): Promise<void> {
+    if (!items.length || signal?.aborted) return
     const resource = items.map((it) => ({
       album_audio_id: it.audioId || '0',
       album_id: it.albumId || '',
@@ -617,6 +703,7 @@ export class KgProvider extends BaseProvider {
       type: 'audio'
     }))
     const json = await requestJson<any>('http://media.store.kugou.com/v1/get_res_privilege', {
+      signal,
       method: 'POST',
       headers: {
         'KG-RC': '1',

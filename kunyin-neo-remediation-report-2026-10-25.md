@@ -1261,6 +1261,44 @@ Rust 构造自定义音源请求参数，并校验响应 URL、缓存时效和�
 
 **未做/边界（诚实记录）**：① R-05 的「下载页整专卡片归组 UI + 专辑级暂停/继续/重试/取消/删除按钮」属于渲染层与 `DownloadTask` 数据模型扩展（`src/common/types/download.ts` 无专辑分组字段、`albumFolderNamingStyle`/`albumFolderTemplate`/`discSubDir` 未写入默认 `settings.ts`），本轮只交付了 Rust 侧命名/归组与摘要规则引擎及可选设置字段读取，UI 卡片与设置表单未改；② **R-06（本地列表歌曲信息自动刷新）未做**：上游实现依赖新增的 `provider.refreshSongs(items, signal)` 批量刷新接口及多平台对应实现，当前仓库 `Provider` 基类没有该方法（各 provider 也无现成按 id 批量取详情统一入口），贸然用搜索接口拼凑易错配歌曲，故不为凑进度硬塞假实现；③ R-07/R-08 的小项也未顺带。后续 R-06 建议在补齐各源 `refreshSongs`（或按平台单曲详情接口）后，再把上游 `mergeRefreshedSong`/`jsonEqual` 合并与增量写回判定放 `aurora-core::matcher` 并复用 `updateSongInfos`。
 
+### 4.62 MR-06 流式协议状态机进 Rust（A3，`aurora-audio::stream_plan`，2026-12-26，工作区）
+
+**范围**：计划 MR-06。`kunyin://` 在线流协议的流注册表 LRU、本地文件/Range 解析与响应头计划、上游 Range 回源请求与重试决策、上游响应归一化、预取窗口资格、AV3A 探测门控与汽水 CENC MP4 会话/分块区间规划全部下沉到 Rust，TS `src/main/audio/protocol.ts` 只保留 `protocol.handle`、Electron `net.fetch` 网络流、文件流、解密流句柄与原生解密会话生命周期。严格 Rust 覆盖率由 **21/36 ≈ 58%** 提升到 **22/36 ≈ 61%**（A3 ✔，达成原计划「≥ 22 / 36（61%）」核心目标线）。
+
+**Rust 实现**：`crates/aurora-audio/src/stream_plan.rs`（新，6 个内嵌单元测试）：
+- 全局 `RegistryState`（`Mutex` 保护，上限 64 条）：`registry_register` 返回被淘汰 token 列表供宿主释放预取/影子/CENC 会话；`registry_touch` 命中移到队尾并返回 spec，未命中返回 `null`；`registry_clear_token` / `registry_clear_cenc_key` 支持会话关闭与 ClearKey 擦除。
+- `parse_local_range` / `local_file_plan`：复刻 `resolveLocalRange` 与 `serveLocalFile` 的 200/206/416 语义（后缀区间 `bytes=-N`、倒置区间、0 字节文件、`Content-Range`/`Content-Length` 精确计算）。
+- `plan_upstream_request` / `plan_retry` / `plan_upstream_response`：构建上游请求头并原样转发 Range，检测 `If-Range`/`If-Match` 等禁预取头；网络错误分 `ERR_NETWORK_CHANGED/RESET/CLOSED` 与响应头超时（800ms 延迟重试，超时升级 `https://` 并清 DNS 缓存，重试仍超时返回 504，非可重试返回 502，已取消返回 499）；响应归一化（上游 4xx/无 body 取消并透传错误码；206 缺 `Content-Range` 降级 200；上游忽略 Range 回 200 时 `effectiveStart` 归零用于解密起点；`.mflac`/`.mgg` 后缀 MIME 优先于上游错误 `audio/mpeg`）。
+- `prefetch_cache_eligible` / `requires_av3a_probe`：与 `PlaybackPrefetch.observe` 一致的强 ETag、总大小 1–16 MiB 窗口、无 `no-store`/`no-cache`/`max-age=0`、`Vary` 不含 `*`/`Range`/`If-Range`、Content-Length 匹配；AV3A 仅对网易全景声档或 `.av3a` 后缀 http(s) 触发。
+- CENC 编排：`cenc_box_header`（支持 32/64 位扩展头与 size=0 尾部 box）、`cenc_box_action`（`moof/mfra` 拒绝、`mdat`/`pssh` 收集、`moov` 防重与 16 MiB 上限）、`cenc_chunk_plan`（256 KiB 输出块 → 样本区间扩展的输入回源区间、单次 ≤ 4 MiB 约束、`moovClear` 与 `pssh` type→`free` 补丁区间计算）。
+
+**N-API 与双桥**：`crates/aurora-native/src/stream_plan_bridge.rs`（新）导出 18 个 `streamProtocol*` 函数（含测试用重置入口），`bridge.ts` 与 `bridge-runtime.js` 同步包装（缺导出返回 null，`cenc_box_header` 以 napi `Buffer` 接收）。无新增 Cargo 依赖；`npm run native:build` 重建 `.node` 为 **14,706,688 B**，sha256 `27e43d27baf86b825ae08f897963087ca289eb9ef7b4b4db8cdf8e8243a52602`。
+
+**TS 薄转发与回退**：`protocol.ts` 新增命名空间可选调用 `stream-dispatch.js`（`KUNYIN_LEGACY_STREAM_JS=1` 回退、`KUNYIN_STREAM_STRICT_NATIVE=1` 禁回退、二者互斥报错）。本地文件 Range/响应头、流注册表查找与 touch/LRU 淘汰、`requiresAv3aProbe`、`mimeFromUrl`、上游请求头/预取资格、上游重试决策（含清 DNS 与 https 升级）、上游响应归一化、CENC box 读取与动作分类、CENC 输出分块区间与补丁计算均优先走 Rust 计划；原 TS 逻辑完整保留在 `serveLocalFileLegacy` / `legacyUpstreamRequestSetup` / `legacyRetryDecision` 及各回退分支（`resolveLocalRange` 与 `parseRangeStart` 及静态安全守卫要求的文本锚点原样保留）。既有测试桩仅含旧导出时自然走回退路径（验证了回退与原生两条路径行为一致）。
+
+**验证**：`scripts/stream-plan-native-tests.mjs`（`npm run test:stream-native`，挂入 `test:safety`）**8/8** 通过：真实 `.node` 导出面；64 条 LRU + touch 保护 + 第 65 条精确淘汰；Range/本地文件与 TS 参考逐例对拍；上游重试/响应归一/禁预取头判定；预取资格与 AV3A 边界；CENC 64 位 box 头/分块区间/moov/pssh 补丁与 4 MiB 超限拒绝；双桥与无模块降级；自动化 NC-186 验证「健康路径确实调用 Rust 状态机导出（计数 > 0）而夹具强制回退零调用」。既有 `audio-range` 36/36、`audio-upstream` 27/27（回退路径）、`audio-engine-safety` 28/28、`ipc-store-safety` 29/29、`native-remote-range` 14/14 全部通过。
+
+**NC-186（真实源文件改坏对照，`work/nc-186/run.mjs`）**：临时改仓库 `src/main/audio/stream-dispatch.js` 的 `callNativeStreamRaw` 首行为恒回退表达式（强制所有流协议原生状态机调用回退 TS）→ `test:stream-native` 退出 1，`通过 7 项，失败 1 项`（原生状态机调用计数断言失败）；还原后恢复 `8/0` 退出 0，`stream-dispatch.js` sha256 `2c7600453359751abf3263b66e74e9b2dfcee6e31066bf1c43b3c8016d30f91f` 前后一致（`work/nc-186/{nc-186-negative.log,nc-186-restored.log,result.json}`）。
+
+**门禁**：`aurora-audio` / `aurora-native` `cargo fmt --check`、`cargo clippy --offline --all-targets -- -D warnings` 退出 0；`aurora-audio` `cargo test --offline` **101 passed**；`npm run lint:gate`、`npm run typecheck`、`npm run build` 与 `npm run verify` 退出 0（`work/verify-mr06.log`，含 `test:stream-native` 8/8）。版本仍 `1.2.0-alpha.13`，本轮未再次重建安装包（GitHub 上的 `desktop-v1.2.0-alpha.13` Release 仍对应 MR-05 完成时构建包）。
+
+**未做/边界**：热路径的真实 `<audio>` 播放链路未在单测中逐帧测音，已由 `audio-upstream` / `audio-range` / `native-remote-range` 行为守卫覆盖；如线上有差异可通过 `KUNYIN_LEGACY_STREAM_JS=1` 一键切回 TS 状态机。
+
+### 4.63 MR-07 更新器/公告状态机进 Rust（F3）与卡密认证规则进 Rust（F2 部分）+ R-07 匿名 Cookie（2026-12-27，工作区/新提交）
+
+**范围**：
+- **F3 全量收口（F3 ✔）**：桌面更新器版本选择（`desktop-vX.Y.Z` 正式版过滤、语义化数值比较、`size` + `sha256:` digest fail-closed）、安装包目标与文件名、更新说明节选、更新器 `idle/checking/available/downloading/downloaded/error/cancelled` 状态迁移、URL 打开白名单与安装包 SHA-256/大小复核规则，以及 `/app/getAppStatus` 公告/停用/节日免费模式解析、`noticeId`（SHA-256）计算、自动弹窗策略和公告链接安全校验全部迁入 Rust `aurora-core::updater`。
+- **F2 部分收口（F2 仍记 ◐）**：卡密 `checkAuth` 响应分类（accepted/rejected/unavailable、卡密打码 `[卡密]` 并截断 160 字、HTTP 401/403/429/5xx/超时/AppApiError 精确文案）、`validateAndSave` 状态迁移规则与 CDK 自助额度查询解析（`parseCdkQuery`）迁入 `aurora-core::auth`；扫码/账号登录（`kunyinAccount.ts`）与加密凭据存储（`credentials.ts`）仍留 TS，故台账诚实记为 F2 ◐，严格覆盖率由 **22/36（61%）** 提升到 **23/36 ≈ 64%**。
+- **R-07 网易云匿名 Cookie（同步完成）**：在 `src/main/crypto/netease.ts` 实现上游匿名 Cookie 机制（52 位大写 HEX 设备指纹 → `username` base64 编码 → `/api/register/anonimous` 注册拿 `MUSIC_A`/`MUSIC_U` → 本地 `wy_anon.json` 缓存默认 30 天并提前 24h 刷新 → 未登录 `eapiPost` 自动带匿名 Cookie，若缓存 Cookie 被服务端判 `code != 200` 则作废并强制换新重试一次；并发 `inflight` 去重；已登录携带 `musicU` 时完全不触发匿名注册）。
+
+**N-API 与 TS 接线**：`crates/aurora-native/src/mr07_bridge.rs` 导出 12 个 `updater*` / `appStatus*` / `auth*` N-API，`bridge.ts` 与 `bridge-runtime.js` 同步包装（缺导出返回 null）。`release.ts`、`updater/index.ts`、`app-status/parse.ts`、`auth/cdkQuery.ts`、`auth/manager.ts` 全部优先走 Rust，TS 原逻辑保留为回退；统一开关集中在纯 JS `src/main/modules/mr07-dispatch.js`：`KUNYIN_LEGACY_MR07_JS=1`（回退）与 `KUNYIN_MR07_STRICT_NATIVE=1`（严格，导出缺失或返回 null 抛错）互斥。既有测试桩缺新导出时自动走 TS 回退路径，`cdk-activation`（11/11）、`cdk-query`、`app-status`（6/6）、`updater-github-releases`（8/8）全部原样通过。
+
+**验证**：`scripts/mr07-rust-native-tests.mjs`（`npm run test:mr07`，挂入 `test:safety`）**8/8** 通过；`scripts/wy-anon-cookie-tests.mjs`（`npm run test:wy-anon`，挂入 `test:safety`）**4/4** 通过。此外用真实网络（不登录）实测网易云：匿名注册返回 `MUSIC_A`，随后搜索「晴天 周杰伦」返回 `code:200`、250 条结果、首曲「晴天 (原唱 周杰伦)」（日志/临时目录已清理）。**NC-187**（`work/nc-187/run.mjs`）：改坏真实 `mr07-dispatch.js` 强制回退 → `test:mr07` 退出 1（`通过 6 项，失败 2 项`：生产模块 Rust 调用计数断言与严格模式 fail-closed 子测试变红）→ 还原恢复 `8/0` 退出 0，`mr07-dispatch.js` sha256 `34852598e67cad72aed5cab3555c9185558504a040cd4c60de5b6ba83d86be45` 前后一致。
+
+**门禁**：`aurora-core` / `aurora-library` / `aurora-audio` / `aurora-native` `cargo fmt --check` 与 `cargo clippy --offline --all-targets -- -D warnings` 退出 0；`aurora-core` `cargo test --offline` 128 passed；`npm run verify` 退出 0（`work/verify-alpha14.log`）。
+
+**版本与发布**：本批连同此前未提交的 MR-06、Miuix 开关铺开、R-05 卡片 UI、R-06 本地刷新、R-08 搜索记忆与 R-07 匿名 Cookie 一起把版本号提升为 `1.2.0-alpha.14`，构建安装包发布到 `Combineqw/kunyin-neo` Releases（预发布；更新器只向正式用户推 `desktop-vX.Y.Z` 正式版标签，预发布用于手动下载验证，不误推）。桌面歌词锁定穿透与 Apple Music 卡顿现状仅做分析未改代码（避免动播放器热路径风险）。
+
 ## 5. 负向对照表（改坏 → 变红 → 还原 → 哈希一致）
 
 常规负向对照遵循同一流程：先记录改前 `sha256`，注入一处退化，跑对应脚本并截取**原始报错**，还原后再算 `sha256` 确认逐字节一致。NC-98 在隔离副本中运行旧实现，新守卫变红后丢弃该隔离副本，不回滚共享工作树。下表为各批次实际执行的条目。
@@ -1438,6 +1476,8 @@ Rust 构造自定义音源请求参数，并校验响应 URL、缓存时效和�
 | NC-183 | MR-03 | 隔离夹具（`work/nc-183/iso`，`LIBRARY_WRITE_FIXTURE_ROOT` 指向；`work/nc-183/run.mjs`）把 `src/main/store/library-live.ts` 的 `runLiveLibraryWrite` 首行改成 `if (legacySqliteForced() \|\| true) return { done: false }`（原生调度恒回退 better-sqlite3，Rust 真值不变） | 以 `LIBRARY_WRITE_FIXTURE_ROOT=work/nc-183/iso` 运行 `node --experimental-strip-types scripts/library-write-tests.mjs` 退出 1：`通过 8 项，失败 6 项`（`FAIL - 遗留 JS 写入与 Rust 写入逐项对账`、`FAIL - 默认 Rust 写入真实生效`、`FAIL - 严格模式 + 真实原生导出可写`、`FAIL - 严格模式 + 旧版原生模块…`、`FAIL - 严格模式 + 无原生模块…`、`FAIL - NC-183 负向对照（子测试）`）；日志 `work/nc-183/nc-183-negative.log`（关闭钩子与控制组在该状态下仍通过，属预期） | 还原后 14/0 退出 0（`nc-183-restored.log`）；live `src/main/store/library-live.ts` sha256 `a90e77b9d1f96349bae33020b708de621bc6b368d29fa0e2063b962e6d9c31f5` 前后一致（`work/nc-183/result.json`）；测试脚本内另含自动化 NC-183（子测试，同样断言原文件哈希不变） |
 | NC-184 | MR-04 | `work/nc-184/run.mjs` 临时修改仓库 `src/main/modules/sync/native-dispatch.js` 的 `callNativeSyncRaw` 首行为 `if (legacySyncJsForced() \|\| true) return undefined`（强制所有同步原生调用回退 TS） | 运行 `node --experimental-strip-types scripts/sync-rust-native-tests.mjs` 退出 1：`通过 7 项，失败 3 项`（`FAIL - 生产 listBridge 全链路对账…`、`FAIL - 开关矩阵…`、`FAIL - NC-184（一）…`）；日志 `work/nc-184/nc-184-negative.log` | 还原后 10/0 退出 0（`nc-184-restored.log`）；`native-dispatch.js` sha256 `df5aa802df292fb0cc4c9383befc106685c7ba64bb91e82035c9cb3233dbd685` 前后一致（`work/nc-184/result.json`）；测试脚本内另含自动化 NC-184（一）夹具变异与 NC-184（二）merge/overwrite 敏感度校验 |
 | NC-185 | MR-05 | `work/nc-185/run.mjs` 临时修改仓库 `src/main/modules/download/dispatch.js` 的 `callNativeDownloadRaw` 首行为 `if (legacyDownloadJsForced() \|\| true) return undefined` | 运行 `node --experimental-strip-types scripts/download-rust-native-tests.mjs` 退出 1：`通过 5 项，失败 3 项`（`FAIL - 生产下载全链路对账…`、`FAIL - 开关矩阵…`、`FAIL - NC-185 自动化负向对照…`）；日志 `work/nc-185/nc-185-negative.log` | 还原后 8/0 退出 0（`nc-185-restored.log`）；`dispatch.js` sha256 `cdae81cfdcfa2a3068959e743325218835d2358bd4b0f4c9d209ae50bfe344df` 前后一致（`work/nc-185/result.json`）；测试脚本内另含自动化 NC-185 夹具变异（队列计划恒返回空 `start:[]`） |
+| NC-186 | MR-06 | `work/nc-186/run.mjs` 临时修改仓库 `src/main/audio/stream-dispatch.js` 的 `callNativeStreamRaw` 首行使其恒走 TS 回退（强制流协议状态机回退 TS） | 运行 `node --experimental-strip-types scripts/stream-plan-native-tests.mjs` 退出 1：`通过 7 项，失败 1 项`（`FAIL - NC-186 自动化负向对照…`，健康路径 Rust 状态机调用计数由 >0 降为 0）；日志 `work/nc-186/nc-186-negative.log` | 还原后 8/0 退出 0（`nc-186-restored.log`）；`stream-dispatch.js` sha256 `2c7600453359751abf3263b66e74e9b2dfcee6e31066bf1c43b3c8016d30f91f` 前后一致（`work/nc-186/result.json`）；测试脚本内另含自动化 NC-186（夹具变异计数对比） |
+| NC-187 | MR-07 | `work/nc-187/run.mjs` 临时修改仓库 `src/main/modules/mr07-dispatch.js` 的 `callNativeMr07Raw` 首行使其恒走 TS 回退 | 运行 `node --experimental-strip-types scripts/mr07-rust-native-tests.mjs` 退出 1：`通过 6 项，失败 2 项`（`FAIL - 生产模块（release.ts / parse.ts / cdkQuery.ts / manager.ts）在插桩下确实调用 Rust 规则…`、`FAIL - NC-187 补充对照：严格模式下导出返回 null 时必须抛…`）；日志 `work/nc-187/nc-187-negative.log` | 还原后 8/0 退出 0（`nc-187-restored.log`）；`mr07-dispatch.js` sha256 `34852598e67cad72aed5cab3555c9185558504a040cd4c60de5b6ba83d86be45` 前后一致（`work/nc-187/result.json`） |
 
 ## 6. 我没做的项与理由
 

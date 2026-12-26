@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { registerHooks } from 'node:module'
+import { createPinia } from 'pinia'
 
 /**
  * 搜索错误态回归测试（L-1…L-6）。
@@ -222,4 +224,65 @@ check('检索错误保留可读原因并去掉 Electron IPC 包装', () => {
   assert.equal(formatError(new Error(message)), message)
 })
 
-console.log('全部 ' + checks + ' 项搜索错误态断言通过')
+const constantsUrl = new URL('../src/common/constants.ts', import.meta.url).href
+const commonStub = 'mock:search-source-common'
+const hook = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    return specifier === '@common'
+      ? { url: commonStub, shortCircuit: true }
+      : nextResolve(specifier, context)
+  },
+  load(url, context, nextLoad) {
+    return url === commonStub
+      ? {
+          format: 'module',
+          source: 'export { PLATFORMS } from ' + JSON.stringify(constantsUrl) +
+            '; export function runSourceSearches() { throw new Error("Unexpected search") }',
+          shortCircuit: true
+        }
+      : nextLoad(url, context)
+  }
+})
+const storageProperty = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+const storageKey = 'kunyin:searchSource'
+const useStorage = (value) => Object.defineProperty(globalThis, 'localStorage', {
+  configurable: true,
+  value
+})
+try {
+  const { useSearchStore } = await import('../src/renderer/src/stores/search.ts')
+  check('平台选择跨 store 实例恢复，聚合模式不覆盖上次选择', () => {
+    const data = new Map([[storageKey, 'kg']])
+    useStorage({ getItem: (key) => data.get(key) ?? null, setItem: (key, value) => data.set(key, value) })
+    const store = useSearchStore(createPinia())
+    assert.equal(store.source, 'kg')
+    store.source = 'am'
+    store.aggregateMode = true
+    assert.equal(data.get(storageKey), 'am')
+    const reopened = useSearchStore(createPinia())
+    assert.equal(reopened.source, 'am')
+    assert.equal(reopened.aggregateMode, false)
+  })
+
+  check('平台存储缺失或无效时回退网易云', () => {
+    for (const value of [null, '', 'local', 'all', 'not-a-provider']) {
+      useStorage({ getItem: (key) => key === storageKey ? value : null })
+      assert.equal(useSearchStore(createPinia()).source, 'wy')
+    }
+  })
+
+  check('localStorage 读写失败不影响选择平台', () => {
+    const unavailable = () => { throw new Error('Storage unavailable') }
+    useStorage({ getItem: unavailable, setItem: unavailable })
+    const store = useSearchStore(createPinia())
+    assert.equal(store.source, 'wy')
+    store.source = 'kw'
+    assert.equal(store.source, 'kw')
+  })
+} finally {
+  hook.deregister()
+  if (storageProperty) Object.defineProperty(globalThis, 'localStorage', storageProperty)
+  else delete globalThis.localStorage
+}
+
+console.log('全部 ' + checks + ' 项搜索守卫断言通过')

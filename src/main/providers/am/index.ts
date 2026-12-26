@@ -10,6 +10,7 @@ import {
   type MusicListResult
 } from '@common'
 import { BaseProvider } from '../base'
+import { readAlbumDiscs } from '../albumDiscs'
 import { MAX_TTML_BYTES } from '../../lyric/ttmlElrc'
 import { tryAmPost, type AmResponse } from './api'
 import { parseAppleAlbum, parseAppleArtist, parseAppleSong } from './item'
@@ -89,6 +90,7 @@ export class AmProvider extends BaseProvider {
 
   async getAlbumSongs(id: string, page = 0, size = 100): Promise<MusicListResult> {
     const songs: AppleMusicItem[] = []
+    let discs: MusicListResult['discs']
     const first = await this.fetchAlbum(id, page, size)
     if (!first) {
       const publicAlbum = await lookupAppleCatalog(id, 'album', 'song').catch(() => null)
@@ -100,9 +102,20 @@ export class AmProvider extends BaseProvider {
       )
     } else {
       let response: AmResponse | null = first
+      let allRowsParsed = true
       for (let count = 0; response && count < 50; count++) {
-        songs.push(...pageData(response).map(parseAppleSong).filter(isAppleSong))
-        if (!response.hasNext || count === 49) break
+        const rows = pageData(response)
+        const parsed = rows.map(parseAppleSong).filter(isAppleSong)
+        allRowsParsed &&= parsed.length === rows.length
+        songs.push(...parsed)
+        if (!response.hasNext) {
+          if (page === 0 && allRowsParsed) {
+            discs =
+              readAlbumDiscs(response.discs, songs.length) ?? readAlbumDiscs(first.discs, songs.length)
+          }
+          break
+        }
+        if (count === 49) break
         response = await this.fetchAlbum(id, page + count + 1, size)
       }
     }
@@ -112,7 +125,8 @@ export class AmProvider extends BaseProvider {
       hasNext: false,
       page,
       size: songs.length,
-      result: songs
+      result: songs,
+      discs
     }
   }
 
