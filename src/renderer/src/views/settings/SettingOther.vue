@@ -3,6 +3,7 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { useApi } from '../../composables/useApi'
 import { useSettingsStore } from '../../stores/settings'
+import { useAppStatusStore } from '../../stores/appStatus'
 import type {
   AccountProvider,
   AccountStatus,
@@ -20,8 +21,16 @@ import SettingKunyinAccount from './SettingKunyinAccount.vue'
 // 其他设置：平台账号登录管理 + 卡密激活
 const api = useApi()
 const settingsStore = useSettingsStore()
+const appStatus = useAppStatusStore()
 const { settings } = storeToRefs(settingsStore)
 const isWindows = ref(false)
+/** 免费模式截止时间：能解析则格式化为本地 YYYY-MM-DD HH:mm，否则原样显示 */
+function formatFreeEnd(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
 onMounted(async () => {
   isWindows.value = (await api.app.getPlatform()) === 'win32'
 })
@@ -187,10 +196,20 @@ async function clearCache(kind: CacheKind): Promise<void> {
   <dd>
     <h3 id="other_auth">卡密</h3>
     <div>
+      <div v-if="appStatus.isFreeMode" class="free-mode" role="status">
+        <span class="free-mode-badge">限时免费</span>
+        <strong class="free-mode-title">{{ appStatus.freeMode.title || '节日限时免费活动' }}</strong>
+        <span v-if="appStatus.freeMode.endAt" class="free-mode-time">
+          截止 {{ formatFreeEnd(appStatus.freeMode.endAt) }}
+        </span>
+        <p v-if="appStatus.freeMode.description" class="free-mode-desc">
+          {{ appStatus.freeMode.description }}
+        </p>
+      </div>
       <p class="p">
         当前状态：
-        <span class="auth-status" :class="{ ok: authState.isValid }">
-          {{ authState.isValid ? '已激活' : authState.authst ? '未激活（已保存卡密，尚未通过服务器校验）' : '未激活' }}
+        <span class="auth-status" :class="{ ok: authState.isValid || appStatus.isFreeMode }">
+          {{ appStatus.isFreeMode ? '限时免费生效中' : authState.isValid ? '已激活' : authState.authst ? '未激活（已保存卡密，尚未通过服务器校验）' : '未激活' }}
         </span>
       </p>
       <p v-if="authState.authst && !authState.isValid" class="hint">
@@ -341,5 +360,40 @@ async function clearCache(kind: CacheKind): Promise<void> {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+}
+.free-mode {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-bottom: 10px;
+  padding: 10px 12px;
+  border-radius: var(--card-radius, 12px);
+  border: 1px solid var(--glass-border);
+  background: var(--color-primary-background);
+}
+.free-mode-badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  color: #fff;
+  background: var(--color-primary);
+}
+.free-mode-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-font);
+}
+.free-mode-time {
+  font-size: 12px;
+  color: var(--color-font-label);
+}
+.free-mode-desc {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--color-font-label);
 }
 </style>

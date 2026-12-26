@@ -1,27 +1,32 @@
 /**
- * LX 同步加密/压缩工具（1:1 移植 Android sync/SyncCrypto.kt，与 Go 端 sync/crypto.go 对齐）。
- * 全部用 Node 内建 crypto/zlib。
+ * LX 同步加密/压缩工具（Rust 主路径 + Node 内建 crypto/zlib 回退）。
+ *
+ * deriveAESKey、AES-128-ECB、MD5 与 gzip 压缩解压优先走 `aurora-core::sync::crypto`；
+ * RSA 密钥对生成与 RSA-OAEP 解密继续使用 Node OpenSSL（`node:crypto`）。
  */
 import {
   createCipheriv,
   createDecipheriv,
   createHash,
-  generateKeyPairSync,
   privateDecrypt,
+  generateKeyPairSync,
   constants as cryptoConstants,
   type KeyObject
 } from 'node:crypto'
 import { gunzipSync, gzipSync } from 'node:zlib'
 import { SyncProtocol } from './protocol'
+import { callNativeSyncRaw } from './native-dispatch.js'
 
-/** 与 Go 端 deriveAESKey 一致：md5(password) hex 前 16 字节 → base64。 */
 export function deriveAESKey(password: string): string {
+  const raw = callNativeSyncRaw('nativeSyncDeriveAesKey', password)
+  if (typeof raw === 'string') return raw
   const md5hex = createHash('md5').update(password, 'utf-8').digest('hex')
   return Buffer.from(md5hex.substring(0, 16), 'ascii').toString('base64')
 }
 
-/** AES-128 ECB + PKCS7，输出 base64。 */
 export function aesEncrypt(plain: string, keyB64: string): string {
+  const raw = callNativeSyncRaw('nativeSyncAesEncrypt', plain, keyB64)
+  if (typeof raw === 'string') return raw
   const key = Buffer.from(keyB64, 'base64')
   const cipher = createCipheriv('aes-128-ecb', key, null)
   cipher.setAutoPadding(true)
@@ -29,6 +34,8 @@ export function aesEncrypt(plain: string, keyB64: string): string {
 }
 
 export function aesDecrypt(cipherB64: string, keyB64: string): string {
+  const raw = callNativeSyncRaw('nativeSyncAesDecrypt', cipherB64, keyB64)
+  if (typeof raw === 'string') return raw
   const key = Buffer.from(keyB64, 'base64')
   const data = Buffer.from(cipherB64, 'base64')
   const decipher = createDecipheriv('aes-128-ecb', key, null)
@@ -36,7 +43,6 @@ export function aesDecrypt(cipherB64: string, keyB64: string): string {
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf-8')
 }
 
-/** RSA-OAEP-SHA1 解密（服务端用客户端公钥加密，客户端私钥解密）。 */
 export function rsaDecrypt(cipherB64: string, privateKey: KeyObject): Buffer {
   const data = Buffer.from(cipherB64, 'base64')
   return privateDecrypt(
@@ -55,7 +61,6 @@ export interface SyncKeyPair {
   publicKeyPem: string
 }
 
-/** 生成 2048 位 RSA keypair，publicKey 以 SPKI DER base64 表示（与 Kotlin X509EncodedKeySpec 一致）。 */
 export function generateRsa(): SyncKeyPair {
   const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 })
   const spkiDer = publicKey.export({ type: 'spki', format: 'der' })
@@ -65,19 +70,19 @@ export function generateRsa(): SyncKeyPair {
   }
 }
 
-/** 解压输出的硬上限。gzip 压缩比可以做到数百倍（实测 4MB 文本压成 5.4KB），
- *  对端只需发来一个小帧就能让主进程分配任意大的 Buffer。同步消息是歌单 JSON，
- *  32MiB 已远超任何真实歌单；超限时 zlib 直接抛 ERR_BUFFER_TOO_LARGE 而不是先分配。 */
 const MAX_INFLATED_BYTES = 32 * 1024 * 1024
 
-/** > 1024 字节时 gzip+base64，加 `cg_` 前缀（按字节计长度）。 */
 export function compressMsg(msg: string): string {
+  const raw = callNativeSyncRaw('nativeSyncCompressMsg', msg)
+  if (typeof raw === 'string') return raw
   const bytes = Buffer.from(msg, 'utf-8')
   if (bytes.length <= SyncProtocol.COMPRESS_THRESH) return msg
   return SyncProtocol.COMPRESS_PREFIX + gzipSync(bytes).toString('base64')
 }
 
 export function decompressMsg(msg: string): string {
+  const raw = callNativeSyncRaw('nativeSyncDecompressMsg', msg)
+  if (typeof raw === 'string') return raw
   if (!msg.startsWith(SyncProtocol.COMPRESS_PREFIX)) return msg
   const payload = msg.substring(SyncProtocol.COMPRESS_PREFIX.length)
   return gunzipSync(Buffer.from(payload, 'base64'), {
@@ -85,17 +90,21 @@ export function decompressMsg(msg: string): string {
   }).toString('utf-8')
 }
 
-/** 直接对二进制 gzip 数据解压（服务端发的原始 gzip 二进制帧）。 */
 export function decompressGzipBytes(data: Buffer): string {
+  const raw = callNativeSyncRaw('nativeSyncDecompressGzipBytes', data)
+  if (typeof raw === 'string') return raw
   return gunzipSync(data, { maxOutputLength: MAX_INFLATED_BYTES }).toString('utf-8')
 }
 
-/** 检测 gzip magic bytes 0x1f 0x8b。 */
 export function isGzipBytes(data: Buffer): boolean {
+  const raw = callNativeSyncRaw('nativeSyncIsGzipBytes', data)
+  if (typeof raw === 'boolean') return raw
   return data.length >= 2 && data[0] === 0x1f && data[1] === 0x8b
 }
 
-/** ListData 的 md5 hex（用于回环去重）。 */
 export function md5OfListData(json: unknown): string {
-  return createHash('md5').update(JSON.stringify(json), 'utf-8').digest('hex')
+  const serialized = JSON.stringify(json)
+  const raw = callNativeSyncRaw('nativeSyncMd5OfListData', serialized)
+  if (typeof raw === 'string') return raw
+  return createHash('md5').update(serialized, 'utf-8').digest('hex')
 }

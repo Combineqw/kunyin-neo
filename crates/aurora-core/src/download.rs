@@ -648,3 +648,161 @@ mod tests {
         assert!(!looks_like_audio_head(&[0xff, 0x00, 0x00, 0x00]));
     }
 }
+
+pub mod naming;
+pub mod queue;
+
+#[cfg(test)]
+mod naming_queue_tests {
+    use super::naming::*;
+    use super::queue::*;
+    use serde_json::json;
+
+    #[test]
+    fn sanitize_matches_legacy_paths_rules() {
+        assert_eq!(sanitize_download_name("a/b"), "a_b");
+        assert_eq!(sanitize_download_name(".."), "");
+        assert_eq!(sanitize_download_name("../../etc"), "etc");
+        assert_eq!(sanitize_download_name("专辑/../2024"), "专辑_2024");
+        assert_eq!(sanitize_download_name("  name.  "), "name");
+        assert_eq!(
+            sanitize_download_name("a:b*c?d\"e<f>g|h"),
+            "a_b_c_d_e_f_g_h"
+        );
+        assert_eq!(sanitize_download_name("AUX"), "_AUX");
+        assert_eq!(sanitize_download_name("con.mp3"), "_con.mp3");
+        assert_eq!(sanitize_download_name("COM10"), "COM10");
+        assert_eq!(sanitize_download_name("CONSOLE"), "CONSOLE");
+    }
+
+    #[test]
+    fn album_folder_templates_and_fallbacks() {
+        let opts = AlbumSubDirOptions {
+            year: "2024".into(),
+            artist: "周杰伦、方文山,林夕,黄俊郎".into(),
+            album_name: "范特西/特别版".into(),
+            source: "qq".into(),
+            style: "year_artist_album".into(),
+            custom_template: None,
+            sample_rate_label: None,
+            format_label: None,
+        };
+        assert_eq!(build_album_sub_dir(&opts), "2024 群星 - 范特西_特别版");
+
+        let custom = AlbumSubDirOptions {
+            year: "".into(),
+            artist: "".into(),
+            album_name: "Demo".into(),
+            source: "kg".into(),
+            style: "custom".into(),
+            custom_template: Some("{year} {artist} - {album} [{sampleRate}]".into()),
+            sample_rate_label: None,
+            format_label: None,
+        };
+        assert_eq!(build_album_sub_dir(&custom), "Demo");
+        assert!(requires_audio_inspection("custom", Some("{format}")));
+        assert!(!requires_audio_inspection("artist_album", Some("{format}")));
+    }
+
+    #[test]
+    fn album_summary_marks_partial_lossy_and_best_format() {
+        let tasks = json!([
+            { "status": "completed", "qualityId": "flac", "actualExtension": ".flac", "actualBitsPerSample": 24, "actualSampleRate": 96000, "source": "qq" },
+            { "status": "completed", "qualityId": "320k", "actualExtension": ".mp3", "source": "qq" },
+            { "status": "failed", "qualityId": "flac", "actualExtension": ".flac", "source": "qq" }
+        ]);
+        let summary = resolve_album_audio_summary(tasks.as_array().unwrap());
+        assert_eq!(summary["sampleRateLabel"], "部分非无损");
+        assert_eq!(summary["formatLabel"], "FLAC");
+
+        let all_lossless = json!([
+            { "status": "completed", "qualityId": "flac", "actualExtension": "flac", "actualBitsPerSample": 24, "actualSampleRate": 96000, "source": "qq" },
+            { "status": "completed", "qualityId": "hires", "actualExtension": "flac", "actualBitsPerSample": 24, "actualSampleRate": 192000, "source": "qq" }
+        ]);
+        let s2 = resolve_album_audio_summary(all_lossless.as_array().unwrap());
+        assert_eq!(s2["sampleRateLabel"], "24Bit-192kHz");
+    }
+
+    #[test]
+    fn master_and_quality_extensions() {
+        let base = ExtOptions {
+            qq_master_super_resolution: false,
+            apple_alac_to_flac: true,
+            codec: None,
+            hsr_mode: None,
+            apple_stream: false,
+            cenc: false,
+            direct_m4a: false,
+        };
+        assert_eq!(ext_for_quality("viper_master", "kg", &base), ".flac");
+        assert_eq!(ext_for_quality("dolby", "qq", &base), ".mp4");
+        assert_eq!(ext_for_quality("320k", "wy", &base), ".mp3");
+        assert_eq!(ext_for_quality("flac", "wy", &base), ".flac");
+        assert_eq!(ext_for_quality("flac", "qs", &base), ".flac");
+        assert_eq!(ext_for_quality("320k", "qs", &base), ".m4a");
+    }
+
+    #[test]
+    fn queue_schedule_and_transitions() {
+        let input = ScheduleInput {
+            tasks: vec![
+                QueueTaskInfo {
+                    task_key: "a".into(),
+                    status: "downloading".into(),
+                    has_controller: true,
+                },
+                QueueTaskInfo {
+                    task_key: "b".into(),
+                    status: "waiting".into(),
+                    has_controller: false,
+                },
+                QueueTaskInfo {
+                    task_key: "c".into(),
+                    status: "waiting".into(),
+                    has_controller: true,
+                },
+                QueueTaskInfo {
+                    task_key: "d".into(),
+                    status: "waiting".into(),
+                    has_controller: false,
+                },
+            ],
+            max_concurrent: 2,
+        };
+        assert_eq!(plan_queue_schedule(&input), json!({ "start": ["b"] }));
+        assert_eq!(
+            plan_task_transition("downloading", "pause")["patch"]["status"],
+            "paused"
+        );
+        assert_eq!(plan_task_transition("completed", "pause")["changed"], false);
+        assert_eq!(
+            plan_task_transition("failed", "retry")["patch"]["errorMessage"],
+            ""
+        );
+    }
+
+    #[test]
+    fn segment_ranges_and_threshold() {
+        let plan = plan_segment_ranges(&SegmentPlanInput {
+            total_bytes: 3.0 * 1024.0 * 1024.0 + 100.0,
+            segment_bytes: None,
+        });
+        assert_eq!(plan["ranges"][0], json!([0, 1024 * 1024 - 1]));
+        assert_eq!(
+            plan["ranges"][3],
+            json!([3 * 1024 * 1024, 3 * 1024 * 1024 + 99])
+        );
+        assert!(should_try_segmented(&ShouldSegmentInput {
+            resume_from: 0.0,
+            fallback_total: 2.0 * 1024.0 * 1024.0,
+            probe_unknown_size: false,
+            max_bytes: None
+        }));
+        assert!(!should_try_segmented(&ShouldSegmentInput {
+            resume_from: 10.0,
+            fallback_total: 4.0 * 1024.0 * 1024.0,
+            probe_unknown_size: false,
+            max_bytes: None
+        }));
+    }
+}

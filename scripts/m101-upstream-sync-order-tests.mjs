@@ -18,6 +18,7 @@ const production = [
   'src/main/store/song-storage.ts',
   'src/main/store/library-write-queue.ts'
 ].map((file) => fileURLToPath(pathToFileURL(join(root, file))))
+production.push(fileURLToPath(pathToFileURL(join(root, 'src/main/modules/sync/codec-legacy.ts')).href))
 const allowed = new Set(production)
 const loaded = new Set()
 const raw = new DatabaseSync(':memory:')

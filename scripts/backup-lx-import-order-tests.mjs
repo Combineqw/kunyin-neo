@@ -17,6 +17,7 @@ const productionPaths = [
   'src/main/store/library-write-queue.ts',
   'src/common/domain/themeFile.ts'
 ].map((name) => join(root, name))
+productionPaths.push(join(root, 'src/main/modules/sync/codec-legacy.ts'))
 const allowedModules = new Set(productionPaths)
 const loadedModules = new Set()
 const handlers = new Map()
@@ -92,7 +93,8 @@ const stubs = new Map([
       TABLE_PLAYLIST_SONGS = 'playlist_songs', TABLE_PLAYLISTS = 'playlists',
       TABLE_PLAY_EVENTS = 'play_events', TABLE_SONG_METADATA = 'song_metadata',
       TABLE_SONG_REDIRECTS = 'song_redirects', TABLE_SONGS = 'songs';
-  `]
+  `,
+]
 ])
 const redirects = new Map([
   ['@common', 'stub:common'], ['electron', 'stub:electron'],

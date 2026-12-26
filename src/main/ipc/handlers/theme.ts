@@ -8,11 +8,14 @@ import {
   themeConfigFromJson,
   themeConfigToJson,
   themeFileName,
+  type MiuixTokens,
+  type MiuixTokensRequest,
   type ThemeFileConfig
 } from '@common'
 import { handle } from '../helpers'
 import { getMainWindow } from '../../windows/main'
 import { nativeThemeMotionProfile } from '../../native/bridge-runtime.js'
+import { nativeUiMiuixTokens } from '../../native/bridge-runtime.js'
 
 const filters = [{ name: '坤音neo 主题', extensions: ['json', 'kytheme'] }]
 
@@ -25,6 +28,18 @@ export function registerThemeHandlers(): void {
       requestedFps?: number | null,
       displayRefreshHz?: number | null
     ) => nativeThemeMotionProfile(themeId, reducedMotion, requestedFps, displayRefreshHz)
+  )
+  handle(
+    IpcChannels.THEME_MIUIX_TOKENS,
+    (request: MiuixTokensRequest): MiuixTokens | null => {
+      const raw = nativeUiMiuixTokens(JSON.stringify(request ?? {}))
+      if (!raw) return null
+      try {
+        return JSON.parse(raw) as MiuixTokens
+      } catch {
+        return null
+      }
+    }
   )
   handle(IpcChannels.THEME_IMPORT_FILE, async (): Promise<ThemeFileConfig | null> => {
     const result = await dialog.showOpenDialog(getMainWindow() ?? undefined!, {

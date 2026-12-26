@@ -10,11 +10,44 @@ use rusqlite::{params, params_from_iter, Connection, OpenFlags, OptionalExtensio
 use serde::{Deserialize, Serialize};
 
 mod live;
-pub use live::{live_library_playlists, live_library_song_keys, live_library_songs, live_playlist_page};
+pub use live::{
+    live_library_playlists, live_library_song_keys, live_library_songs, live_playlist_page,
+};
+mod live_commands;
+pub use live_commands::{
+    begin_live_session, close_live_connections, execute_live_command, finish_live_session,
+};
 mod live_write;
 pub use live_write::{add_live_playlist_songs, replace_live_playlist_songs};
 mod play_history;
 pub use play_history::{recent_play_history, PlayHistoryItem, PlayHistoryPage};
+
+/// Copy the live WAL database into `destination` and build the v11 search index
+/// inside that copy. The source database (and its `user_version`) stays untouched.
+pub fn snapshot_live_library_index(
+    source: impl AsRef<Path>,
+    destination: impl AsRef<Path>,
+) -> Result<(i64, i64, i64)> {
+    let source_connection = Connection::open_with_flags(
+        source,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    source_connection.busy_timeout(std::time::Duration::from_secs(5))?;
+    source_connection.backup(rusqlite::DatabaseName::Main, destination.as_ref(), None)?;
+    drop(source_connection);
+    let library = Library::open(destination)?;
+    let connection = library.connection();
+    let count =
+        |query: &str| -> Result<i64> { Ok(connection.query_row(query, [], |row| row.get(0))?) };
+    Ok((
+        count("SELECT count(*) FROM songs WHERE json_valid(song_json)")?,
+        count("SELECT count(*) FROM song_search_fields")?,
+        count(
+            "SELECT count(*) FROM songs s JOIN song_search_fields f USING(song_id, source)
+             WHERE json_valid(s.song_json)",
+        )?,
+    ))
+}
 
 pub const SCHEMA_VERSION: i64 = 11;
 pub const SYSTEM_KIND_TRIAL: &str = "trial";
@@ -637,7 +670,8 @@ fn list_playlists(connection: &Connection) -> Result<Vec<Playlist>> {
          ORDER BY p.is_system DESC, p.sort_order ASC, p.created_at DESC",
     )?;
     let rows = statement.query_map([], playlist_from_row)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>().map_err(Into::into)
+    rows.collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(Into::into)
 }
 
 fn playlist_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Playlist> {

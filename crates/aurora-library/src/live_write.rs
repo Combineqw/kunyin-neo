@@ -9,19 +9,26 @@ use super::{LibraryError, Result};
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct LiveSong<'a> {
-    storage_id: i64,
-    source: String,
+pub(crate) struct LiveSong<'a> {
+    pub(crate) storage_id: i64,
+    pub(crate) source: String,
     #[serde(borrow)]
-    item: &'a serde_json::value::RawValue,
+    pub(crate) item: &'a serde_json::value::RawValue,
     #[serde(default)]
-    collection_key: Option<String>,
+    pub(crate) collection_key: Option<String>,
 }
 
-fn open_writer(path: impl AsRef<Path>) -> Result<Connection> {
+pub(crate) fn open_writer(path: impl AsRef<Path>) -> Result<Connection> {
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
     connection.busy_timeout(Duration::from_secs(2))?;
     connection.pragma_update(None, "foreign_keys", true)?;
+    // Electron's better-sqlite3 connection commits WAL writes with NORMAL sync; match it
+    // so Rust commands do not pay an extra fsync per transaction.
+    let journal_mode: String =
+        connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if journal_mode.eq_ignore_ascii_case("wal") {
+        connection.pragma_update(None, "synchronous", 1)?;
+    }
     let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version != 9 {
         return Err(LibraryError::InvalidSong(format!(
@@ -45,7 +52,7 @@ fn require_playlist(transaction: &Transaction<'_>, playlist_id: i64) -> Result<(
     Ok(())
 }
 
-fn synthetic_identity(source: &str, json: &str) -> Option<String> {
+pub(crate) fn synthetic_identity(source: &str, json: &str) -> Option<String> {
     let value: serde_json::Value = serde_json::from_str(json).ok()?;
     if value["type"] != source {
         return None;

@@ -3,8 +3,9 @@
   音频播放、歌词获取和跨窗口状态同步均不在此组件内处理。
 -->
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useLyricPlayer } from '../composables/useLyricPlayer'
+import { initLyricRulesSync, lyricRulesVersion } from '../composables/lyricRules'
 import AppIcon from '../components/AppIcon.vue'
 import AuroraCurrents from '../components/AuroraCurrents.vue'
 import type { AppSettings, DesktopLyricState } from '@common'
@@ -43,6 +44,8 @@ const volumeIcon = computed(() =>
 )
 
 let lastLyricKey: string | undefined
+let lastLyricState: DesktopLyricState | null = null
+let lyricRulesUnsub: (() => void) | null = null
 let lastTime = 0
 let lastStateAt = 0
 
@@ -179,6 +182,7 @@ async function apply(state: DesktopLyricState): Promise<void> {
   volume.value = typeof state.volume === 'number' ? state.volume : 1
   muted.value = state.muted === true
   item.value = state.item ?? null
+  lastLyricState = state
   const key = `${state.ttml ?? ''}\0${state.lyric}\0${state.translate}\0${state.roman}\0${state.musicName ?? ''}\0${state.musicSinger?.join('/') ?? ''}`
   if (key !== lastLyricKey) {
     lastLyricKey = key
@@ -186,7 +190,7 @@ async function apply(state: DesktopLyricState): Promise<void> {
       hasLyric.value = true
       await nextTick()
       if (lastLyricKey !== key) return
-      hasLyric.value = lyric.loadLyric(
+      hasLyric.value = await lyric.loadLyric(
         state.lyric,
         state.translate,
         state.roman,
@@ -230,8 +234,16 @@ let settingsUnsub: (() => void) | null = null
 let previewUnsub: (() => void) | null = null
 let visibilityUnsub: (() => void) | undefined
 
+// 净化规则更新后按新规则重解析当前歌词（对齐上游 desktop-lyrics 的 lyricRulesVersion 监听）
+watch(lyricRulesVersion, () => {
+  if (!lastLyricState) return
+  lastLyricKey = ''
+  void apply(lastLyricState)
+})
+
 onMounted(async () => {
   host.value?.appendChild(lyric.element.value)
+  lyricRulesUnsub = initLyricRulesSync()
   stateUnsub = window.api.desktopLyric.onState(apply)
   visibilityUnsub = window.api.desktopLyric.onVisibility?.(applyVisibility)
   previewUnsub = window.api.desktopLyric.onPreviewOpacity((value, target) => {
@@ -245,6 +257,8 @@ onMounted(async () => {
 
 onUnmounted(() => {
   finishResize()
+  lyricRulesUnsub?.()
+  lyricRulesUnsub = null
   stateUnsub?.()
   settingsUnsub?.()
   previewUnsub?.()

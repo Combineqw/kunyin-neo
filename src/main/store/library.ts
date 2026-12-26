@@ -31,6 +31,7 @@ import {
   readLiveLibrarySongs,
   replaceLivePlaylistSongs
 } from './library-live'
+import * as libraryLive from './library-live'
 import { runLibraryWrite } from './library-write-queue'
 import {
   getDb,
@@ -79,6 +80,45 @@ function refreshLibraryRevision(): number {
   return libraryRevision
 }
 
+type LiveWriteOutcome<T> = { done: true; value: T } | { done: false }
+
+/**
+ * Dispatch one atomic write to the Rust command surface. The arguments are only
+ * serialized when the native export is actually used; otherwise the legacy
+ * better-sqlite3 implementation below runs unchanged.
+ */
+function liveWrite<T>(op: string, buildArgs: () => unknown): LiveWriteOutcome<T> {
+  const run = (
+    libraryLive as {
+      runLiveLibraryWrite?: <R>(name: string, build: () => unknown) => LiveWriteOutcome<R>
+    }
+  ).runLiveLibraryWrite
+  return typeof run === 'function' ? run<T>(op, buildArgs) : { done: false }
+}
+
+/** Run a multi-statement batch atomically (Rust write session, else better-sqlite3 transaction). */
+export function runLibraryBatch<T>(work: () => T): T {
+  const run = (
+    libraryLive as {
+      runLiveLibraryBatch?: <R>(fn: () => R) => LiveWriteOutcome<R>
+    }
+  ).runLiveLibraryBatch
+  if (typeof run === 'function') {
+    const outcome = run<T>(work)
+    if (outcome.done) return outcome.value
+  }
+  return getDb().transaction(work)()
+}
+
+/** Translate native worker errors so both backends surface the same user-facing text. */
+function translateLiveWriteError(error: unknown): unknown {
+  if (!(error instanceof Error)) return error
+  if (error.message.includes('playlist does not exist')) return new Error('歌单不存在')
+  if (error.message.includes('Qishui storage ID collision')) return new Error('汽水歌曲的本地标识冲突')
+  if (error.message.includes('Kugou storage ID collision')) return new Error('酷狗歌曲的本地标识冲突')
+  return error
+}
+
 // —— 内部 helpers ——
 function songSource(item: MusicItem): MusicSource {
   return item.type
@@ -108,6 +148,8 @@ function querySystemPlaylistId(kind: string): number {
 }
 
 function ensureSystemPlaylist(kind: string, name: string, createdAt: number): number {
+  const native = liveWrite<{ id: number }>('ensureSystemPlaylist', () => ({ kind, name, createdAt }))
+  if (native.done) return native.value.id
   const existing = querySystemPlaylistId(kind)
   if (existing > 0) return existing
   const info = getDb()
@@ -207,6 +249,17 @@ export function createPlaylist(
   name: string,
   opts: { remoteSource?: string; remoteId?: string; autoRefresh?: boolean } = {}
 ): number {
+  const native = liveWrite<{ id: number }>('createPlaylist', () => ({
+    name,
+    createdAt: Date.now(),
+    remoteSource: opts.remoteSource ?? null,
+    remoteId: opts.remoteId ?? null,
+    autoRefresh: Boolean(opts.autoRefresh)
+  }))
+  if (native.done) {
+    notifyChange()
+    return native.value.id
+  }
   // 新建歌单排到自建列表末尾（sort_order = 现有最大值 + 1）
   const info = getDb()
     .prepare(
@@ -231,6 +284,20 @@ export function createPlaylist(
  * 只对非系统歌单重排；targetIndex 为目标在自建歌单序列中的位置（0 基）。
  */
 export function movePlaylist(playlistId: number, targetIndex: number): void {
+  const normalizedTarget = Number.isFinite(targetIndex)
+    ? targetIndex
+    : targetIndex > 0
+      ? Number.MAX_SAFE_INTEGER
+      : 0
+  const native = liveWrite<{ moved: boolean }>('movePlaylist', () => ({
+    playlistId,
+    targetIndex: normalizedTarget
+  }))
+  if (native.done) {
+    if (!native.value.moved) return
+    notifyChange()
+    return
+  }
   const d = getDb()
   const ids = (
     d
@@ -251,6 +318,11 @@ export function movePlaylist(playlistId: number, targetIndex: number): void {
 }
 
 export function deletePlaylist(playlistId: number): void {
+  const native = liveWrite<{ deleted: boolean }>('deletePlaylist', () => ({ playlistId }))
+  if (native.done) {
+    if (native.value.deleted) notifyChange()
+    return
+  }
   const d = getDb()
   const row = d
     .prepare(`SELECT is_system FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`)
@@ -262,6 +334,11 @@ export function deletePlaylist(playlistId: number): void {
 }
 
 export function renamePlaylist(playlistId: number, newName: string): void {
+  const native = liveWrite<null>('renamePlaylist', () => ({ playlistId, newName }))
+  if (native.done) {
+    notifyChange()
+    return
+  }
   getDb()
     .prepare(`UPDATE ${TABLE_PLAYLISTS} SET name = ? WHERE playlist_id = ? AND is_system = 0`)
     .run(newName, playlistId)
@@ -270,6 +347,24 @@ export function renamePlaylist(playlistId: number, newName: string): void {
 
 export function addToPlaylist(playlistId: number, item: MusicItem): void {
   const atTop = getSettings().list.addToPlaylistPosition === 'top'
+  const native = liveWrite<{ added: boolean }>('addToPlaylist', () => ({
+    playlistId,
+    storageId: getMusicItemStorageId(item),
+    source: songSource(item),
+    item,
+    addedAt: Date.now(),
+    atTop
+  }))
+  if (native.done) {
+    if (native.value.added) {
+      if (playlistId === favoritesIdCache) {
+        favoriteKeys.add(songKey(item))
+        invalidateDailyRecommendations()
+      }
+      notifyChange()
+    }
+    return
+  }
   const d = getDb()
   const source = songSource(item)
   const storageId = getMusicItemStorageId(item)
@@ -315,6 +410,22 @@ export function addToPlaylistBatch(
 ): { added: number; skipped: number } {
   if (!items.length) return { added: 0, skipped: 0 }
   const atTop = getSettings().list.addToPlaylistPosition === 'top'
+  const native = liveWrite<{ added: number[] }>('addToPlaylistBatch', () => ({
+    playlistId,
+    songs: items.map((item) => {
+      const storageId = getMusicItemStorageId(item)
+      if (!Number.isSafeInteger(storageId) || typeof item.type !== 'string') {
+        throw new Error('歌单包含无法写入的歌曲标识')
+      }
+      return { storageId, source: item.type, item, collectionKey: songKey(item) }
+    }),
+    addedAt: Date.now(),
+    atTop
+  }))
+  if (native.done) {
+    const addedItems = native.value.added.map((index) => items[index])
+    return finishPlaylistBatch(playlistId, items.length, addedItems)
+  }
   const d = getDb()
   const addedItems = d.transaction(() => {
     if (!d.prepare(`SELECT 1 FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`).get(playlistId)) {
@@ -366,7 +477,12 @@ export async function addToPlaylistBatchAsync(
     throw new Error('无效歌单')
   }
   const atTop = getSettings().list.addToPlaylistPosition === 'top'
-  const added = await addLivePlaylistSongs(playlistId, items, Date.now(), atTop)
+  let added: MusicItem[] | null
+  try {
+    added = await addLivePlaylistSongs(playlistId, items, Date.now(), atTop)
+  } catch (error) {
+    throw translateLiveWriteError(error)
+  }
   return added === null
     ? addToPlaylistBatch(playlistId, items)
     : finishPlaylistBatch(playlistId, items.length, added)
@@ -388,6 +504,22 @@ function finishPlaylistBatch(
 }
 
 export function removeFromPlaylist(playlistId: number, item: MusicItem): void {
+  const native = liveWrite<{ removed: boolean }>('removeFromPlaylist', () => ({
+    playlistId,
+    storageId: getMusicItemStorageId(item),
+    source: songSource(item),
+    item
+  }))
+  if (native.done) {
+    if (native.value.removed) {
+      if (playlistId === favoritesIdCache) {
+        favoriteKeys.delete(songKey(item))
+        invalidateDailyRecommendations()
+      }
+      notifyChange()
+    }
+    return
+  }
   const db = getDb()
   const id = getMusicItemStorageId(item)
   assertSongStorageId(db, item, id)
@@ -420,6 +552,29 @@ export function replacePlaylistTrack(
     !replacement.type
   ) {
     throw new Error('无效的换源请求')
+  }
+
+  const native = liveWrite<PlaylistTrackReplacementResult>('replacePlaylistTrack', () => ({
+    playlistId,
+    oldId: getMusicItemStorageId(item),
+    oldSource: item.type,
+    oldItem: item,
+    newId: getMusicItemStorageId(replacement),
+    newSource: replacement.type,
+    newItem: replacement
+  }))
+  if (native.done) {
+    const result = native.value
+    if (result.status === 'replaced') {
+      if (playlistId === favoritesIdCache) {
+        favoriteKeys.delete(songKey(item))
+        favoriteKeys.add(songKey(replacement))
+        invalidateDailyRecommendations()
+      }
+      scheduleLibraryIndex(refreshLibraryRevision())
+      notifyChange()
+    }
+    return result
   }
 
   const db = getDb()
@@ -471,10 +626,26 @@ export function replacePlaylistTrack(
 }
 
 export function moveSongInPlaylist(playlistId: number, item: MusicItem, newPosition: number): void {
+  const native = liveWrite<null>('moveSongInPlaylist', () => ({
+    playlistId,
+    songId: getMusicItemStorageId(item),
+    source: songSource(item),
+    targetPos: normalizedPosition(newPosition),
+    item
+  }))
+  if (native.done) {
+    notifyChange()
+    return
+  }
   const id = getMusicItemStorageId(item)
   assertSongStorageId(getDb(), item, id)
   moveSongInPlaylistDirect(playlistId, id, songSource(item), newPosition)
   notifyChange()
+}
+
+/** SQLite `splice` coerces non-finite targets to the list head or tail. */
+function normalizedPosition(value: number): number {
+  return Number.isFinite(value) ? value : value > 0 ? Number.MAX_SAFE_INTEGER : 0
 }
 
 /**
@@ -523,6 +694,14 @@ export function sortPlaylistSongs(
     })
   }
 
+  const native = liveWrite<null>('applyPlaylistOrder', () => ({
+    playlistId,
+    entries: sorted.map((m) => ({ id: getMusicItemStorageId(m), source: songSource(m) }))
+  }))
+  if (native.done) {
+    notifyChange()
+    return
+  }
   const d = getDb()
   const upd = d.prepare(
     `UPDATE ${TABLE_PLAYLIST_SONGS} SET position = ? WHERE playlist_id = ? AND song_id = ? AND source = ?`
@@ -544,7 +723,13 @@ export async function replacePlaylistSongs(playlistId: number, items: MusicItem[
   }
   await runLibraryWrite(async () => {
     const now = Date.now()
-    if (!(await replaceLivePlaylistSongs(playlistId, items, now))) {
+    let replaced: boolean
+    try {
+      replaced = await replaceLivePlaylistSongs(playlistId, items, now)
+    } catch (error) {
+      throw translateLiveWriteError(error)
+    }
+    if (!replaced) {
       replacePlaylistSongsFallback(playlistId, items, now)
     }
     if (playlistId === favoritesIdCache) {
@@ -785,6 +970,11 @@ export function getPlaylistByRemoteId(
 }
 
 export function setAutoRefresh(playlistId: number, enabled: boolean): void {
+  const native = liveWrite<null>('setAutoRefresh', () => ({ playlistId, enabled }))
+  if (native.done) {
+    notifyChange()
+    return
+  }
   getDb()
     .prepare(`UPDATE ${TABLE_PLAYLISTS} SET auto_refresh = ? WHERE playlist_id = ?`)
     .run(enabled ? 1 : 0, playlistId)
@@ -793,12 +983,29 @@ export function setAutoRefresh(playlistId: number, enabled: boolean): void {
 
 /** 刷新已存歌曲信息（音质/封面刷新后回写）。 */
 export function updateSongInfo(item: MusicItem): void {
+  const native = liveWrite<null>('upsertSong', () => ({
+    storageId: getMusicItemStorageId(item),
+    source: songSource(item),
+    item
+  }))
+  if (native.done) return
   upsertSong(item)
 }
 
 /** 批量回写补全结果，单次事务只广播一次，避免 500 首任务反复刷新曲库。 */
 export function updateSongInfos(items: MusicItem[]): void {
   if (!items.length) return
+  const native = liveWrite<null>('upsertSongs', () => ({
+    songs: items.map((item) => ({
+      storageId: getMusicItemStorageId(item),
+      source: songSource(item),
+      item
+    }))
+  }))
+  if (native.done) {
+    notifyChange()
+    return
+  }
   const tx = getDb().transaction(() => {
     for (const item of items) upsertSong(item)
   })
@@ -813,6 +1020,19 @@ export function migrateLocalSongPath(item: MusicItem, filePath: string): MusicIt
   const d = getDb()
   const oldId = item.id
   const newId = next.id
+  const native = liveWrite<null>('migrateLocalSongPath', () => ({
+    oldId,
+    newId,
+    storageId: getMusicItemStorageId(next),
+    source: next.type,
+    item: next
+  }))
+  if (native.done) {
+    refreshRedirectCache()
+    refreshFavoritesCache()
+    notifyChange()
+    return next
+  }
   if (oldId === newId) {
     upsertSong(next)
     notifyChange()
@@ -864,6 +1084,8 @@ function refreshFavoritesCache(): void {
 // ===== 同步/备份用直写方法（无副作用广播，供 LX 同步与备份恢复批量调用） =====
 
 export function createPlaylistDirect(name: string, createdAt: number): number {
+  const native = liveWrite<{ id: number }>('createPlaylistDirect', () => ({ name, createdAt }))
+  if (native.done) return native.value.id
   const info = getDb()
     .prepare(
       `INSERT INTO ${TABLE_PLAYLISTS} (name, created_at, is_system, sort_order)
@@ -874,12 +1096,7 @@ export function createPlaylistDirect(name: string, createdAt: number): number {
   return Number(info.lastInsertRowid)
 }
 
-export function addToPlaylistDirect(
-  playlistId: number,
-  songJson: string,
-  addedAt: number,
-  position: number
-): boolean {
+function parseDirectSong(songJson: string): { item: MusicItem; json: string } | null {
   let item: MusicItem
   try {
     const parsed = JSON.parse(songJson) as unknown
@@ -889,12 +1106,33 @@ export function addToPlaylistDirect(
       !Number.isFinite((parsed as MusicItem).id) ||
       typeof (parsed as MusicItem).type !== 'string'
     ) {
-      return false
+      return null
     }
     item = parsed as MusicItem
   } catch {
-    return false
+    return null
   }
+  return { item, json: JSON.stringify(item) }
+}
+
+export function addToPlaylistDirect(
+  playlistId: number,
+  songJson: string,
+  addedAt: number,
+  position: number
+): boolean {
+  const parsed = parseDirectSong(songJson)
+  if (!parsed) return false
+  const native = liveWrite<{ inserted: boolean }>('addToPlaylistDirect', () => ({
+    playlistId,
+    songJson: parsed.json,
+    storageId: getMusicItemStorageId(parsed.item),
+    source: parsed.item.type,
+    addedAt,
+    position: Math.trunc(position)
+  }))
+  if (native.done) return native.value.inserted
+  const item = parsed.item
 
   const db = getDb()
   return db.transaction(() => {
@@ -911,6 +1149,16 @@ export function addToPlaylistDirect(
 
 /** 追加到尾部，返回是否实际新增。 */
 export function appendSongDirect(playlistId: number, songJson: string, addedAt: number): boolean {
+  const parsed = parseDirectSong(songJson)
+  if (!parsed) return false
+  const native = liveWrite<{ inserted: boolean }>('appendSongDirect', () => ({
+    playlistId,
+    songJson: parsed.json,
+    storageId: getMusicItemStorageId(parsed.item),
+    source: parsed.item.type,
+    addedAt
+  }))
+  if (native.done) return native.value.inserted
   const row = getDb()
     .prepare(
       `SELECT COALESCE(MAX(position) + 1, 0) AS n FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`
@@ -920,6 +1168,12 @@ export function appendSongDirect(playlistId: number, songJson: string, addedAt: 
 }
 
 export function removeFromPlaylistDirect(playlistId: number, songId: number, source: string): void {
+  const native = liveWrite<null>('removeFromPlaylistDirect', () => ({
+    playlistId,
+    songId,
+    source
+  }))
+  if (native.done) return
   getDb()
     .prepare(
       `DELETE FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ? AND song_id = ? AND source = ?`
@@ -928,16 +1182,22 @@ export function removeFromPlaylistDirect(playlistId: number, songId: number, sou
 }
 
 export function clearPlaylistDirect(playlistId: number): void {
+  const native = liveWrite<null>('clearPlaylistDirect', () => ({ playlistId }))
+  if (native.done) return
   getDb().prepare(`DELETE FROM ${TABLE_PLAYLIST_SONGS} WHERE playlist_id = ?`).run(playlistId)
 }
 
 export function renamePlaylistDirect(playlistId: number, newName: string): void {
+  const native = liveWrite<null>('renamePlaylistDirect', () => ({ playlistId, newName }))
+  if (native.done) return
   getDb()
     .prepare(`UPDATE ${TABLE_PLAYLISTS} SET name = ? WHERE playlist_id = ? AND is_system = 0`)
     .run(newName, playlistId)
 }
 
 export function deletePlaylistDirect(playlistId: number): void {
+  const native = liveWrite<{ deleted: boolean }>('deletePlaylistDirect', () => ({ playlistId }))
+  if (native.done) return
   const d = getDb()
   const row = d
     .prepare(`SELECT is_system FROM ${TABLE_PLAYLISTS} WHERE playlist_id = ?`)
@@ -953,6 +1213,13 @@ export function moveSongInPlaylistDirect(
   source: string,
   targetPos: number
 ): void {
+  const native = liveWrite<null>('moveSongInPlaylistDirect', () => ({
+    playlistId,
+    songId,
+    source,
+    targetPos: normalizedPosition(targetPos)
+  }))
+  if (native.done) return
   const d = getDb()
   const entries = d
     .prepare(
@@ -980,6 +1247,11 @@ export function reorderPlaylistDirect(
   playlistId: number,
   ordered: { id: number; source: string }[]
 ): void {
+  const native = liveWrite<{ changed: boolean }>('reorderPlaylistDirect', () => ({
+    playlistId,
+    ordered: ordered.map((entry) => ({ id: entry.id, source: entry.source }))
+  }))
+  if (native.done) return
   const d = getDb()
   const entries = d
     .prepare(
@@ -1010,6 +1282,11 @@ export function reorderPlaylistDirect(
 
 /** 头部插入前，把歌单内全部歌曲 position += delta。 */
 export function shiftPositionsDirect(playlistId: number, delta: number): void {
+  const native = liveWrite<null>('shiftPositionsDirect', () => ({
+    playlistId,
+    delta: Math.trunc(delta)
+  }))
+  if (native.done) return
   if (delta === 0) return
   getDb()
     .prepare(`UPDATE ${TABLE_PLAYLIST_SONGS} SET position = position + ? WHERE playlist_id = ?`)
@@ -1021,6 +1298,12 @@ export function setRemoteIdDirect(
   remoteSource: string,
   remoteId: string
 ): void {
+  const native = liveWrite<null>('setRemoteIdDirect', () => ({
+    playlistId,
+    remoteSource,
+    remoteId
+  }))
+  if (native.done) return
   getDb()
     .prepare(`UPDATE ${TABLE_PLAYLISTS} SET remote_source = ?, remote_id = ? WHERE playlist_id = ?`)
     .run(remoteSource, remoteId, playlistId)
@@ -1067,6 +1350,19 @@ function storageKey(item: MusicItem): string {
 }
 
 export function setRedirect(source: MusicItem, target: MusicItem): void {
+  const native = liveWrite<null>('setRedirect', () => ({
+    sourceId: getMusicItemStorageId(source),
+    sourceType: source.type,
+    sourceItem: source,
+    targetJson: JSON.stringify(target),
+    createdAt: Date.now()
+  }))
+  if (native.done) {
+    redirectCache.set(storageKey(source), target)
+    refreshFavoritesCache()
+    notifyChange()
+    return
+  }
   const id = getMusicItemStorageId(source)
   const db = getDb()
   assertSongStorageId(db, source, id)
@@ -1082,6 +1378,18 @@ export function setRedirect(source: MusicItem, target: MusicItem): void {
 }
 
 export function clearRedirect(item: MusicItem): void {
+  const native = liveWrite<null>('clearRedirect', () => ({
+    sourceId: getMusicItemStorageId(item),
+    sourceType: item.type,
+    item
+  }))
+  if (native.done) {
+    if (redirectCache.delete(storageKey(item))) {
+      refreshFavoritesCache()
+      notifyChange()
+    }
+    return
+  }
   const db = getDb()
   const id = getMusicItemStorageId(item)
   assertSongStorageId(db, item, id)

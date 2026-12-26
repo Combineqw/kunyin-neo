@@ -24,11 +24,17 @@ type NativeBinding = {
   audioCencSessionClose?(sessionId: string): boolean
   lxSourceInspect?(script: string): Promise<string>
   prepareLibraryIndex?(path: string): Promise<number[]>
+  snapshotLiveLibraryIndex?(sourcePath: string, destPath: string): Promise<number[]>
   readLibraryPage?(path: string, playlist: number, query: string, limit: number, offset: number, id?: number, source?: string): Promise<string>
   readRecentPlayHistory?(path: string, beforeId: number | null, limit: number): Promise<string>
   readLiveLibraryPlaylists?(path: string): Promise<string>
   replaceLivePlaylistSongs?(path: string, playlist: number, songsJson: string, addedAt: number): Promise<void>
   addLivePlaylistSongs?(path: string, playlist: number, songsJson: string, addedAt: number, atTop: boolean): Promise<number[]>
+  executeLiveLibraryWrite?(path: string, sessionId: number | null, op: string, argsJson: string): string
+  beginLiveLibraryWrite?(path: string): number
+  commitLiveLibraryWrite?(sessionId: number): boolean
+  rollbackLiveLibraryWrite?(sessionId: number): boolean
+  closeLiveLibraryConnections?(): void
   readLiveLibrarySongKeys?(path: string, playlist: number): Promise<string>
   readLiveLibrarySongs?(path: string, playlist: number, limit?: number, offset?: number): Promise<string>
   readLiveLibraryPage?(
@@ -81,6 +87,12 @@ type NativeBinding = {
     requestedFps?: number | null,
     displayRefreshHz?: number | null
   ): string
+  uiMiuixTokens?(requestJson: string): string
+  lyricRulesStripMeta?(rulesJson: string, lrc: string, dropCredits: boolean): string
+  lyricRulesCleanAnnotation?(rulesJson: string, text: string): string
+  lyricRulesStripPlaceholders?(rulesJson: string, text: string): string
+  lyricRulesDefaultJson?(): string
+  lyricRulesInspect?(rulesJson: string): string
   nativeAudioStartFile?(path: string): string
   nativeAudioPlay?(): string
   nativeAudioPause?(): string
@@ -202,6 +214,23 @@ type NativeBinding = {
   audioDecryptQmc2File?(path: string, ekey: string): boolean
   syncNormalizeBaseUrl?(url: string): string
   syncValidateSession?(sessionJson: string): string
+  syncSongFromJson?(inputJson: string): string
+  syncSongToJson?(inputJson: string): string
+  syncDeriveAesKey?(password: string): string
+  syncAesEncrypt?(plain: string, keyB64: string): string
+  syncAesDecrypt?(cipherB64: string, keyB64: string): string
+  syncMd5OfListData?(jsonText: string): string
+  syncCompressMsg?(msg: string): string
+  syncDecompressMsg?(msg: string): string
+  syncDecompressGzipBytes?(data: Uint8Array): string
+  syncIsGzipBytes?(data: Uint8Array): boolean
+  syncBuildListData?(inputJson: string): string
+  syncPlanListData?(inputJson: string): string
+  syncPlanSyncAction?(inputJson: string): string
+  syncRpcBuildRequest?(method: string, seq: number, argsJson: string): string
+  syncRpcClassifyIncoming?(text: string): string
+  syncRpcEncodeReplyOk?(name: string, resultJson: string): string
+  syncRpcEncodeReplyError?(name: string, err: string): string
   providerParseQqTrack?(itemJson: string): string
   providerParseWyTrack?(itemJson: string): string
   providerParseKgTrack?(itemJson: string): string
@@ -277,6 +306,18 @@ type NativeBinding = {
   downloadSniffAudioExtension?(filePath: string): string | null
   downloadParseFlacQualityTag?(filePath: string): string | null
   downloadNormalizeTitle?(title: string): string
+  downloadSanitizeName?(name: string): string
+  downloadBuildAlbumSubDir?(inputJson: string): string
+  downloadResolveAlbumAudioSummary?(tasksJson: string): string
+  downloadSanitizeDiscFolder?(inputJson: string): string
+  downloadRequiresAudioInspection?(style: string, customTemplate?: string | null): boolean
+  downloadBuildTrackFileName?(inputJson: string): string
+  downloadExtForQuality?(qualityId: string, source: string, optionsJson: string): string
+  downloadPlanQueueSchedule?(inputJson: string): string
+  downloadPlanTaskTransition?(status: string, action: string): string
+  downloadPlanLoadTasks?(tasksJson: string): string
+  downloadPlanSegmentRanges?(inputJson: string): string
+  downloadShouldTrySegmented?(inputJson: string): boolean
   downloadSelectAlternativeCandidate?(targetTitle: string, candidatesJson: string): string | null
 }
 
@@ -528,18 +569,29 @@ function dirnameOfImportMeta(url: string): string {
   return cut > 0 ? path.slice(0, cut) : path
 }
 
-export function getNativeLibraryIndex(): Required<Pick<NativeBinding, 'prepareLibraryIndex' | 'readLibraryPage'>> | null {
+export function getNativeLibraryIndex():
+  | (Required<Pick<NativeBinding, 'prepareLibraryIndex' | 'readLibraryPage'>> &
+      Pick<NativeBinding, 'snapshotLiveLibraryIndex'>)
+  | null {
   const binding = loadBinding()
   if (!binding?.prepareLibraryIndex || !binding.readLibraryPage) return null
-  return { prepareLibraryIndex: binding.prepareLibraryIndex, readLibraryPage: binding.readLibraryPage }
+  return {
+    prepareLibraryIndex: binding.prepareLibraryIndex,
+    readLibraryPage: binding.readLibraryPage,
+    snapshotLiveLibraryIndex: binding.snapshotLiveLibraryIndex
+  }
 }
 
 export function getNativePlayHistory():
-  | Required<Pick<NativeBinding, 'readRecentPlayHistory'>>
+  | (Required<Pick<NativeBinding, 'readRecentPlayHistory'>> &
+      Pick<NativeBinding, 'executeLiveLibraryWrite'>)
   | null {
   const binding = loadBinding()
   if (typeof binding?.readRecentPlayHistory !== 'function') return null
-  return { readRecentPlayHistory: binding.readRecentPlayHistory }
+  return {
+    readRecentPlayHistory: binding.readRecentPlayHistory,
+    executeLiveLibraryWrite: binding.executeLiveLibraryWrite
+  }
 }
 
 export async function nativeParseQsTrackBatch<T extends object>(rows: unknown[]): Promise<T[] | null> {
@@ -703,6 +755,10 @@ export function getNativeLiveLibrary():
       | 'readLiveLibraryPage'
       | 'replaceLivePlaylistSongs'
       | 'addLivePlaylistSongs'
+      | 'executeLiveLibraryWrite'
+      | 'beginLiveLibraryWrite'
+      | 'commitLiveLibraryWrite'
+      | 'rollbackLiveLibraryWrite'
     >
   | null {
   return loadBinding()
@@ -935,6 +991,68 @@ export type NativeThemeMotionProfile = {
     durationMs: number
     delayMs: number
   }>
+}
+
+/** Rust Miuix design tokens; returns null when the native module predates `uiMiuixTokens`. */
+export function nativeUiMiuixTokens(requestJson: string): string | null {
+  try {
+    const call = loadBinding()?.uiMiuixTokens
+    if (typeof call !== 'function') return null
+    const raw = call(requestJson)
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesStripMeta(rulesJson: string, lrc: string, dropCredits: boolean): string | null {
+  try {
+    const call = loadBinding()?.lyricRulesStripMeta
+    if (typeof call !== 'function') return null
+    return call(rulesJson, lrc, dropCredits) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesCleanAnnotation(rulesJson: string, text: string): string | null {
+  try {
+    const call = loadBinding()?.lyricRulesCleanAnnotation
+    if (typeof call !== 'function') return null
+    return call(rulesJson, text) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesStripPlaceholders(rulesJson: string, text: string): string | null {
+  try {
+    const call = loadBinding()?.lyricRulesStripPlaceholders
+    if (typeof call !== 'function') return null
+    return call(rulesJson, text) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesInspect(rulesJson: string): string | null {
+  try {
+    const call = loadBinding()?.lyricRulesInspect
+    if (typeof call !== 'function') return null
+    return call(rulesJson) ?? null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesDefaultJson(): string | null {
+  try {
+    const call = loadBinding()?.lyricRulesDefaultJson
+    if (typeof call !== 'function') return null
+    return call() ?? null
+  } catch {
+    return null
+  }
 }
 
 export function nativeThemeMotionProfile(
@@ -2751,4 +2869,130 @@ export function nativeDownloadSelectAlternativeCandidate<T extends { title: stri
   const target = nativeDownloadNormalizeTitle(targetTitle)
   if (!target) return null
   return candidates.find((c) => nativeDownloadNormalizeTitle(c.title) === target) ?? null
+}
+
+// LX sync codec/crypto/list-plan/RPC wrappers (MR-04). Missing export -> null;
+// errors thrown by Rust propagate so callers keep legacy error semantics.
+
+function invokeNativeSync1(
+  name: 'syncSongFromJson' | 'syncSongToJson' | 'syncDecompressMsg' | 'syncBuildListData' | 'syncPlanListData' | 'syncPlanSyncAction',
+  arg: string
+): string | null {
+  const call = loadBinding()?.[name]
+  return typeof call === 'function' ? (call as (a: string) => string)(arg) : null
+}
+
+export function nativeSyncSongFromJson(inputJson: string): string | null {
+  return invokeNativeSync1('syncSongFromJson', inputJson)
+}
+export function nativeSyncSongToJson(inputJson: string): string | null {
+  return invokeNativeSync1('syncSongToJson', inputJson)
+}
+export function nativeSyncDeriveAesKey(password: string): string | null {
+  const call = loadBinding()?.syncDeriveAesKey
+  return typeof call === 'function' ? call(password) : null
+}
+export function nativeSyncAesEncrypt(plain: string, keyB64: string): string | null {
+  const call = loadBinding()?.syncAesEncrypt
+  return typeof call === 'function' ? call(plain, keyB64) : null
+}
+export function nativeSyncAesDecrypt(cipherB64: string, keyB64: string): string | null {
+  const call = loadBinding()?.syncAesDecrypt
+  return typeof call === 'function' ? call(cipherB64, keyB64) : null
+}
+export function nativeSyncMd5OfListData(jsonText: string): string | null {
+  const call = loadBinding()?.syncMd5OfListData
+  return typeof call === 'function' ? call(jsonText) : null
+}
+export function nativeSyncCompressMsg(msg: string): string | null {
+  const call = loadBinding()?.syncCompressMsg
+  return typeof call === 'function' ? call(msg) : null
+}
+export function nativeSyncDecompressMsg(msg: string): string | null {
+  return invokeNativeSync1('syncDecompressMsg', msg)
+}
+export function nativeSyncDecompressGzipBytes(data: Uint8Array): string | null {
+  const call = loadBinding()?.syncDecompressGzipBytes
+  return typeof call === 'function' ? call(data) : null
+}
+export function nativeSyncIsGzipBytes(data: Uint8Array): boolean | null {
+  const call = loadBinding()?.syncIsGzipBytes
+  return typeof call === 'function' ? call(data) : null
+}
+export function nativeSyncBuildListData(inputJson: string): string | null {
+  return invokeNativeSync1('syncBuildListData', inputJson)
+}
+export function nativeSyncPlanListData(inputJson: string): string | null {
+  return invokeNativeSync1('syncPlanListData', inputJson)
+}
+export function nativeSyncPlanSyncAction(inputJson: string): string | null {
+  return invokeNativeSync1('syncPlanSyncAction', inputJson)
+}
+export function nativeSyncRpcBuildRequest(method: string, seq: number, argsJson: string): string | null {
+  const call = loadBinding()?.syncRpcBuildRequest
+  return typeof call === 'function' ? call(method, seq, argsJson) : null
+}
+export function nativeSyncRpcClassifyIncoming(text: string): string | null {
+  const call = loadBinding()?.syncRpcClassifyIncoming
+  return typeof call === 'function' ? call(text) : null
+}
+export function nativeSyncRpcEncodeReplyOk(name: string, resultJson: string): string | null {
+  const call = loadBinding()?.syncRpcEncodeReplyOk
+  return typeof call === 'function' ? call(name, resultJson) : null
+}
+export function nativeSyncRpcEncodeReplyError(name: string, err: string): string | null {
+  const call = loadBinding()?.syncRpcEncodeReplyError
+  return typeof call === 'function' ? call(name, err) : null
+}
+
+// Download naming/album-folder/queue/segment planning wrappers (MR-05).
+function invokeDownloadString(name: keyof NativeBinding, args: unknown[]): string | null {
+  const fn = loadBinding()?.[name]
+  if (typeof fn !== 'function') return null
+  return (fn as (...a: unknown[]) => string)(...args)
+}
+export function nativeDownloadSanitizeName(name: string): string | null {
+  return invokeDownloadString('downloadSanitizeName', [name])
+}
+export function nativeDownloadBuildAlbumSubDir(inputJson: string): string | null {
+  return invokeDownloadString('downloadBuildAlbumSubDir', [inputJson])
+}
+export function nativeDownloadResolveAlbumAudioSummary(tasksJson: string): string | null {
+  return invokeDownloadString('downloadResolveAlbumAudioSummary', [tasksJson])
+}
+export function nativeDownloadSanitizeDiscFolder(inputJson: string): string | null {
+  return invokeDownloadString('downloadSanitizeDiscFolder', [inputJson])
+}
+export function nativeDownloadRequiresAudioInspection(
+  style: string,
+  customTemplate?: string | null
+): boolean | null {
+  const call = loadBinding()?.downloadRequiresAudioInspection
+  return typeof call === 'function' ? call(style, customTemplate) : null
+}
+export function nativeDownloadBuildTrackFileName(inputJson: string): string | null {
+  return invokeDownloadString('downloadBuildTrackFileName', [inputJson])
+}
+export function nativeDownloadExtForQuality(
+  qualityId: string,
+  source: string,
+  optionsJson: string
+): string | null {
+  return invokeDownloadString('downloadExtForQuality', [qualityId, source, optionsJson])
+}
+export function nativeDownloadPlanQueueSchedule(inputJson: string): string | null {
+  return invokeDownloadString('downloadPlanQueueSchedule', [inputJson])
+}
+export function nativeDownloadPlanTaskTransition(status: string, action: string): string | null {
+  return invokeDownloadString('downloadPlanTaskTransition', [status, action])
+}
+export function nativeDownloadPlanLoadTasks(tasksJson: string): string | null {
+  return invokeDownloadString('downloadPlanLoadTasks', [tasksJson])
+}
+export function nativeDownloadPlanSegmentRanges(inputJson: string): string | null {
+  return invokeDownloadString('downloadPlanSegmentRanges', [inputJson])
+}
+export function nativeDownloadShouldTrySegmented(inputJson: string): boolean | null {
+  const call = loadBinding()?.downloadShouldTrySegmented
+  return typeof call === 'function' ? call(inputJson) : null
 }

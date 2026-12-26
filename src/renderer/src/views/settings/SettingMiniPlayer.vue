@@ -3,8 +3,9 @@ import { computed, onDeactivated, onUnmounted, ref } from 'vue'
 import { storeToRefs } from 'pinia'
 import { DEFAULT_SETTINGS, type AppSettings } from '@common'
 import BaseBtn from '../../components/BaseBtn.vue'
-import BaseCheckbox from '../../components/BaseCheckbox.vue'
 import BaseSelect from '../../components/BaseSelect.vue'
+import MxSlider from '../../components/miuix/MxSlider.vue'
+import MxSwitch from '../../components/miuix/MxSwitch.vue'
 import { useSettingsStore } from '../../stores/settings'
 
 const store = useSettingsStore()
@@ -36,15 +37,9 @@ function setAurora(value: string | number): void {
   if (mode) void update({ miniPlayerAurora: mode.id })
 }
 
-function setNumber(
-  key: 'miniPlayerRadius',
-  event: Event,
-  min: number,
-  max: number
-): void {
-  const raw = Number((event.target as HTMLInputElement).value)
-  const value = Math.round(Math.max(min, Math.min(max, Number.isFinite(raw) ? raw : min)))
-  void update({ [key]: value } as Partial<AppSettings['player']>)
+function setRadius(value: number): void {
+  const radius = Math.round(Math.max(0, Math.min(24, Number.isFinite(value) ? value : 0)))
+  void update({ miniPlayerRadius: radius })
 }
 
 function previewOpacity(event: Event): void {
@@ -114,7 +109,7 @@ onUnmounted(clearPreview)
   <dd class="master-card">
     <div class="master-row">
       <div>
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_enabled"
           :model-value="settings.player.miniPlayerEnabled"
           label="显示迷你播放器"
@@ -132,7 +127,7 @@ onUnmounted(clearPreview)
     <h3 id="mini_player_window">窗口行为</h3>
     <div class="option-grid">
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_always_top"
           :model-value="settings.player.miniPlayerAlwaysOnTop"
           label="窗口置顶"
@@ -141,7 +136,7 @@ onUnmounted(clearPreview)
         <small>始终悬浮在普通窗口上方（自动刷新置顶，防止被其他程序抢占）。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_taskbar"
           :model-value="settings.player.miniPlayerShowTaskbar"
           label="在任务栏显示"
@@ -150,7 +145,7 @@ onUnmounted(clearPreview)
         <small>把迷你播放器作为独立窗口显示在任务栏与 Alt+Tab 中。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_locked"
           :model-value="settings.player.miniPlayerLocked"
           label="锁定并允许点击穿透"
@@ -159,7 +154,7 @@ onUnmounted(clearPreview)
         <small>锁定后鼠标可穿透到下方窗口，迷你窗上的按钮暂不可点。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_fullscreen_hide"
           :model-value="settings.player.miniPlayerFullscreenHide"
           label="主窗口全屏时隐藏"
@@ -168,7 +163,7 @@ onUnmounted(clearPreview)
         <small>进入/退出主窗口全屏或播放页全屏时自动隐藏/恢复。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_hover_fade"
           :model-value="settings.player.miniPlayerHoverFade"
           label="鼠标划过时淡出"
@@ -177,7 +172,7 @@ onUnmounted(clearPreview)
         <small>鼠标移出后淡化，避免挡住下方内容；移入即恢复不透明。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_pause_fade"
           :model-value="settings.player.miniPlayerPauseFade"
           label="暂停时淡出"
@@ -218,14 +213,14 @@ onUnmounted(clearPreview)
     </label>
     <label class="opacity-row">
       <span>窗口圆角 <b>{{ settings.player.miniPlayerRadius }} px</b></span>
-      <input
+      <MxSlider
         id="setting_mini_player_radius"
-        type="range"
-        min="0"
-        max="24"
-        step="1"
-        :value="settings.player.miniPlayerRadius"
-        @input="setNumber('miniPlayerRadius', $event, 0, 24)"
+        :model-value="settings.player.miniPlayerRadius"
+        :min="0"
+        :max="24"
+        :step="1"
+        aria-label="窗口圆角"
+        @change="setRadius($event)"
       />
     </label>
     <p v-if="error" role="status">{{ error }}</p>
@@ -235,7 +230,7 @@ onUnmounted(clearPreview)
     <h3 id="mini_player_controls">小窗控件</h3>
     <div class="option-grid">
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_progress"
           :model-value="settings.player.miniPlayerShowProgress"
           label="显示进度条"
@@ -244,7 +239,7 @@ onUnmounted(clearPreview)
         <small>底部细进度条，拖动松手即跳转。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_lyric"
           :model-value="settings.player.miniPlayerShowLyric"
           label="显示当前歌词"
@@ -253,7 +248,7 @@ onUnmounted(clearPreview)
         <small>用一行当前歌词替换歌手名，无歌词时仍显示歌手。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_play_mode"
           :model-value="settings.player.miniPlayerShowPlayMode"
           label="显示播放模式按钮"
@@ -262,7 +257,7 @@ onUnmounted(clearPreview)
         <small>点击在列表循环 / 单曲循环 / 随机 / 心动之间切换。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_favorite"
           :model-value="settings.player.miniPlayerShowFavorite"
           label="显示收藏按钮"
@@ -271,7 +266,7 @@ onUnmounted(clearPreview)
         <small>与主窗口共用同一份喜欢列表。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_volume"
           :model-value="settings.player.miniPlayerShowVolume"
           label="显示音量按钮"
@@ -280,7 +275,7 @@ onUnmounted(clearPreview)
         <small>悬停展开音量滑块，点击图标静音。</small>
       </div>
       <div class="option-item">
-        <BaseCheckbox
+        <MxSwitch
           id="setting_mini_player_show_open_main"
           :model-value="settings.player.miniPlayerShowOpenMain"
           label="显示回到主窗口按钮"
@@ -317,7 +312,7 @@ onUnmounted(clearPreview)
 }
 .master-row p,
 .reset-row p {
-  margin: 5px 0 0 25px;
+  margin: 6px 0 0 0;
   color: var(--color-font-label);
   font-size: 10px;
   line-height: 1.45;
@@ -342,16 +337,16 @@ onUnmounted(clearPreview)
 }
 .option-item {
   min-width: 0;
-  padding: 7px 9px;
-  border-radius: 8px;
-  transition: none;
+  padding: 9px 11px;
+  border-radius: 12px;
+  transition: background-color 160ms ease;
 }
 .option-item:hover {
   background: var(--color-primary-background);
 }
 .option-item small {
   display: block;
-  margin: 1px 0 0 25px;
+  margin: 5px 0 0 0;
   color: var(--color-font-label);
   font-size: 9px;
   line-height: 1.35;
@@ -376,5 +371,15 @@ onUnmounted(clearPreview)
 .opacity-row input {
   width: 100%;
   accent-color: var(--color-primary);
+}
+
+/* 让 MxSwitch 自带的文字标签与开关中线对齐，避免紧贴 */
+:deep(.mx-switch-label) {
+  margin-left: 2px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+:deep(.mx-slider) {
+  max-width: 100%;
 }
 </style>

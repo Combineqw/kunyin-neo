@@ -19,6 +19,8 @@ import {
   type LibraryScanProgress,
   type QQQRStatusEvent,
   type SyncStatusSnapshot,
+  type AppStatusUpdatedEvent,
+  type LyricRulesSnapshot,
   type UpdaterEvent,
   type WindowApi
 } from '@common'
@@ -378,7 +380,8 @@ const api: WindowApi = {
         reducedMotion,
         requestedFps,
         displayRefreshHz
-      )
+      ),
+    miuixTokens: (request) => ipcRenderer.invoke(IpcChannels.THEME_MIUIX_TOKENS, toPlain(request))
   },
   irs: {
     importProfile: () => ipcRenderer.invoke(IpcChannels.IRS_IMPORT_FILE)
@@ -474,14 +477,43 @@ const api: WindowApi = {
     pickOpen: (filters) => ipcRenderer.invoke(IpcChannels.BACKUP_PICK_OPEN, filters)
   },
   updater: {
-    check: () => ipcRenderer.invoke(IpcChannels.UPDATER_CHECK),
+    getState: () => ipcRenderer.invoke(IpcChannels.UPDATER_GET_STATE),
+    check: (opts) => ipcRenderer.invoke(IpcChannels.UPDATER_CHECK, opts),
     download: () => ipcRenderer.invoke(IpcChannels.UPDATER_DOWNLOAD),
+    cancelDownload: () => ipcRenderer.invoke(IpcChannels.UPDATER_CANCEL_DOWNLOAD),
     install: () => ipcRenderer.invoke(IpcChannels.UPDATER_INSTALL),
+    openUrl: (url) => ipcRenderer.invoke(IpcChannels.UPDATER_OPEN_URL, url),
     onEvent: (cb) => {
       const listener = (_e: Electron.IpcRendererEvent, evt: UpdaterEvent): void => cb(evt)
       ipcRenderer.on(IpcChannels.UPDATER_EVENT, listener)
       return () => {
         ipcRenderer.off(IpcChannels.UPDATER_EVENT, listener)
+      }
+    }
+  },
+  appStatus: {
+    get: () => ipcRenderer.invoke(IpcChannels.APP_STATUS_GET),
+    refresh: () => ipcRenderer.invoke(IpcChannels.APP_STATUS_REFRESH),
+    dismiss: (noticeId) => ipcRenderer.invoke(IpcChannels.APP_STATUS_DISMISS, noticeId),
+    openUrl: (url) => ipcRenderer.invoke(IpcChannels.APP_STATUS_OPEN_URL, url),
+    onUpdated: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, evt: AppStatusUpdatedEvent): void => cb(evt)
+      ipcRenderer.on(IpcChannels.APP_STATUS_UPDATED, listener)
+      return () => {
+        ipcRenderer.off(IpcChannels.APP_STATUS_UPDATED, listener)
+      }
+    }
+  },
+  lyricRules: {
+    get: () => ipcRenderer.invoke(IpcChannels.LYRIC_RULES_GET),
+    refresh: () => ipcRenderer.invoke(IpcChannels.LYRIC_RULES_REFRESH),
+    compute: (op, rulesJson, text, dropCredits) =>
+      ipcRenderer.invoke(IpcChannels.LYRIC_RULES_COMPUTE, op, rulesJson, text, dropCredits === true),
+    onUpdated: (cb) => {
+      const listener = (_e: Electron.IpcRendererEvent, snap: LyricRulesSnapshot): void => cb(snap)
+      ipcRenderer.on(IpcChannels.LYRIC_RULES_UPDATED, listener)
+      return () => {
+        ipcRenderer.off(IpcChannels.LYRIC_RULES_UPDATED, listener)
       }
     }
   }

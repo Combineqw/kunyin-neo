@@ -1,8 +1,14 @@
-//! Host-neutral helpers for the LX Music remote-sync session boundary.
-//!
-//! The network client remains owned by each host (Electron currently owns the
-//! HTTP/WebSocket and crypto stack).  These helpers keep the small, pure input
-//! contract shared with the Tauri shell and the N-API adapter.
+//! Host-neutral helpers for the LX Music remote-sync session, codec, crypto,
+//! list-merge planning and RPC framing. Network sockets and HTTP stay host-owned.
+
+pub mod codec;
+pub mod crypto;
+pub mod js;
+pub mod list;
+pub mod rpc;
+
+#[cfg(test)]
+mod parity_tests;
 
 use serde::{Deserialize, Serialize};
 

@@ -21,7 +21,6 @@ import { getMainWindow } from '../../windows/main'
 import { handle } from '../../ipc/helpers'
 import { applySettingsChanged } from '../../ipc/handlers/settings'
 import { getSettings, updateSettings } from '../../store/settings'
-import { getDb } from '../../store/db'
 import * as store from '../../store/library'
 import { runLibraryWrite } from '../../store/library-write-queue'
 import { songFromJson } from '../sync/codec'
@@ -235,7 +234,7 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
   if (options.restorePlaylists) {
     const favPid = store.getFavoritesPlaylistId()
     const trialId = store.getTrialPlaylistId()
-    getDb().transaction(() => {
+    store.runLibraryBatch(() => {
       const favorites = new Set(store.queryPlaylistSongs(favPid).map(getMusicItemCollectionKey))
       for (const entry of root.favorites ?? []) {
         const item = safeParse(entry.song_json)
@@ -278,7 +277,7 @@ export function restoreBackup(filePath: string, options: RestoreOptions): Restor
           }
         }
       }
-    })()
+    })
     store.refreshAfterRestore()
   }
 
@@ -406,7 +405,7 @@ export function importLx(filePath: string): LxImportResult | null {
   const trialId = store.getTrialPlaylistId()
   const favoritesId = store.getFavoritesPlaylistId()
 
-  getDb().transaction(() => {
+  store.runLibraryBatch(() => {
     for (const pl of lists) {
       if (pl.systemKind === 'trial') {
         const pid = trialId
@@ -467,7 +466,7 @@ export function importLx(filePath: string): LxImportResult | null {
         })
       }
     }
-  })()
+  })
   store.refreshAfterRestore()
 
   return result

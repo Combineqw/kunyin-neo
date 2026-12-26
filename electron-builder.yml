@@ -195,13 +195,13 @@ linux:
 appImage:
   artifactName: ${name}-${version}.${ext}
 npmRebuild: false
-# 自动更新：electron-updater 从 GitHub Releases 拉取 latest*.yml
-# 发布时由 CI（.github/workflows/release.yml）以 --publish always 上传安装包与更新元数据。
+# 桌面版更新：自研更新器直接读取 GitHub Releases（kunyin-release 的 desktop-updates 分支索引 / releases API）；
+# 这里仅决定构建产物元数据与 app-update.yml，渠道与上游 v1.1.3 起一致（tag 前缀 desktop-v）。
 publish:
   provider: github
-  owner: ikunshare
-  repo: kunyin-desktop
-  # 直接发布为正式 Release（默认是 draft，draft 不会被 autoUpdater 检索到）
+  owner: Combineqw
+  repo: kunyin-neo
+  tagNamePrefix: desktop-v
   releaseType: release
 electronDownload:
   mirror: https://npmmirror.com/mirrors/electron/

@@ -158,15 +158,13 @@ check('the kugou lyric chain loads only the t2cn dictionary', () => {
   assert.ok(!/from 'opencc-js'/.test(kgLyric), '整包 entry 会连带 1.18 MB 的 full.js 与 cn2t 词典');
 });
 
-check('electron-updater never loads on the cold start path', () => {
-  const staticImports = updater.split('\n').filter((line) => /^\s*import\b/.test(line) && line.includes("'electron-updater'"));
-  for (const line of staticImports) {
-    assert.match(line, /^\s*import\s+type\b/, 'electron-updater 只能保留类型 import（运行期不加载），实际：' + line.trim());
-  }
-  assert.ok(/async function loadUpdater\(/.test(updater), '必须有按需加载入口 loadUpdater()');
-  assert.ok(/import\('electron-updater'\)/.test(updater), 'loadUpdater() 内部必须用动态 import 拉包');
-  assert.ok(/STARTUP_UPDATE_CHECK_DELAY_MS/.test(updater), '启动静默检查必须延后到首帧之后');
-  assert.ok(!/const \{ autoUpdater \} = electronUpdater/.test(updater), '模块顶层不得解构 autoUpdater，否则 import 时机等同静态引入');
+check('updater never loads electron-updater on the cold start path', () => {
+  // R-02 起桌面版更新改为自研 GitHub Releases 更新器（kunyin-release），不再依赖 electron-updater：
+  // 任何运行期 import（静态或动态）都不该再出现；启动检查仍需延迟到主窗口加载完。
+  const runtimeImports = updater.split('\n').filter((line) => /\bfrom\s+['"]electron-updater['"]|\brequire\(\s*['"]electron-updater['"]|\bimport\(\s*['"]electron-updater['"]/.test(line));
+  assert.equal(runtimeImports.length, 0, '更新器不得再加载 electron-updater，实际：' + runtimeImports.join(' | ').trim());
+  assert.ok(/STARTUP_CHECK_DELAY_MS/.test(updater), '启动静默检查必须延后（有延迟常量）');
+  assert.ok(/did-finish-load/.test(updater), '启动静默检查必须挂在主窗口 did-finish-load 之后');
 });
 
 if (process.env.M92_NEGATIVE_CONTROL_CHILD === '1') {
@@ -290,11 +288,11 @@ runNegativeControl(
   {
     'src/main/modules/updater/index.ts': (source) =>
       source.replace(
-        "import type { AppUpdater } from 'electron-updater'",
-        "import electronUpdater from 'electron-updater'\nimport type { AppUpdater } from 'electron-updater'"
+        "import { app, shell } from 'electron'",
+        "import electronUpdater from 'electron-updater'\nimport { app, shell } from 'electron'"
       )
   },
-  /FAIL electron-updater never loads on the cold start path/
+  /FAIL updater never loads electron-updater on the cold start path/
 );
 
 runNegativeControl(

@@ -14,6 +14,8 @@ import { registerMiniPlayerModule } from './mini-player/window'
 import { registerSyncModule } from './sync'
 import { registerBackupHandlers } from './backup'
 import { registerUpdaterModule } from './updater'
+import { registerAppStatusModule } from './app-status'
+import { registerLyricRulesModule } from './lyric-rules'
 
 /**
  * 注册依赖主进程常驻生命周期的功能模块。
@@ -27,4 +29,6 @@ export function registerModules(): void {
   registerSyncModule()
   registerBackupHandlers()
   registerUpdaterModule()
+  registerAppStatusModule()
+  registerLyricRulesModule()
 }

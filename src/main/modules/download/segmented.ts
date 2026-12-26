@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path'
 import { onAbortSignal, throwIfAborted } from '../../net/abortable'
 import { withBulkSlot } from '../../net/bulkSlots'
 import { parseContentRange, strongEtag } from '../../net/contentRange'
+import { callNativeDownloadRaw } from './dispatch.js'
 
 const SEGMENT_BYTES = 1024 * 1024
 const CONNECTIONS = 4
@@ -163,7 +164,26 @@ export async function trySegmentedDownload(opts: SegmentedDownloadOptions): Prom
     const probe = runRange(0, SEGMENT_BYTES - 1)
     await Promise.race([layoutReady, probe])
     let next = SEGMENT_BYTES
+    // 剩余分段区间优先由 Rust 统一规划（与首段 [0, SEGMENT_BYTES-1] 衔接），缺导出时退回游标递增。
+    const nativeRangesRaw = callNativeDownloadRaw(
+      'nativeDownloadPlanSegmentRanges',
+      JSON.stringify({ totalBytes: total, segmentBytes: SEGMENT_BYTES })
+    )
+    let plannedTail: Array<[number, number]> | null = null
+    if (typeof nativeRangesRaw === 'string') {
+      const parsed = JSON.parse(nativeRangesRaw) as { ranges: Array<[number, number]> }
+      plannedTail = parsed.ranges.slice(1)
+    }
+    let tailIndex = 0
     const worker = async (): Promise<void> => {
+      if (plannedTail) {
+        while (tailIndex < plannedTail.length) {
+          const range = plannedTail[tailIndex++]
+          if (!range) break
+          await runRange(range[0], range[1])
+        }
+        return
+      }
       while (next < total) {
         const start = next
         next += SEGMENT_BYTES

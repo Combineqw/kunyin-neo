@@ -9,6 +9,7 @@
  */
 import type { KgLyricCandidate, Lyric, MusicItem, MusicSource } from './music'
 import type { CustomSourceSelection, CustomSourceState, CustomSourceValidation } from './customSource'
+import type { MiuixTokens, MiuixTokensRequest } from './miuix'
 import type { KunyinAccount, KunyinKeyResult, KunyinScan } from './kunyin'
 import type {
   AlbumInfoResult,
@@ -268,6 +269,7 @@ export const IpcChannels = {
   THEME_IMPORT_FILE: 'theme:importFile',
   THEME_EXPORT_FILE: 'theme:exportFile',
   THEME_MOTION_PROFILE: 'theme:motionProfile',
+  THEME_MIUIX_TOKENS: 'theme:miuixTokens',
   IRS_IMPORT_FILE: 'irs:importFile',
   SHELL_OPEN_PATH: 'shell:openPath',
 
@@ -299,11 +301,27 @@ export const IpcChannels = {
   BACKUP_PICK_SAVE: 'backup:pickSave', // 选保存路径（返回路径或 null）
   BACKUP_PICK_OPEN: 'backup:pickOpen', // 选打开文件（返回路径或 null）
 
-  // 自动更新
+  // 桌面版更新（GitHub Releases）
+  UPDATER_GET_STATE: 'updater:getState',
   UPDATER_CHECK: 'updater:check',
   UPDATER_DOWNLOAD: 'updater:download',
+  UPDATER_CANCEL_DOWNLOAD: 'updater:cancelDownload',
   UPDATER_INSTALL: 'updater:install',
+  UPDATER_OPEN_URL: 'updater:openUrl',
   UPDATER_EVENT: 'updater:event', // 主 → 渲染 事件
+
+  // 应用公告 / 停用状态 / 节日免费模式（/app/getAppStatus，对齐上游 v1.1.3+）
+  APP_STATUS_GET: 'appStatus:get',
+  APP_STATUS_REFRESH: 'appStatus:refresh',
+  APP_STATUS_DISMISS: 'appStatus:dismiss',
+  APP_STATUS_OPEN_URL: 'appStatus:openUrl',
+  APP_STATUS_UPDATED: 'appStatus:updated', // 主 → 渲染 事件
+
+  // 歌词净化规则（/app/lyricRules，对齐上游 v1.1.3+）
+  LYRIC_RULES_GET: 'lyricRules:get',
+  LYRIC_RULES_REFRESH: 'lyricRules:refresh',
+  LYRIC_RULES_UPDATED: 'lyricRules:updated', // 主 → 全部渲染窗口 事件
+  LYRIC_RULES_COMPUTE: 'lyricRules:compute', // 渲染 → 主：交给 Rust 执行行清洗（stripMeta/cleanAnnotation/stripPlaceholders）
 
   // 插件商店
   PLUGIN_STORE_LIST: 'pluginStore:list',
@@ -516,14 +534,101 @@ export interface LxImportResult {
   songsSkipped: number
 }
 
-/** 自动更新事件（主 → 渲染） */
+/** 桌面版更新状态（GitHub Releases 更新器） */
+export type UpdaterStatus =
+  | 'idle'
+  | 'checking'
+  | 'available'
+  | 'not-available'
+  | 'downloading'
+  | 'downloaded'
+  | 'error'
+
+/** 已发现的正式版更新（大小与 SHA-256 来自发布资产，下载后必须核对一致） */
+export interface UpdaterInfo {
+  version: string
+  logs: string
+  releaseUrl: string
+  downUrl: string
+  fileName: string
+  size: number
+  sha256: string
+}
+
+/** 更新器完整快照（UPDATER_GET_STATE 与事件共用的字段口径） */
+export interface UpdaterState {
+  status: UpdaterStatus
+  info: UpdaterInfo | null
+  percent: number
+  downloadedBytes: number
+  totalBytes: number
+  filePath: string
+  error: string
+}
+
+/** 更新事件（主 → 渲染） */
 export type UpdaterEvent =
-  | { type: 'checking' }
-  | { type: 'available'; version: string; notes: string }
-  | { type: 'not-available' }
-  | { type: 'progress'; percent: number }
-  | { type: 'downloaded'; version: string }
-  | { type: 'error'; message: string }
+  | { type: 'checking'; silent?: boolean }
+  | { type: 'available'; info: UpdaterInfo; silent?: boolean }
+  | { type: 'not-available'; silent?: boolean }
+  | { type: 'progress'; percent: number; downloadedBytes: number; totalBytes: number }
+  | { type: 'downloaded'; info: UpdaterInfo; filePath: string }
+  | { type: 'cancelled'; info: UpdaterInfo | null }
+  | { type: 'error'; message: string; silent?: boolean }
+
+/** 应用公告（/app/getAppStatus 的 data.notice；content 支持简单 Markdown） */
+export interface AppStatusNotice {
+  content: string
+  uri: string
+  buttonText: string
+}
+
+/** 节日限时免费模式（/app/getAppStatus 的 data.free_mode；active 为真时生效） */
+export interface AppFreeMode {
+  active: boolean
+  title: string
+  description: string
+  startAt: string
+  endAt: string
+}
+
+/** 应用运行状态（公告 / 停用 / 免费模式） */
+export interface AppStatus {
+  banned: boolean
+  banMessage: string
+  notice: AppStatusNotice | null
+  noticeId: string
+  freeMode: AppFreeMode
+  fetchedAt: number
+}
+
+export interface AppStatusSnapshot {
+  status: AppStatus
+  dismissedNoticeId: string
+}
+
+export interface AppStatusUpdatedEvent extends AppStatusSnapshot {
+  autoShow: boolean
+  silent: boolean
+}
+
+/** /app/lyricRules 规则文档（data）：clean / creator / text 三段；结构校验在 Rust 与解析层完成 */
+export interface LyricRulesDocument {
+  clean: Record<string, unknown>
+  creator: Record<string, unknown>
+  text: Record<string, unknown>
+}
+
+/** 歌词净化规则快照（主进程缓存 + 广播共用） */
+export interface LyricRulesSnapshot {
+  hash: string
+  version: number
+  updatedAt: number
+  rules: LyricRulesDocument | null
+}
+
+/** 渲染层向 Rust 请求的歌词清洗操作（与 N-API lyricRulesStripMeta/CleanAnnotation/StripPlaceholders 对应） */
+export type LyricRulesComputeOp = 'stripMeta' | 'cleanAnnotation' | 'stripPlaceholders'
 
 /** 支持登录的平台 key */
 export type AccountProvider = 'qq' | 'wy' | 'kg'
@@ -1024,6 +1129,8 @@ export interface WindowApi {
       requestedFps?: number | null,
       displayRefreshHz?: number | null
     ): Promise<ThemeMotionProfile | null>
+    /** Resolve Miuix-style design tokens (palette, metrics, spring motion) in the Rust core. */
+    miuixTokens(request: MiuixTokensRequest): Promise<MiuixTokens | null>
   }
 
   /** IRS 脉冲响应文件 */
@@ -1126,11 +1233,36 @@ export interface WindowApi {
     onChange(cb: (state: CustomSourceState) => void): Unsubscribe
   }
 
-  /** 自动更新 */
+  /** 桌面版更新（GitHub Releases） */
   updater: {
-    check(): Promise<void>
+    getState(): Promise<UpdaterState>
+    check(opts?: { silent?: boolean }): Promise<void>
     download(): Promise<void>
+    cancelDownload(): Promise<void>
     install(): Promise<void>
+    openUrl(url: string): Promise<void>
     onEvent(cb: (e: UpdaterEvent) => void): Unsubscribe
+  }
+
+  /** 应用公告 / 停用状态 / 节日免费模式 */
+  appStatus: {
+    get(): Promise<AppStatusSnapshot>
+    refresh(): Promise<AppStatusSnapshot>
+    dismiss(noticeId: string): Promise<void>
+    openUrl(url: string): Promise<void>
+    onUpdated(cb: (e: AppStatusUpdatedEvent) => void): Unsubscribe
+  }
+
+  /** 歌词净化规则（/app/lyricRules）：规则计算在 Rust core（lyric_rules），渲染层只取快照与调用 compute */
+  lyricRules: {
+    get(): Promise<LyricRulesSnapshot>
+    refresh(): Promise<LyricRulesSnapshot>
+    compute(
+      op: LyricRulesComputeOp,
+      rulesJson: string,
+      text: string,
+      dropCredits?: boolean
+    ): Promise<string | null>
+    onUpdated(cb: (snap: LyricRulesSnapshot) => void): Unsubscribe
   }
 }

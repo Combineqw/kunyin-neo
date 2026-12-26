@@ -3,9 +3,11 @@
 pub mod download;
 pub mod error;
 pub mod joox;
+pub mod lyric_rules;
 pub mod lyrics;
 pub mod matcher;
 pub mod metadata;
+pub mod miuix;
 pub mod network;
 pub mod provider;
 pub mod qs;

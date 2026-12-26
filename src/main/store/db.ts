@@ -13,6 +13,7 @@
 import Database from 'better-sqlite3'
 import { appDataPath } from '../core/paths'
 import { migrateZeroIdKugouSong } from './song-storage'
+import * as nativeRuntime from '../native/bridge-runtime.js'
 
 // —— 表名 / 列名（对齐 Android MusicDatabase 常量）——
 export const TABLE_SONGS = 'songs'
@@ -175,6 +176,14 @@ export function getDb(): Database.Database {
 
 /** 关闭数据库（app 退出时调用）。 */
 export function closeDb(): void {
+  // Drop pooled Rust writers first so Windows releases the WAL/SHM handles.
+  try {
+    const closeNative = (nativeRuntime as { nativeCloseLiveLibraryConnections?: () => boolean })
+      .nativeCloseLiveLibraryConnections
+    if (typeof closeNative === 'function') closeNative()
+  } catch {
+    // Never block shutdown on the native hook.
+  }
   if (db) {
     db.close()
     db = null

@@ -228,7 +228,7 @@ pub fn read_live_library_page(
     })
 }
 
-fn library_error(error: aurora_library::LibraryError) -> napi::Error {
+pub(crate) fn library_error(error: aurora_library::LibraryError) -> napi::Error {
     napi::Error::from_reason(error.to_string())
 }
 
@@ -315,5 +315,43 @@ pub fn add_live_playlist_songs(
         songs_json,
         added_at,
         at_top,
+    })
+}
+
+/// Copy the live WAL database and build the search index into the snapshot in one worker task.
+pub struct SnapshotLiveLibraryIndex {
+    source: String,
+    destination: String,
+}
+
+impl Task for SnapshotLiveLibraryIndex {
+    type Output = (i64, i64, i64);
+    type JsValue = Vec<i64>;
+
+    fn compute(&mut self) -> napi::Result<Self::Output> {
+        aurora_library::snapshot_live_library_index(&self.source, &self.destination)
+            .map_err(library_error)
+    }
+
+    fn resolve(
+        &mut self,
+        _env: Env,
+        (raw, indexed, matched): Self::Output,
+    ) -> napi::Result<Self::JsValue> {
+        Ok(vec![raw, indexed, matched])
+    }
+}
+
+#[napi(
+    js_name = "snapshotLiveLibraryIndex",
+    ts_return_type = "Promise<number[]>"
+)]
+pub fn snapshot_live_library_index(
+    source_path: String,
+    dest_path: String,
+) -> AsyncTask<SnapshotLiveLibraryIndex> {
+    AsyncTask::new(SnapshotLiveLibraryIndex {
+        source: source_path,
+        destination: dest_path,
     })
 }

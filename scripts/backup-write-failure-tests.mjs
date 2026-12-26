@@ -17,6 +17,7 @@ const expectedModules = [
   'src/main/store/library-write-queue.ts',
   'src/common/domain/themeFile.ts'
 ].map((name) => resolve(root, name))
+expectedModules.push(resolve(root, 'src/main/modules/sync/codec-legacy.ts'))
 const loadedModules = new Set()
 const handlers = new Map()
 const routes = []

@@ -9,6 +9,7 @@ import { useSettingsStore } from './stores/settings'
 import { useLibraryStore } from './stores/library'
 import { useDownloadStore } from './stores/download'
 import { usePlayerStore } from './stores/player'
+import { useAppStatusStore } from './stores/appStatus'
 import { useMediaSession } from './composables/useMediaSession'
 import { useDesktopLyricBridge } from './window-bridges/useDesktopLyricBridge'
 import { useMiniPlayerBridge } from './window-bridges/useMiniPlayerBridge'
@@ -16,8 +17,10 @@ import { usePopupAnimation } from './composables/usePopupAnimation'
 import { useCoverMotion } from './composables/useCoverMotion'
 import { useApi } from './composables/useApi'
 import { currentBackgroundImageUrl } from './theme/apply'
+import { startMiuixEnvironmentSync } from './theme/miuix'
 import MvPlayer from './components/MvPlayer.vue'
 import ScanProgressIsland from './components/ScanProgressIsland.vue'
+import AppStatusDialog from './components/AppStatusDialog.vue'
 
 const api = useApi()
 const router = useRouter()
@@ -25,7 +28,9 @@ const settings = useSettingsStore()
 const library = useLibraryStore()
 const download = useDownloadStore()
 const player = usePlayerStore()
+const appStatus = useAppStatusStore()
 const unsubs: (() => void)[] = []
+let stopMiuixSync: (() => void) | null = null
 const WINDOW_INACTIVE_CLASS = 'window-inactive'
 const browseRoute = shallowRef<RouteLocationNormalizedLoaded>()
 const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -159,6 +164,13 @@ onMounted(() => {
   void library.refresh()
   void download.refresh()
   unsubs.push(library.subscribe(), download.subscribe())
+  // 应用公告 / 停用状态 / 节日免费模式：先取一次快照（按需弹公告），再订阅主进程的更新广播
+  void appStatus.sync()
+  unsubs.push(appStatus.subscribe())
+  // Miuix 令牌：Rust 计算调色/度量/弹簧动效并注入 --mx-* 变量；主题或减少动效变化时自动重算
+  stopMiuixSync = startMiuixEnvironmentSync(
+    () => !settings.settings.behavior.showAnimation || reducedMotion.matches
+  )
 
   // 恢复上次播放的歌曲/队列/进度（异步解析直链 + seek，不阻塞窗口显示）
   void initializePlayback().catch((cause) => {
@@ -176,6 +188,8 @@ onUnmounted(() => {
   reducedMotion.removeEventListener('change', stopCoverMotion)
   document.documentElement.classList.remove(WINDOW_INACTIVE_CLASS, 'window-hidden')
   unsubs.forEach((u) => u())
+  stopMiuixSync?.()
+  stopMiuixSync = null
 })
 </script>
 
@@ -186,6 +200,7 @@ onUnmounted(() => {
   <RouterView v-if="$route.name === 'player'" />
   <MvPlayer />
   <ScanProgressIsland />
+  <AppStatusDialog />
 </template>
 
 <style>

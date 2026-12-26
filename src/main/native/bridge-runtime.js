@@ -200,6 +200,76 @@ export function nativeAudioBackendCapabilities() {
   }
 }
 
+function loadLyricRulesBinding() {
+  return loadBinding()
+}
+
+export function nativeLyricRulesStripMeta(rulesJson, lrc, dropCredits) {
+  try {
+    const call = loadLyricRulesBinding()?.lyricRulesStripMeta
+    if (typeof call !== 'function') return null
+    const raw = call(String(rulesJson ?? ''), String(lrc ?? ''), dropCredits === true)
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesCleanAnnotation(rulesJson, text) {
+  try {
+    const call = loadLyricRulesBinding()?.lyricRulesCleanAnnotation
+    if (typeof call !== 'function') return null
+    const raw = call(String(rulesJson ?? ''), String(text ?? ''))
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesStripPlaceholders(rulesJson, text) {
+  try {
+    const call = loadLyricRulesBinding()?.lyricRulesStripPlaceholders
+    if (typeof call !== 'function') return null
+    const raw = call(String(rulesJson ?? ''), String(text ?? ''))
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesDefaultJson() {
+  try {
+    const call = loadLyricRulesBinding()?.lyricRulesDefaultJson
+    if (typeof call !== 'function') return null
+    const raw = call()
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeLyricRulesInspect(rulesJson) {
+  try {
+    const call = loadLyricRulesBinding()?.lyricRulesInspect
+    if (typeof call !== 'function') return null
+    const raw = call(String(rulesJson ?? ''))
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
+export function nativeUiMiuixTokens(requestJson) {
+  try {
+    const call = loadBinding()?.uiMiuixTokens
+    if (typeof call !== 'function') return null
+    const raw = call(String(requestJson ?? '{}'))
+    return typeof raw === 'string' ? raw : null
+  } catch {
+    return null
+  }
+}
+
 export function nativeThemeMotionProfile(themeId, reducedMotion, requestedFps, displayRefreshHz) {
   try {
     const call = loadBinding()?.themeMotionProfile
@@ -1409,4 +1479,221 @@ export function nativeDownloadSelectAlternativeCandidate(targetTitle, candidates
   const target = nativeDownloadNormalizeTitle(targetTitle)
   if (!target) return null
   return candidates.find((c) => nativeDownloadNormalizeTitle(c.title) === target) ?? null
+}
+
+// Local-library write commands (MR-03). Missing exports return null/false so the
+// store keeps its better-sqlite3 fallback; command errors propagate to the caller.
+export function nativeExecuteLiveLibraryWrite(path, sessionId, op, argsJson) {
+  const call = loadBinding()?.executeLiveLibraryWrite
+  if (typeof call !== 'function') return null
+  return call(path, sessionId, op, argsJson)
+}
+
+export function nativeBeginLiveLibraryWrite(path) {
+  const call = loadBinding()?.beginLiveLibraryWrite
+  if (typeof call !== 'function') return null
+  return call(path)
+}
+
+export function nativeCommitLiveLibraryWrite(sessionId) {
+  const call = loadBinding()?.commitLiveLibraryWrite
+  if (typeof call !== 'function') return false
+  return call(sessionId) !== false
+}
+
+export function nativeRollbackLiveLibraryWrite(sessionId) {
+  const call = loadBinding()?.rollbackLiveLibraryWrite
+  if (typeof call !== 'function') return false
+  return call(sessionId) !== false
+}
+
+export function nativeCloseLiveLibraryConnections() {
+  const call = loadBinding()?.closeLiveLibraryConnections
+  if (typeof call !== 'function') return false
+  call()
+  return true
+}
+
+export async function nativeSnapshotLiveLibraryIndex(sourcePath, destPath) {
+  const call = loadBinding()?.snapshotLiveLibraryIndex
+  if (typeof call !== 'function') return null
+  return await call(sourcePath, destPath)
+}
+
+// LX sync codec/crypto/list-plan/RPC (MR-04). Missing exports return null/false so
+// callers keep the TypeScript fallback; errors thrown by Rust propagate unchanged.
+export function nativeSyncSongFromJson(inputJson) {
+  const call = loadBinding()?.syncSongFromJson
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeSyncSongToJson(inputJson) {
+  const call = loadBinding()?.syncSongToJson
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeSyncDeriveAesKey(password) {
+  const call = loadBinding()?.syncDeriveAesKey
+  if (typeof call !== 'function') return null
+  return call(password)
+}
+
+export function nativeSyncAesEncrypt(plain, keyB64) {
+  const call = loadBinding()?.syncAesEncrypt
+  if (typeof call !== 'function') return null
+  return call(plain, keyB64)
+}
+
+export function nativeSyncAesDecrypt(cipherB64, keyB64) {
+  const call = loadBinding()?.syncAesDecrypt
+  if (typeof call !== 'function') return null
+  return call(cipherB64, keyB64)
+}
+
+export function nativeSyncMd5OfListData(jsonText) {
+  const call = loadBinding()?.syncMd5OfListData
+  if (typeof call !== 'function') return null
+  return call(jsonText)
+}
+
+export function nativeSyncCompressMsg(msg) {
+  const call = loadBinding()?.syncCompressMsg
+  if (typeof call !== 'function') return null
+  return call(msg)
+}
+
+export function nativeSyncDecompressMsg(msg) {
+  const call = loadBinding()?.syncDecompressMsg
+  if (typeof call !== 'function') return null
+  return call(msg)
+}
+
+export function nativeSyncDecompressGzipBytes(data) {
+  const call = loadBinding()?.syncDecompressGzipBytes
+  if (typeof call !== 'function') return null
+  return call(data)
+}
+
+export function nativeSyncIsGzipBytes(data) {
+  const call = loadBinding()?.syncIsGzipBytes
+  if (typeof call !== 'function') return null
+  return call(data)
+}
+
+export function nativeSyncBuildListData(inputJson) {
+  const call = loadBinding()?.syncBuildListData
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeSyncPlanListData(inputJson) {
+  const call = loadBinding()?.syncPlanListData
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeSyncPlanSyncAction(inputJson) {
+  const call = loadBinding()?.syncPlanSyncAction
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeSyncRpcBuildRequest(method, seq, argsJson) {
+  const call = loadBinding()?.syncRpcBuildRequest
+  if (typeof call !== 'function') return null
+  return call(method, seq, argsJson)
+}
+
+export function nativeSyncRpcClassifyIncoming(text) {
+  const call = loadBinding()?.syncRpcClassifyIncoming
+  if (typeof call !== 'function') return null
+  return call(text)
+}
+
+export function nativeSyncRpcEncodeReplyOk(name, resultJson) {
+  const call = loadBinding()?.syncRpcEncodeReplyOk
+  if (typeof call !== 'function') return null
+  return call(name, resultJson)
+}
+
+export function nativeSyncRpcEncodeReplyError(name, err) {
+  const call = loadBinding()?.syncRpcEncodeReplyError
+  if (typeof call !== 'function') return null
+  return call(name, err)
+}
+
+// Download naming/album-folder/queue/segment planning (MR-05). Missing exports
+// return null so callers fall back to the TS implementations; Rust errors throw.
+export function nativeDownloadSanitizeName(name) {
+  const call = loadBinding()?.downloadSanitizeName
+  if (typeof call !== 'function') return null
+  return call(name)
+}
+
+export function nativeDownloadBuildAlbumSubDir(inputJson) {
+  const call = loadBinding()?.downloadBuildAlbumSubDir
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeDownloadResolveAlbumAudioSummary(tasksJson) {
+  const call = loadBinding()?.downloadResolveAlbumAudioSummary
+  if (typeof call !== 'function') return null
+  return call(tasksJson)
+}
+
+export function nativeDownloadSanitizeDiscFolder(inputJson) {
+  const call = loadBinding()?.downloadSanitizeDiscFolder
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeDownloadRequiresAudioInspection(style, customTemplate) {
+  const call = loadBinding()?.downloadRequiresAudioInspection
+  if (typeof call !== 'function') return null
+  return call(style, customTemplate ?? null)
+}
+
+export function nativeDownloadBuildTrackFileName(inputJson) {
+  const call = loadBinding()?.downloadBuildTrackFileName
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeDownloadExtForQuality(qualityId, source, optionsJson) {
+  const call = loadBinding()?.downloadExtForQuality
+  if (typeof call !== 'function') return null
+  return call(qualityId, source, optionsJson)
+}
+
+export function nativeDownloadPlanQueueSchedule(inputJson) {
+  const call = loadBinding()?.downloadPlanQueueSchedule
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeDownloadPlanTaskTransition(status, action) {
+  const call = loadBinding()?.downloadPlanTaskTransition
+  if (typeof call !== 'function') return null
+  return call(status, action)
+}
+
+export function nativeDownloadPlanLoadTasks(tasksJson) {
+  const call = loadBinding()?.downloadPlanLoadTasks
+  if (typeof call !== 'function') return null
+  return call(tasksJson)
+}
+
+export function nativeDownloadPlanSegmentRanges(inputJson) {
+  const call = loadBinding()?.downloadPlanSegmentRanges
+  if (typeof call !== 'function') return null
+  return call(inputJson)
+}
+
+export function nativeDownloadShouldTrySegmented(inputJson) {
+  const call = loadBinding()?.downloadShouldTrySegmented
+  if (typeof call !== 'function') return null
+  return call(inputJson)
 }

@@ -9,6 +9,7 @@ import QualityDialog from '../components/QualityDialog.vue'
 import { usePlayerStore } from '../stores/player'
 import { useLibraryStore } from '../stores/library'
 import { useLyricPlayer } from '../composables/useLyricPlayer'
+import { initLyricRulesSync, lyricRulesVersion } from '../composables/lyricRules'
 import { useApi } from '../composables/useApi'
 import { useSettingsStore } from '../stores/settings'
 import { coverUrl } from '../utils/cover'
@@ -335,13 +336,14 @@ async function loadLyric(): Promise<void> {
       await nextTick()
       if (token !== loadToken) return
       const roman = ly.chroma || ly.roma
-      hasLyric.value = lyric.loadLyric(
+      hasLyric.value = await lyric.loadLyric(
         original,
         ly.trans,
         roman,
         { name: plain.title, singer: plain.artist ? [plain.artist] : [] },
         ttml
       )
+      if (token !== loadToken) return
       hasTranslation.value =
         hasLyric.value && (hasLyricText(ly.trans) || lyric.hasTtmlTranslation.value)
       if (!hasLyric.value) return
@@ -393,6 +395,7 @@ const SEEK_DEBOUNCE_MS = 300
 let seekTimer = 0
 let pendingSeekMs: number | null = null
 let disposeLineClick: (() => void) | null = null
+let stopLyricRulesSync: (() => void) | null = null
 
 /** 真正落地一次跳转：音频先动，歌词引擎紧跟着重对齐。 */
 function applyLyricSeek(ms: number): void {
@@ -438,10 +441,13 @@ onMounted(() => {
   applyLyricFont()
   // 点击歌词行 → 跳到该行起始时间（引擎已把歌词偏移折回音频时钟）
   disposeLineClick = lyric.onLineClick(requestLyricSeek)
+  stopLyricRulesSync = initLyricRulesSync()
   loadLyric()
 })
 
 onUnmounted(() => {
+  stopLyricRulesSync?.()
+  stopLyricRulesSync = null
   unsubscribeFullscreen?.()
   window.removeEventListener('resize', syncPlayerFullscreen)
   disposeLineClick?.()
@@ -465,6 +471,11 @@ watch(
 
 // 切歌即重新拉取真实歌词
 watch(current, () => loadLyric())
+
+// 净化规则更新（/app/lyricRules 广播）后按新规则重解析当前歌词（对齐上游 lyricRulesVersion 监听）
+watch(lyricRulesVersion, () => {
+  if (current.value) void loadLyric()
+})
 
 watch(playing, (p) => {
   if (!hasLyric.value) return

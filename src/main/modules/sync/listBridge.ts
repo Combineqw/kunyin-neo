@@ -1,17 +1,19 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /**
- * 本地歌单 ↔ LX ListData 桥接 + RPC 处理（1:1 移植 Android sync/SyncListBridge.kt）。
+ * 本地歌单 ↔ LX ListData 桥接（MR-04：合并计划/差异/动作计算在 Rust，本文件只做快照与执行）。
  * 试听列表 ↔ defaultList，我的收藏 ↔ loveList，其它自建歌单 ↔ userList[*].list。
- * 只同步用户自建歌单（remoteSource 空）与已被 LX 关联的歌单（remoteSource=='lx'）。
+ *
+ * 原生计划不可用或 `KUNYIN_LEGACY_SYNC_JS=1` 时回退 `list-ops-legacy.js`。
  */
-import { getMusicItemKey, getZeroIdKugouHash, type MusicItem } from '@common'
-import { getMusicItemStorageId } from '../../store/song-storage'
+import type { MusicItem } from '@common'
 import { runLibraryWrite } from '../../store/library-write-queue'
 import * as store from '../../store/library'
 import { SyncProtocol } from './protocol'
 import { md5OfListData } from './crypto'
-import { songFromJson, songToJson } from './codec'
+import { songToJson } from './codec'
 import type { SyncRpc } from './rpc'
+import { callNativeSyncJson, shouldUseNativeSync } from './native-dispatch.js'
+import { runLegacyAction, runLegacyApply } from './list-ops-legacy.js'
 
 type Json = Record<string, any>
 
@@ -25,16 +27,30 @@ interface Playlist {
   remoteId?: string
 }
 
+interface PlannedOperation {
+  op: string
+  ref?: string
+  playlist?: number | string
+  name?: string
+  newName?: string
+  createdAt?: number
+  remoteSource?: string
+  remoteId?: string
+  songJson?: string
+  addedAt?: number
+  position?: number
+  songId?: number
+  source?: string
+  targetPos?: number
+  delta?: number
+  ordered?: { id: number; source: string }[]
+}
+
+const READY_WATCHDOG_MS = 15000
+
 function playlists(): Playlist[] {
   return store.getPlaylists() as unknown as Playlist[]
 }
-
-function isLxSyncable(p: Playlist): boolean {
-  return !p.isSystem && (p.remoteSource == null || p.remoteSource === 'lx')
-}
-
-/** 服务端迟迟不发握手结束通知时，最多等这么久就把攒下的本地变更推出去。 */
-const READY_WATCHDOG_MS = 15000
 
 export class SyncListBridge {
   private activeRpc: SyncRpc | null = null
@@ -90,10 +106,12 @@ export class SyncListBridge {
         if (!payload || typeof payload !== 'object') {
           throw new Error('list_sync_set_list_data: missing payload')
         }
-        this.applyListData(
-          payload as Json,
-          this.initialSyncActive ? this.shouldRemoveMissingOnListData() : true
-        )
+        const removeMissing = this.initialSyncActive
+          ? this.shouldRemoveMissingOnListData()
+          : true
+        if (!this.applyListDataNative(payload as Json, removeMissing)) {
+          runLegacyApply(this, payload, removeMissing)
+        }
         this.lastSyncedMd5 = md5OfListData(this.buildListData())
         return null
       })
@@ -123,11 +141,6 @@ export class SyncListBridge {
     this.startReadyWatchdog()
   }
 
-  /**
-   * 服务端不发 list_sync_finished / finished 时（旧版或异常实现），listReady 会永远为假，
-   * tryPushListData 每次都只是置 pendingLocalPush 就返回，本地改动无限期排队。
-   * 这里兜一个底：超时后按「握手已结束」处理，把攒下的变更推出去。
-   */
   private startReadyWatchdog(): void {
     if (this.readyWatchdogTimer) clearTimeout(this.readyWatchdogTimer)
     this.readyWatchdogTimer = setTimeout(() => {
@@ -173,7 +186,6 @@ export class SyncListBridge {
     this.pendingReadyForcePush = false
   }
 
-  /** 监听本地变更，去抖 1.5 秒后若 md5 变化则把 ListData 通过 list_data_overwrite 推给服务端。 */
   private startLocalChangeWatcher(): void {
     if (this.watchUnsub) this.watchUnsub()
     const onChange = (): void => {
@@ -207,9 +219,6 @@ export class SyncListBridge {
       }
     } catch {
       if (this.activeRpc !== rpc) return
-      // 只置 pendingLocalPush 是不够的：它唯一的消费点是 scheduleReadyFlush，
-      // 只在 listReady 由假转真那一次发生。listReady 已为真时再没人接，这次本地
-      // 变更就永久丢了，直到用户又改一次歌单。这里自己排一个带退避的重试。
       this.pendingLocalPush = true
       this.scheduleRetryPush()
     }
@@ -275,16 +284,16 @@ export class SyncListBridge {
   // ─── 本地 → 远端 ───
 
   private buildListData(): Json {
+    const native = this.buildListDataNative()
+    if (native) return native
     const pls = playlists()
     const trialPid = pls.find((p) => p.systemKind === 'trial')?.id ?? 0
     const favPid = pls.find((p) => p.systemKind === 'favorites')?.id ?? 0
-
     const defaultList = trialPid > 0 ? this.songsAsLx(store.queryPlaylistSongs(trialPid)) : []
     const loveList = favPid > 0 ? this.songsAsLx(store.queryPlaylistSongs(favPid)) : []
-
     const userList: Json[] = []
     for (const pl of pls) {
-      if (!isLxSyncable(pl)) continue
+      if (!this.isLxSyncable(pl)) continue
       let id = pl.remoteId
       if (!id) {
         id = `local_${pl.id}`
@@ -297,8 +306,33 @@ export class SyncListBridge {
         locationUpdateTime: pl.createdAt
       })
     }
-
     return { defaultList, loveList, userList }
+  }
+
+  private buildListDataNative(): Json | null {
+    if (!shouldUseNativeSync()) return null
+    const pls = playlists()
+    const songsByPlaylist: Record<string, MusicItem[]> = {}
+    for (const pl of pls) {
+      songsByPlaylist[String(pl.id)] = store.queryPlaylistSongs(pl.id)
+    }
+    const raw = callNativeSyncJson(
+      'nativeSyncBuildListData',
+      JSON.stringify({ playlists: pls, songsByPlaylist })
+    )
+    if (raw == null) return null
+    const parsed = JSON.parse(raw) as {
+      data: Json
+      remoteAssignments?: { playlistId: number; remoteSource: string; remoteId: string }[]
+    }
+    for (const assignment of parsed.remoteAssignments ?? []) {
+      store.setRemoteIdDirect(
+        assignment.playlistId,
+        assignment.remoteSource,
+        assignment.remoteId
+      )
+    }
+    return parsed.data
   }
 
   private songsAsLx(items: MusicItem[]): Json[] {
@@ -310,379 +344,173 @@ export class SyncListBridge {
     return arr
   }
 
-  // ─── 远端 → 本地 ───
+  // ─── 远端 → 本地（Rust 计划 + 原语执行；失败时抛错以保留同步基线） ───
 
-  private applyListData(payload: Json, removeMissing: boolean): void {
-    const def: Json[] = Array.isArray(payload.defaultList) ? payload.defaultList : []
-    const love: Json[] = Array.isArray(payload.loveList) ? payload.loveList : []
-    const user: Json[] = Array.isArray(payload.userList) ? payload.userList : []
-
-    const trialPid = store.getTrialPlaylistId()
-    if (trialPid > 0) this.replacePlaylist(trialPid, def, removeMissing)
-    const favPid = store.getFavoritesPlaylistId()
-    if (favPid > 0) this.replacePlaylist(favPid, love, removeMissing)
-
-    const now = Date.now()
-    const byRemoteId = new Map<string, number>()
-    const byName = new Map<string, number>()
-    for (const p of playlists()) {
-      if (p.remoteSource === 'lx' && !p.isSystem && p.remoteId) byRemoteId.set(p.remoteId, p.id)
-      if (isLxSyncable(p)) byName.set(p.name, p.id)
-    }
-
-    for (const el of user) {
-      if (!el || typeof el !== 'object') continue
-      const remoteId = typeof el.id === 'string' ? el.id : undefined
-      const name = typeof el.name === 'string' ? el.name : undefined
-      if (!name) continue
-      const songsEl: Json[] = Array.isArray(el.list) ? el.list : []
-      let pid = (remoteId ? byRemoteId.get(remoteId) : undefined) ?? byName.get(name)
-      if (pid == null) {
-        pid = store.createPlaylistDirect(name, now)
-        if (remoteId) {
-          store.setRemoteIdDirect(pid, 'lx', remoteId)
-          byRemoteId.set(remoteId, pid)
-        }
-        byName.set(name, pid)
-      }
-      if (pid <= 0) continue
-      if (remoteId && byRemoteId.get(remoteId) !== pid) {
-        store.setRemoteIdDirect(pid, 'lx', remoteId)
-        byRemoteId.set(remoteId, pid)
-      }
-      this.replacePlaylist(pid, songsEl, removeMissing)
-    }
-
+  private applyListDataNative(payload: Json, removeMissing: boolean): boolean {
+    if (!shouldUseNativeSync()) return false
+    const snapshot = this.collectSnapshot()
+    const raw = callNativeSyncJson(
+      'nativeSyncPlanListData',
+      JSON.stringify({
+        ...snapshot,
+        payload,
+        removeMissing,
+        now: Date.now()
+      })
+    )
+    if (raw == null) return false
+    const planned = JSON.parse(raw) as { ops: PlannedOperation[] }
+    this.executePlannedOps(planned.ops)
     store.refreshAfterRestore()
+    return true
+  }
+
+  private handleSyncAction(action: Json): void {
+    const kind = typeof action.action === 'string' ? action.action : null
+    if (!kind) return
+    if (shouldUseNativeSync()) {
+      const snapshot = this.collectSnapshot()
+      const raw = callNativeSyncJson(
+        'nativeSyncPlanSyncAction',
+        JSON.stringify({
+          ...snapshot,
+          action: kind,
+          data: action.data && typeof action.data === 'object' ? action.data : {},
+          removeMissingOnInitial: this.initialSyncActive
+            ? this.shouldRemoveMissingOnListData()
+            : true,
+          now: Date.now()
+        })
+      )
+      if (raw != null) {
+        const planned = JSON.parse(raw) as { handled: boolean; kind?: string; ops?: PlannedOperation[] }
+        if (!planned.handled) return
+        try {
+          this.executePlannedOps(planned.ops ?? [])
+        } catch (e) {
+          console.warn(
+            `[sync] 远端动作 ${kind} 应用失败，未推进同步基线：${(e as Error)?.message ?? String(e)}`
+          )
+          store.refreshAfterRestore()
+          return
+        }
+        store.refreshAfterRestore()
+        this.lastSyncedMd5 = md5OfListData(this.buildListData())
+        return
+      }
+    }
+    runLegacyAction(this, action)
+  }
+
+  /** 仅 legacy 回退实现内部使用（shouldRemoveMissingOnListData 需要访问 resolveMode）。 */
+  resolveModeForLegacy(): string {
+    return this.resolveMode()
+  }
+
+  /** @internal legacy 回退计算基线 md5 使用 */
+  buildListDataForLegacy(): Json {
+    return this.buildListData()
   }
 
   private shouldRemoveMissingOnListData(): boolean {
     return this.resolveMode() === 'overwrite_remote_local'
   }
 
-  /** Remote full-list updates carry ordering as well as membership. */
-  private replacePlaylist(pid: number, lxSongs: Json[], removeMissing: boolean): void {
-    const existing = new Map<string, MusicItem>()
-    for (const { songJson } of store.queryPlaylistSongsRaw(pid)) {
-      const item = safeParse(songJson)
-      if (!item) continue
-      existing.set(getSyncSongKey(item), item)
-    }
+  private isLxSyncable(p: Playlist): boolean {
+    return !p.isSystem && (p.remoteSource == null || p.remoteSource === 'lx')
+  }
 
-    const now = Date.now()
-    let pos = 0
-    const seen = new Set<string>()
-    const order: { id: number; source: string }[] = []
-    for (const el of lxSongs) {
-      if (!el || typeof el !== 'object') continue
-      const item = songFromJson(el)
-      if (!item) continue
-      const key = getSyncSongKey(item)
-      if (seen.has(key)) continue
-      seen.add(key)
-      if (!existing.delete(key)) {
-        store.addToPlaylistDirect(pid, JSON.stringify(item), now + pos, pos)
+  private collectSnapshot(): {
+    playlists: Playlist[]
+    songsRaw: Record<string, { songJson: string; addedAt: number; position: number }[]>
+    trialPid: number
+    favPid: number
+  } {
+    const pls = playlists()
+    const trialPid = pls.find((p) => p.systemKind === 'trial')?.id ?? 0
+    const favPid = pls.find((p) => p.systemKind === 'favorites')?.id ?? 0
+    const ids = new Set<number>()
+    for (const pl of pls) ids.add(pl.id)
+    const songsRaw: Record<string, { songJson: string; addedAt: number; position: number }[]> = {}
+    for (const id of ids) {
+      songsRaw[String(id)] = store.queryPlaylistSongsRaw(id)
+    }
+    return { playlists: pls, songsRaw, trialPid, favPid }
+  }
+
+  private executePlannedOps(ops: PlannedOperation[]): void {
+    const resolved = new Map<string, number>()
+    const resolvePid = (value: number | string | undefined): number => {
+      if (typeof value === 'number') return value
+      if (typeof value === 'string' && value.startsWith('@')) {
+        const id = resolved.get(value)
+        if (id == null) throw new Error(`同步计划引用了未创建的临时歌单 ${value}`)
+        return id
       }
-      order.push({ id: getMusicItemStorageId(item), source: item.type })
-      pos++
+      return Number(value ?? 0)
     }
-
-    if (removeMissing && existing.size > 0) {
-      for (const item of existing.values()) {
-        // 表达不了 ≠ 远端删了：songToJson 导出不出的条目（local/joox 等）本轮本来就进不了远端列表，
-        // 不能因为「列表里没有」就当作远端已删除，否则一次整表覆盖就把本地歌单清空。
-        const song = songToJson(item)
-        if (song.id == null || song.source == null) continue
-        store.removeFromPlaylistDirect(pid, getMusicItemStorageId(item), item.type)
+    for (const step of ops) {
+      switch (step.op) {
+        case 'createPlaylist': {
+          const id = store.createPlaylistDirect(step.name ?? '', step.createdAt ?? 0)
+          if (step.ref) resolved.set(step.ref, id)
+          break
+        }
+        case 'setRemoteId':
+          store.setRemoteIdDirect(
+            resolvePid(step.playlist),
+            step.remoteSource ?? 'lx',
+            step.remoteId ?? ''
+          )
+          break
+        case 'renamePlaylist':
+          store.renamePlaylistDirect(resolvePid(step.playlist), step.newName ?? '')
+          break
+        case 'deletePlaylist':
+          store.deletePlaylistDirect(resolvePid(step.playlist))
+          break
+        case 'addSong':
+          store.addToPlaylistDirect(
+            resolvePid(step.playlist),
+            step.songJson ?? '{}',
+            step.addedAt ?? 0,
+            step.position ?? 0
+          )
+          break
+        case 'appendSong':
+          store.appendSongDirect(
+            resolvePid(step.playlist),
+            step.songJson ?? '{}',
+            step.addedAt ?? 0
+          )
+          break
+        case 'removeSong':
+          store.removeFromPlaylistDirect(
+            resolvePid(step.playlist),
+            step.songId ?? 0,
+            step.source ?? ''
+          )
+          break
+        case 'clearPlaylist':
+          store.clearPlaylistDirect(resolvePid(step.playlist))
+          break
+        case 'moveSong':
+          store.moveSongInPlaylistDirect(
+            resolvePid(step.playlist),
+            step.songId ?? 0,
+            step.source ?? '',
+            step.targetPos ?? 0
+          )
+          break
+        case 'reorderPlaylist':
+          store.reorderPlaylistDirect(resolvePid(step.playlist), step.ordered ?? [])
+          break
+        case 'shiftPositions':
+          store.shiftPositionsDirect(resolvePid(step.playlist), step.delta ?? 0)
+          break
+        default:
+          throw new Error(`未知同步计划操作：${step.op}`)
       }
     }
-    store.reorderPlaylistDirect(pid, order)
-  }
-
-  // ─── Action 处理 ───
-
-  private pickListId(data: Json, ...keys: string[]): string | null {
-    for (const k of keys) {
-      const v = data[k]
-      if (v != null && (typeof v === 'string' || typeof v === 'number')) {
-        const s = String(v)
-        if (s.trim()) return s
-      }
-    }
-    return null
-  }
-
-  private resolveFromData(data: Json): number {
-    const raw = this.pickListId(data, 'id', 'listId')
-    return raw ? this.resolvePlaylistId(raw) : 0
-  }
-
-  private resolvePlaylistId(listId: string): number {
-    if (listId === 'default') return store.getTrialPlaylistId()
-    if (listId === 'love') return store.getFavoritesPlaylistId()
-    return (
-      playlists().find((p) => p.remoteSource === 'lx' && p.remoteId === listId && !p.isSystem)
-        ?.id ?? 0
-    )
-  }
-
-  private handleSyncAction(action: Json): void {
-    const kind = typeof action.action === 'string' ? action.action : null
-    if (!kind) return
-    const data =
-      action.data && typeof action.data === 'object' ? (action.data as Json) : ({} as Json)
-    try {
-      this.dispatchAction(kind, data)
-    } catch (e) {
-      // 应用失败时绝不能把本地记成「已与服务器一致」：那会让下一次推送因 md5 相同被
-      // 跳过，本地与服务端从此永久分歧；而后续任何本地改动又会把服务端刚删掉的歌
-      // 原样推回去（复活）。保留旧基线，只把失败暴露出来。
-      console.warn(
-        `[sync] 远端动作 ${kind} 应用失败，未推进同步基线：${(e as Error)?.message ?? String(e)}`
-      )
-      store.refreshAfterRestore()
-      return
-    }
-    store.refreshAfterRestore()
-    this.lastSyncedMd5 = md5OfListData(this.buildListData())
-  }
-
-  private dispatchAction(kind: string, data: Json): void {
-    switch (kind) {
-      case 'list_data_overwire':
-      case 'list_data_overwrite':
-        this.applyListData(
-          data,
-          this.initialSyncActive ? this.shouldRemoveMissingOnListData() : true
-        )
-        break
-      case 'list_music_add':
-        this.onMusicAdd(data)
-        break
-      case 'list_music_remove':
-        this.onMusicRemove(data)
-        break
-      case 'list_music_move':
-        this.onMusicMove(data)
-        break
-      case 'list_music_update':
-        this.onMusicUpdate(data)
-        break
-      case 'list_music_overwrite':
-        this.onMusicOverwrite(data)
-        break
-      case 'list_music_clear':
-        this.onMusicClear(data)
-        break
-      case 'list_music_update_position':
-        this.onMusicUpdatePosition(data)
-        break
-      case 'list_add':
-        this.onListAdd(data)
-        break
-      case 'list_remove':
-        this.onListRemove(data)
-        break
-      case 'list_update':
-        this.onListUpdate(data)
-        break
-      // list_update_position 及只读请求忽略
-    }
-  }
-
-  private onMusicAdd(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid <= 0) return
-    const musics: Json[] = Array.isArray(data.musicInfos) ? data.musicInfos : []
-    const loc = typeof data.addMusicLocationType === 'string' ? data.addMusicLocationType : 'bottom'
-    const now = Date.now()
-    const items = musics.map((m) => songFromJson(m)).filter((x): x is MusicItem => !!x)
-    if (loc === 'top') {
-      store.shiftPositionsDirect(pid, items.length)
-      items.forEach((item, idx) =>
-        store.addToPlaylistDirect(pid, JSON.stringify(item), now + idx, idx)
-      )
-    } else {
-      items.forEach((item, idx) => store.appendSongDirect(pid, JSON.stringify(item), now + idx))
-    }
-  }
-
-  private onMusicRemove(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid <= 0) return
-    const ids: Json[] = Array.isArray(data.ids)
-      ? data.ids
-      : Array.isArray(data.musicInfos)
-        ? data.musicInfos
-        : []
-    const idToLocal = this.lxIdMap(pid)
-    for (const el of ids) {
-      const lxId = typeof el === 'string' ? el : undefined
-      if (!lxId) continue
-      const item = idToLocal.get(lxId)
-      if (item) store.removeFromPlaylistDirect(pid, getMusicItemStorageId(item), item.type)
-    }
-  }
-
-  private onMusicOverwrite(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid <= 0) return
-    const musics: Json[] = Array.isArray(data.musicInfos) ? data.musicInfos : []
-    store.clearPlaylistDirect(pid)
-    const now = Date.now()
-    musics.forEach((el, idx) => {
-      const item = songFromJson(el)
-      if (item) store.addToPlaylistDirect(pid, JSON.stringify(item), now + idx, idx)
-    })
-  }
-
-  private onMusicClear(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid > 0) store.clearPlaylistDirect(pid)
-  }
-
-  private onMusicUpdate(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid <= 0) return
-    const musics: Json[] = Array.isArray(data.musicInfos) ? data.musicInfos : []
-    const idToLocal = this.lxIdMap(pid)
-    for (const el of musics) {
-      if (!el || typeof el !== 'object') continue
-      const lxId = typeof el.id === 'string' ? el.id : undefined
-      if (!lxId) continue
-      const old = idToLocal.get(lxId)
-      if (!old) continue
-      const updated = songFromJson(el)
-      if (!updated) continue
-      const id = getMusicItemStorageId(old)
-      const pos = this.currentPosition(pid, id, old.type)
-      store.removeFromPlaylistDirect(pid, id, old.type)
-      if (pos >= 0) store.addToPlaylistDirect(pid, JSON.stringify(updated), Date.now(), pos)
-      else store.appendSongDirect(pid, JSON.stringify(updated), Date.now())
-    }
-  }
-
-  private currentPosition(pid: number, songId: number, source: string): number {
-    for (const { songJson, position } of store.queryPlaylistSongsRaw(pid)) {
-      const item = safeParse(songJson)
-      if (item && getMusicItemStorageId(item) === songId && item.type === source) return position
-    }
-    return -1
-  }
-
-  private onMusicMove(data: Json): void {
-    const fromRaw = this.pickListId(data, 'fromId', 'fromListId')
-    const toRaw = this.pickListId(data, 'toId', 'toListId')
-    if (!fromRaw || !toRaw) return
-    const fromPid = this.resolvePlaylistId(fromRaw)
-    const toPid = this.resolvePlaylistId(toRaw)
-    if (fromPid <= 0 || toPid <= 0) return
-    const musics: Json[] = Array.isArray(data.musicInfos) ? data.musicInfos : []
-    const byLxId = this.lxIdMap(fromPid)
-    const now = Date.now()
-    for (const el of musics) {
-      if (!el || typeof el !== 'object') continue
-      const lxId = typeof el.id === 'string' ? el.id : undefined
-      if (!lxId) continue
-      const item = byLxId.get(lxId)
-      if (!item) continue
-      store.removeFromPlaylistDirect(fromPid, getMusicItemStorageId(item), item.type)
-      store.appendSongDirect(toPid, JSON.stringify(item), now)
-    }
-  }
-
-  private onMusicUpdatePosition(data: Json): void {
-    const pid = this.resolveFromData(data)
-    if (pid <= 0) return
-    const position = typeof data.position === 'number' ? data.position : null
-    if (position == null) return
-    const ids: unknown[] = Array.isArray(data.ids) ? data.ids : []
-    const byLxId = this.lxIdMap(pid)
-    ids.forEach((el, offset) => {
-      const lxId = typeof el === 'string' ? el : undefined
-      if (!lxId) return
-      const item = byLxId.get(lxId)
-      if (item) {
-        store.moveSongInPlaylistDirect(
-          pid,
-          getMusicItemStorageId(item),
-          item.type,
-          Math.max(0, position + offset)
-        )
-      }
-    })
-  }
-
-  private onListAdd(data: Json): void {
-    const lists: Json[] = Array.isArray(data.list) ? data.list : []
-    for (const o of lists) {
-      if (!o || typeof o !== 'object') continue
-      const name = typeof o.name === 'string' ? o.name : undefined
-      if (!name) continue
-      const remoteId = typeof o.id === 'string' ? o.id : undefined
-      if (
-        remoteId &&
-        playlists().some((p) => p.remoteSource === 'lx' && p.remoteId === remoteId && !p.isSystem)
-      ) {
-        continue
-      }
-      const newPid = store.createPlaylistDirect(name, Date.now())
-      if (newPid <= 0) continue
-      if (remoteId) store.setRemoteIdDirect(newPid, 'lx', remoteId)
-      const songsArr: Json[] = Array.isArray(o.list) ? o.list : []
-      songsArr.forEach((se, idx) => {
-        const item = songFromJson(se)
-        if (item) store.addToPlaylistDirect(newPid, JSON.stringify(item), Date.now() + idx, idx)
-      })
-    }
-  }
-
-  private onListRemove(data: Json): void {
-    const ids: unknown[] = Array.isArray(data.ids) ? data.ids : []
-    for (const el of ids) {
-      const remoteId = typeof el === 'string' ? el : undefined
-      if (!remoteId) continue
-      const pl = playlists().find(
-        (p) => p.remoteSource === 'lx' && p.remoteId === remoteId && !p.isSystem
-      )
-      if (pl) store.deletePlaylistDirect(pl.id)
-    }
-  }
-
-  private onListUpdate(data: Json): void {
-    const lists: Json[] = Array.isArray(data.list) ? data.list : []
-    for (const o of lists) {
-      if (!o || typeof o !== 'object') continue
-      const remoteId = typeof o.id === 'string' ? o.id : undefined
-      const name = typeof o.name === 'string' ? o.name : undefined
-      if (!remoteId || !name) continue
-      const pl = playlists().find(
-        (p) => p.remoteSource === 'lx' && p.remoteId === remoteId && !p.isSystem
-      )
-      if (pl && pl.name !== name) store.renamePlaylistDirect(pl.id, name)
-    }
-  }
-
-  /** 当前歌单每首歌的 LX id → MusicItem。 */
-  private lxIdMap(pid: number): Map<string, MusicItem> {
-    const map = new Map<string, MusicItem>()
-    for (const item of store.queryPlaylistSongs(pid)) {
-      const lxId = songToJson(item).id
-      if (typeof lxId === 'string') map.set(lxId, item)
-    }
-    return map
-  }
-}
-
-function getSyncSongKey(item: MusicItem): string {
-  const hash = getZeroIdKugouHash(item)
-  return hash ? `kg_${hash}` : getMusicItemKey(item)
-}
-
-function safeParse(json: string): MusicItem | null {
-  try {
-    return JSON.parse(json) as MusicItem
-  } catch {
-    return null
   }
 }

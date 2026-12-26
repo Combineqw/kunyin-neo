@@ -3,11 +3,14 @@
 #![deny(clippy::unwrap_used)]
 
 pub mod cenc;
+pub mod download_bridge;
 pub mod library_index;
+pub mod library_write;
 pub mod local_audio;
 pub mod play_history;
 pub mod prefetch;
 pub mod qs;
+pub mod sync_bridge;
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
@@ -24,7 +27,8 @@ use aurora_audio::{
 };
 use aurora_core::{
     download::{self, DownloadSession},
-    lyrics, matcher, metadata, network, provider, scan, settings_io, sync, theme, AuroraError,
+    lyric_rules, lyrics, matcher, metadata, miuix, network, provider, scan, settings_io, sync,
+    theme, AuroraError,
 };
 use aurora_player::PlaybackSession;
 use napi::bindgen_prelude::{AsyncTask, Buffer};
@@ -992,6 +996,78 @@ pub fn theme_motion_profile(
         display_refresh_hz,
     ))
     .map_err(|error| napi::Error::from_reason(error.to_string()))
+}
+
+/// Compute Miuix-style design tokens (palette roles, component metrics, spring motion)
+/// from a JSON request. The renderer projects the result into `--mx-*` CSS variables.
+#[napi(js_name = "uiMiuixTokens")]
+pub fn ui_miuix_tokens(request_json: String) -> napi::Result<String> {
+    miuix::tokens_json(&request_json).map_err(napi::Error::from_reason)
+}
+
+/// Strip noise (and optionally credit) lines from a lyric track using the compiled lyric rules.
+/// Empty `rules_json` selects the built-in default rule set (same as upstream v1.1.4 defaults).
+#[napi(js_name = "lyricRulesStripMeta")]
+pub fn lyric_rules_strip_meta(
+    rules_json: String,
+    lrc: String,
+    drop_credits: bool,
+) -> napi::Result<String> {
+    let rules = if rules_json.trim().is_empty() {
+        lyric_rules::compile_default_rules()
+    } else {
+        lyric_rules::compile_rules_json(&rules_json).map_err(napi::Error::from_reason)?
+    };
+    Ok(rules.strip_meta_lines(&lrc, drop_credits))
+}
+
+/// Clean a translation/romanization track: strip noise + credit lines, blank placeholder lines,
+/// and return an empty string when nothing of substance remains.
+#[napi(js_name = "lyricRulesCleanAnnotation")]
+pub fn lyric_rules_clean_annotation(rules_json: String, text: String) -> napi::Result<String> {
+    let rules = if rules_json.trim().is_empty() {
+        lyric_rules::compile_default_rules()
+    } else {
+        lyric_rules::compile_rules_json(&rules_json).map_err(napi::Error::from_reason)?
+    };
+    Ok(rules.clean_annotation_track(&text))
+}
+
+/// Blank placeholder lines (e.g. `//` in QQ trans) while keeping their time tags.
+#[napi(js_name = "lyricRulesStripPlaceholders")]
+pub fn lyric_rules_strip_placeholders(rules_json: String, text: String) -> napi::Result<String> {
+    let rules = if rules_json.trim().is_empty() {
+        lyric_rules::compile_default_rules()
+    } else {
+        lyric_rules::compile_rules_json(&rules_json).map_err(napi::Error::from_reason)?
+    };
+    Ok(rules.strip_placeholder_lines(&text))
+}
+
+/// Return the built-in default rule set as JSON (same shape as `/app/lyricRules` `data`).
+#[napi(js_name = "lyricRulesDefaultJson")]
+pub fn lyric_rules_default_json() -> napi::Result<String> {
+    serde_json::to_string(&lyric_rules::default_rule_set())
+        .map_err(|e| napi::Error::from_reason(e.to_string()))
+}
+
+/// Validate a remote rules document and report how many regex patterns compiled / were skipped.
+#[napi(js_name = "lyricRulesInspect")]
+pub fn lyric_rules_inspect(rules_json: String) -> napi::Result<String> {
+    let compiled =
+        lyric_rules::compile_rules_json(&rules_json).map_err(napi::Error::from_reason)?;
+    serde_json::to_string(&serde_json::json!({
+        "cleanFuzzy": compiled.clean_fuzzy_rules.len(),
+        "cleanExact": compiled.clean_exact_rules.len(),
+        "creatorFuzzy": compiled.creator_fuzzy_rules.len(),
+        "creatorExact": compiled.creator_exact_rules.len(),
+        "noise": compiled.noise_patterns.len(),
+        "credit": compiled.credit_patterns.len(),
+        "creditPrefix": compiled.credit_prefix_patterns.len(),
+        "placeholder": compiled.placeholder_patterns.len(),
+        "skipped": compiled.skipped.iter().map(|e| e.pattern.clone()).collect::<Vec<_>>()
+    }))
+    .map_err(|e| napi::Error::from_reason(e.to_string()))
 }
 
 #[napi]
@@ -2168,11 +2244,7 @@ pub fn audio_sink_cancel_transition(sink_id: String) -> bool {
     audio_sinks()
         .lock()
         .ok()
-        .and_then(|sinks| {
-            sinks
-                .get(&sink_id)
-                .map(|sink| sink.cancel_mix_transition())
-        })
+        .and_then(|sinks| sinks.get(&sink_id).map(|sink| sink.cancel_mix_transition()))
         .unwrap_or(false)
 }
 

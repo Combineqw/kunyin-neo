@@ -3,92 +3,13 @@ import { Lyric, ParserPipeline } from 'music-lyric-kit'
 import { BaseLyricPlayer, DomLyricPlayer, DomLyricPlayerConfig } from 'music-lyric-player'
 import { realignByIndex } from './lyricAlign'
 import { parseItunesTtml } from './parseItunesTtml'
+import { cleanLyricTracks } from './lyricRules'
 import {
   attachWordRomans,
   hasSyllableTags,
   reconstructWordDurations,
   stripSyllableTags
 } from './attachWordRomans'
-
-/**
- * 音源塞进歌词轨的元信息行（非唱词）。
- * 正文置空但保留时间标签，避免打乱主/译/音译 1:1 行对齐。
- * 匹配前先剥掉逐字 <...> 标签，否则增强 LRC 会漏过滤。
- */
-const META_CONTENT_RE =
-  /音译标注|音譯標註|由\s*AI\s*工具|AI\s*工具生产|AI\s*工具生產|AI\s*生成|以下.+AI|作[词詞曲]\s*[:：]|作曲\s*[:：]|编曲\s*[:：]|編曲\s*[:：]|填[词詞]\s*[:：]|谱曲\s*[:：]|譜曲\s*[:：]|演唱\s*[:：]|制作人?\s*[:：]|製作人?\s*[:：]|监制\s*[:：]|監制\s*[:：]|词曲\s*[:：]|詞曲\s*[:：]|lyricist\s*[:：]|composer\s*[:：]|arranger\s*[:：]|additional\s+vocal[s]?\s+by\s*[:：]|repertoire\s+owner\s*[:：]/i
-
-/** 中文职务后直接拼英文职务是 QQ/酷狗歌词常见格式，例如「和声Backing Vocals：…」。 */
-const META_CREDIT_PREFIX_RE =
-  /^(?:作[词詞曲]|曲|词|詞|编曲|編曲|填[词詞]|谱曲|譜曲|演唱|制作人?|製作人?|监制|監制|词曲|詞曲|吉他|混音师|混音師|母带后期混音师|母帶後期混音師|和声编写|和聲編寫|和声|和聲|配唱制作人|配唱製作人|录音师|錄音師|人声编辑|人聲編輯|视觉设计|視覺設計|艺人统筹|藝人統籌|推广策划|推廣策劃|特别合作|特別合作|混音棚|录音棚|錄音棚|企划营销|企劃營銷|制作公司|製作公司|蒙古长调|蒙古長調|OP|SP)(?:\s*[A-Za-z][A-Za-z0-9 .&/'’()_-]*)?\s*[:：]/i
-
-function isMetaContent(text: string): boolean {
-  return META_CONTENT_RE.test(text) || META_CREDIT_PREFIX_RE.test(text)
-}
-
-function plainLyricBody(text: string): string {
-  return text
-    .replace(/<[^>]+>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function stripMetaLines(lrc: string): string {
-  if (!lrc?.trim()) return lrc || ''
-  return lrc
-    .split(/\r?\n/)
-    .map((line) => {
-      const m = line.match(/^(\[[^\]]+\])(.*)$/)
-      if (!m) {
-        const content = plainLyricBody(line)
-        if (content && isMetaContent(content)) return ''
-        return line
-      }
-      const [, tag, content] = m
-      const text = plainLyricBody(content)
-      // 保留时间标签，正文置空，避免 realignByIndex 行数错位
-      if (text && isMetaContent(text)) return tag
-      return line
-    })
-    .join('\n')
-}
-
-/**
- * 判断翻译/音译文本是否「实质为空」——所有行的正文剥字后都无字符。
- * QQ QRC trans 常见空翻译轨（时间标签在但正文空/仅空白），传给 kit 会占一整行的高。
- */
-function isAnnotationEmpty(text: string): boolean {
-  if (!text?.trim()) return true
-  for (const raw of text.split(/\r?\n/)) {
-    const body = raw.replace(/^\[[^\]]+\]/, '')
-    if (plainLyricBody(body)) return false
-  }
-  return true
-}
-
-/**
- * 把「无翻译占位行」（QQ trans 用 `//` 表示该行没有翻译）正文置空，保留时间标签。
- * 渲染层对空正文注解不建行（hasContent 检查），置空即隐藏；保留标签维持行数供索引对齐。
- */
-function stripPlaceholderLines(text: string): string {
-  if (!text?.trim()) return text || ''
-  return text
-    .split(/\r?\n/)
-    .map((line) => {
-      const m = line.match(/^(\[[^\]]+\])(.*)$/)
-      if (!m) return line
-      const body = plainLyricBody(m[2])
-      return body && /^[/\\]+$/.test(body) ? m[1] : line
-    })
-    .join('\n')
-}
-
-/** 翻译/音译轨统一清洗：剥元信息行 → 置空占位行 → 整轨实质为空则丢弃 */
-function cleanAnnotationTrack(text: string): string {
-  if (!text?.trim()) return ''
-  const cleaned = stripPlaceholderLines(stripMetaLines(text))
-  return isAnnotationEmpty(cleaned) ? '' : cleaned
-}
 
 /**
  * 封装 music-lyric-player 的逐字歌词引擎（对齐上游 playground core/parser.ts + usePlayer.ts）。
@@ -106,7 +27,7 @@ export function useLyricPlayer(): {
     roman?: string,
     musicInfo?: { name?: string; singer?: string[] },
     ttml?: string
-  ) => boolean
+  ) => Promise<boolean>
   clear: () => void
   play: (ms?: number) => void
   pause: () => void
@@ -360,13 +281,13 @@ export function useLyricPlayer(): {
    * 优先渲染原始 TTML，必要时解析增强 LRC（主 + 翻译 + 音译）。
    * @param roman 行级或逐字音译；若含时间标签会自动拆成行级 + 逐字挂接
    */
-  function loadLyric(
+  async function loadLyric(
     original: string,
     translate = '',
     roman = '',
     musicInfo?: { name?: string; singer?: string[] },
     ttml = ''
-  ): boolean {
+  ): Promise<boolean> {
     hasTtmlTranslation.value = false
     if (ttml.trim()) {
       const result = parseItunesTtml(ttml, musicInfo)
@@ -384,12 +305,12 @@ export function useLyricPlayer(): {
       return false
     }
     try {
-      // 去掉 AI 音译声明等元信息行，避免当成唱词/翻译糊在标题上
-      const cleanedOriginal = stripMetaLines(original)
-      // 副轨清洗：元信息行 + `//` 占位行置空；「实质为空」的轨整体丢掉，
-      // 避免 kit 每行留出注解位撑高行。
-      const cleanedTranslate = cleanAnnotationTrack(translate)
-      const cleanedRoman = cleanAnnotationTrack(roman)
+      // 规则驱动的净化（上游 /app/lyricRules 同口径）：Rust 主算、TS 回退。
+      // 主歌词轨只清噪声行（制作信息保留给 kit 的 ExtractCreator 插件）；副轨额外清制作信息与占位行。
+      const cleaned = await cleanLyricTracks(original, translate, roman)
+      const cleanedOriginal = cleaned.original
+      const cleanedTranslate = cleaned.translate
+      const cleanedRoman = cleaned.roman
 
       // 翻译/音译按行索引重对齐到主轨时间戳，规避 kit 0 容差精确匹配导致的整行漏配
       const alignedTranslate = cleanedTranslate

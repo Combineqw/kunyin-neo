@@ -25,6 +25,49 @@ function asNonNegativeInt(value: number): number {
   return Number.isFinite(value) ? Math.max(0, Math.round(value)) : 0
 }
 
+type PlayEventCommand = (
+  path: string,
+  sessionId: number | null,
+  op: string,
+  argsJson: string
+) => string
+
+function playEventNativeWriter(): PlayEventCommand | null {
+  const legacy = process.env.KUNYIN_LEGACY_SQLITE
+  const strict = process.env.KUNYIN_LIBRARY_STRICT_NATIVE
+  const strictForced = strict === '1' || strict === 'true'
+  if (legacy === '1' || legacy === 'true') {
+    if (strictForced) throw new Error('KUNYIN_LEGACY_SQLITE 与 KUNYIN_LIBRARY_STRICT_NATIVE 不能同时启用')
+    return null
+  }
+  const execute = getNativePlayHistory()?.executeLiveLibraryWrite as PlayEventCommand | undefined
+  if (typeof execute === 'function') return execute
+  if (strictForced) throw new Error('Rust 播放记录写入不可用：原生模块缺少 executeLiveLibraryWrite 导出')
+  return null
+}
+
+function runPlayEventCommand(
+  execute: PlayEventCommand,
+  path: string,
+  op: string,
+  args: Record<string, unknown>
+): void {
+  const malformed = (): Error => new Error(`Rust 播放记录写入返回无效结果（${op}）`)
+  const raw: unknown = execute(path, null, op, JSON.stringify(args))
+  if (typeof raw !== 'string') throw malformed()
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw)
+  } catch {
+    throw malformed()
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw malformed()
+  const envelope = parsed as { ok?: unknown; error?: unknown }
+  if (envelope.ok === true) return
+  if (envelope.ok === false && typeof envelope.error === 'string') throw new Error(envelope.error)
+  throw malformed()
+}
+
 /**
  * 记录一次有效播放事件，并同步歌曲元数据用于本地推荐。
  *
@@ -40,6 +83,21 @@ export function recordPlayEvent(input: PlayEventInput): void {
   const skipped = !input.ended && completion < SKIP_COMPLETION_THRESHOLD ? 1 : 0
   const db = getDb()
   const storageId = getMusicItemStorageId(input.item)
+  const nativeWriter = playEventNativeWriter()
+  if (nativeWriter) {
+    runPlayEventCommand(nativeWriter, db.name, 'recordPlayEvent', {
+      item: input.item,
+      source: input.item.type,
+      storageId,
+      playedAt: input.playedAt,
+      durationMs,
+      playedMs,
+      completion,
+      skipped,
+      tagsJson: JSON.stringify(input.item.tags ?? [])
+    })
+    return
+  }
   // 歌曲、标签、播放事件与裁剪必须同进同退，否则中途失败会留下半写状态。
   const writePlayEvent = db.transaction(() => {
     assertSongStorageId(db, input.item, storageId)
@@ -208,5 +266,10 @@ export async function queryRecentPlayHistory(
 }
 
 export function clearPlayHistory(): void {
+  const nativeWriter = playEventNativeWriter()
+  if (nativeWriter) {
+    runPlayEventCommand(nativeWriter, getDb().name, 'clearPlayHistory', {})
+    return
+  }
   getDb().prepare(`DELETE FROM ${TABLE_PLAY_EVENTS}`).run()
 }

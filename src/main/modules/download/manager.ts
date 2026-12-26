@@ -71,8 +71,44 @@ import { buildLyrics, encodeLyric } from './lyric'
 import { reservePath, resolveDownloadDir, sanitize } from './paths'
 import type { ReservedPath } from './paths'
 import { MIN_SEGMENTED_BYTES, trySegmentedDownload } from './segmented'
+import { callNativeDownloadRaw } from './dispatch.js'
 
 const MP3_QUALITY_IDS = new Set(['128', '320', '128k', '320k', 'mp3'])
+
+/** 整专文件夹命名（上游 v1.1.3 规则进 Rust；仅 settings.download.albumFolderNamingStyle 配置时启用）。 */
+export function buildAlbumFolderName(input: {
+  year?: string
+  artist: string
+  albumName: string
+  source?: string
+  tasks?: Array<Record<string, unknown>>
+}): string | null {
+  const settings = getSettings().download as unknown as Record<string, unknown>
+  const style = typeof settings.albumFolderNamingStyle === 'string' ? settings.albumFolderNamingStyle : ''
+  if (!style) return null
+  const customTemplate = typeof settings.albumFolderTemplate === 'string' ? settings.albumFolderTemplate : ''
+  let sampleRateLabel = ''
+  let formatLabel = ''
+  if (input.tasks && input.tasks.length > 0) {
+    const rawSummary = callNativeDownloadRaw('nativeDownloadResolveAlbumAudioSummary', JSON.stringify(input.tasks))
+    if (typeof rawSummary === 'string') {
+      const summary = JSON.parse(rawSummary) as { sampleRateLabel: string; formatLabel: string }
+      sampleRateLabel = summary.sampleRateLabel
+      formatLabel = summary.formatLabel
+    }
+  }
+  const raw = callNativeDownloadRaw('nativeDownloadBuildAlbumSubDir', JSON.stringify({
+    year: input.year ?? '',
+    artist: input.artist,
+    albumName: input.albumName,
+    source: input.source ?? '',
+    style,
+    customTemplate,
+    sampleRateLabel,
+    formatLabel
+  }))
+  return typeof raw === 'string' ? raw : null
+}
 const PROGRESS_INTERVAL_MS = 500
 /** 单次下载最多续传重试次数（服务端断流、原生写失败各占一次），避免无限重连 */
 const MAX_RESUME_ATTEMPTS = 2
@@ -117,6 +153,33 @@ function extFor(qualityId: string): string {
   return MP3_QUALITY_IDS.has(qualityId) ? '.mp3' : '.flac'
 }
 
+/** 扩展名规则优先走 Rust `ext_for_quality`（含酷狗蝰蛇母带/QQ 母带超分 .flac、母带与杜比档口径）。 */
+function resolveTrackExtension(
+  qualityId: string,
+  source: string,
+  opts: { appleStream: boolean; appleFlac: boolean; appleAlacToFlac: boolean; codec?: string; cenc: boolean; directM4a: boolean }
+): string {
+  const raw = callNativeDownloadRaw(
+    'nativeDownloadExtForQuality',
+    qualityId,
+    source,
+    JSON.stringify({
+      qqMasterSuperResolution:
+        ((getSettings().quality as unknown as Record<string, unknown> | undefined)
+          ?.qqMasterSuperResolution === true),
+      appleAlacToFlac: opts.appleAlacToFlac,
+      codec: opts.codec,
+      appleStream: opts.appleStream,
+      appleFlac: opts.appleFlac,
+      cenc: opts.cenc,
+      directM4a: opts.directM4a
+    })
+  )
+  if (typeof raw === 'string') return raw
+  if (qualityId === 'dolby' || qualityId === 'vivid') return '.mp4'
+  return opts.appleFlac ? '.flac' : opts.appleStream || opts.cenc || opts.directM4a ? '.m4a' : extFor(qualityId)
+}
+
 function isDirectM4a(url: string): boolean {
   try {
     return new URL(url).pathname.toLowerCase().endsWith('.m4a')
@@ -144,6 +207,24 @@ async function assertClearM4a(path: string): Promise<void> {
 }
 
 function buildFileName(task: DownloadTask): string {
+  const s = getSettings().download
+  const native = callNativeDownloadRaw(
+    'nativeDownloadBuildTrackFileName',
+    JSON.stringify({
+      namingStyle: s.namingStyle,
+      trackNumberPrefix: s.trackNumberPrefix,
+      title: task.title,
+      artist: task.artist,
+      trackNumber: task.trackNumber,
+      fallbackId: task.songId,
+      useUpstreamArtistCollapse: false
+    })
+  )
+  if (typeof native === 'string') return native
+  return buildFileNameLegacy(task)
+}
+
+function buildFileNameLegacy(task: DownloadTask): string {
   const s = getSettings().download
   let base: string
   switch (s.namingStyle) {
@@ -457,6 +538,26 @@ function addBlockedTask(
 
 function scheduleNext(): void {
   const max = Math.max(1, getSettings().download.maxConcurrent)
+  const snapshot = [...tasks.values()].map((task) => ({
+    taskKey: task.taskKey,
+    status: task.status,
+    hasController: activeControllers.has(task.taskKey)
+  }))
+  const planned = callNativeDownloadRaw(
+    'nativeDownloadPlanQueueSchedule',
+    JSON.stringify({ tasks: snapshot, maxConcurrent: getSettings().download.maxConcurrent })
+  )
+  if (typeof planned === 'string') {
+    const { start } = JSON.parse(planned) as { start: string[] }
+    let running = 0
+    for (const task of tasks.values()) if (task.status === 'downloading') running++
+    for (const key of start) {
+      if (running >= max) break
+      void executeDownload(key)
+      if (tasks.get(key)?.status === 'downloading') running++
+    }
+    return
+  }
   // 并发基数只在循环外数一次：旧实现每轮迭代都 runningCount() 全表扫描，n 个任务就是 O(n²)
   let running = 0
   for (const task of tasks.values()) if (task.status === 'downloading') running++
@@ -559,7 +660,14 @@ async function executeDownload(taskKey: string): Promise<void> {
       (!!apple && !appleFlac) ||
       !!cenc ||
       (!apple && !ekey && isDirectM4a(info.playUrl))
-    const ext = appleFlac ? '.flac' : directM4a ? '.m4a' : extFor(actualQuality)
+    const ext = resolveTrackExtension(actualQuality, task.source, {
+      appleStream: !!apple,
+      appleFlac,
+      appleAlacToFlac: s.appleAlacToFlac,
+      codec: info.codec,
+      cenc: !!cenc,
+      directM4a
+    })
 
     // 跳过已存在文件（对齐 lx download.skipExistFile：>100 字节视为有效文件，直接视为完成）
     if (s.skipExistFile) {
@@ -944,12 +1052,17 @@ async function downloadToFile(
   probeUnknownSize = false
 ): Promise<boolean> {
   let offset = Math.max(0, resumeFrom)
-  if (
-    offset === 0 &&
-    (fallbackTotal >= MIN_SEGMENTED_BYTES || (fallbackTotal === 0 && probeUnknownSize)) &&
-    fallbackTotal <= NATIVE_MAX_FILE_BYTES &&
-    (await downloadFreshInRanges(taskKey, url, finalPath, signal))
-  ) {
+  const nativeSeg = callNativeDownloadRaw(
+    'nativeDownloadShouldTrySegmented',
+    JSON.stringify({ resumeFrom: offset, fallbackTotal, probeUnknownSize, maxBytes: NATIVE_MAX_FILE_BYTES })
+  )
+  const tryRanges =
+    typeof nativeSeg === 'boolean'
+      ? nativeSeg
+      : offset === 0 &&
+        (fallbackTotal >= MIN_SEGMENTED_BYTES || (fallbackTotal === 0 && probeUnknownSize)) &&
+        fallbackTotal <= NATIVE_MAX_FILE_BYTES
+  if (tryRanges && (await downloadFreshInRanges(taskKey, url, finalPath, signal))) {
     return true
   }
 
@@ -1224,39 +1337,52 @@ async function getSongLyric(item: MusicItem): Promise<Lyric | null> {
 }
 
 // —— 队列控制 ——
-export function pauseTask(taskKey: string): void {
-  activeControllers.get(taskKey)?.abort()
-  activeControllers.delete(taskKey)
+function applyTransition(taskKey: string, action: 'pause' | 'resume' | 'retry'): void {
   const t = tasks.get(taskKey)
-  if (t && (t.status === 'downloading' || t.status === 'waiting')) {
-    patchTask(taskKey, { status: 'paused', speedBytesPerSec: 0 })
+  if (!t) return
+  const raw = callNativeDownloadRaw(
+    'nativeDownloadPlanTaskTransition',
+    t.status,
+    action
+  )
+  const planned = typeof raw === 'string'
+    ? (JSON.parse(raw) as { changed: boolean; patch: Partial<DownloadTask> | null })
+    : action === 'pause'
+      ? t.status === 'downloading' || t.status === 'waiting'
+        ? { changed: true, patch: { status: 'paused', speedBytesPerSec: 0 } as Partial<DownloadTask> }
+        : { changed: false, patch: null }
+      : action === 'resume'
+        ? t.status === 'paused'
+          ? { changed: true, patch: { status: 'waiting', speedBytesPerSec: 0 } as Partial<DownloadTask> }
+          : { changed: false, patch: null }
+        : t.status === 'failed'
+          ? {
+              changed: true,
+              patch: { status: 'waiting', speedBytesPerSec: 0, errorMessage: '' } as Partial<DownloadTask>
+            }
+          : { changed: false, patch: null }
+  if (planned.changed && planned.patch) {
+    patchTask(taskKey, planned.patch)
     saveTasks()
     notify()
   }
+}
+
+export function pauseTask(taskKey: string): void {
+  activeControllers.get(taskKey)?.abort()
+  activeControllers.delete(taskKey)
+  applyTransition(taskKey, 'pause')
   scheduleNext()
 }
 
 export function resumeTask(taskKey: string): void {
-  const t = tasks.get(taskKey)
-  if (t && t.status === 'paused') {
-    // 不清零：进度和已下字节要留着，executeDownload 会按残留 .tmp 的真实大小续传。
-    // 旧实现把 progress/downloadedBytes 清零，等于「暂停 = 从头下」。
-    patchTask(taskKey, { status: 'waiting', speedBytesPerSec: 0 })
-    saveTasks()
-    notify()
-    scheduleNext()
-  }
+  applyTransition(taskKey, 'resume')
+  scheduleNext()
 }
 
 export function retryTask(taskKey: string): void {
-  const t = tasks.get(taskKey)
-  if (t && t.status === 'failed') {
-    // 同理不清零：失败重试沿用残留 .tmp 续传，不从头下
-    patchTask(taskKey, { status: 'waiting', speedBytesPerSec: 0, errorMessage: '' })
-    saveTasks()
-    notify()
-    scheduleNext()
-  }
+  applyTransition(taskKey, 'retry')
+  scheduleNext()
 }
 
 export function removeTask(taskKey: string, deleteFile = false): void {
@@ -1344,13 +1470,17 @@ export function loadTasks(): void {
     if (!raw.trim()) return
     const persisted = JSON.parse(raw) as PersistedTask[]
     for (const p of persisted) {
-      const t = p.task
-      // 中断的下载重启后重新开始
-      if (t.status === 'downloading') {
-        t.status = 'waiting'
-        t.progress = 0
-        t.downloadedBytes = 0
-      }
+      const normalizedRaw = callNativeDownloadRaw(
+        'nativeDownloadPlanLoadTasks',
+        JSON.stringify([p.task])
+      )
+      const t = (
+        typeof normalizedRaw === 'string'
+          ? (JSON.parse(normalizedRaw) as DownloadTask[])[0]
+          : p.task.status === 'downloading'
+            ? { ...p.task, status: 'waiting' as const, progress: 0, downloadedBytes: 0 }
+            : p.task
+      ) as DownloadTask
       tasks.set(t.taskKey, t)
       if (p.songJson && p.songJson !== 'null') {
         try {

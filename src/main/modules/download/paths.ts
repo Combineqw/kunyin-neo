@@ -9,6 +9,7 @@
  * - 目录解析：用户填的子目录/歌单名先过滤，再校验解析结果没跑出下载根目录。
  */
 import { existsSync } from 'node:fs'
+import { callNativeDownloadRaw } from './dispatch.js'
 import { join, resolve, sep } from 'node:path'
 
 /** 文件名非法字符：Windows 保留字符 + 两种路径分隔符 */
@@ -33,6 +34,13 @@ function pathKey(path: string): string {
  * `..` 仍是字面量 `..`，join 之后照样会往上跳一级。
  */
 export function sanitize(name: string): string {
+  const native = callNativeDownloadRaw('nativeDownloadSanitizeName', name)
+  if (typeof native === 'string') return native
+  return sanitizeLegacy(name)
+}
+
+/** 原 better/TS 版净化实现，作为无原生模块或 KUNYIN_LEGACY_DOWNLOAD_JS=1 时的回退。 */
+export function sanitizeLegacy(name: string): string {
   const segments = name
     .split(/[\\/]+/)
     .map((segment) => segment.replace(ILLEGAL_NAME_CHARS, '_').trim().replace(/[. ]+$/, ''))

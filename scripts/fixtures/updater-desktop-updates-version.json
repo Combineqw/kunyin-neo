@@ -1,0 +1,32 @@
+[
+  {
+    "tag_name": "desktop-v1.1.4",
+    "body": "坤音桌面端 **v1.1.4** 构建发布。\n\n## 📋 更新内容\n> 基于上一个版本 `v1.1.4-beta.3` 至当前构建的提交记录自动整理。\n\n### ✨ 新增功能\n- 支持节日免费模式状态解析、定时刷新与界面提示\n- **player**：新增 Linux 与 macOS 原生播放器后端（CoreAudio/PulseAudio/ALSA + Now Playing/MPRIS2）\n- **search**：记忆搜索页上次选择的平台\n- **hsr**：支持 QQ 超分母带 Intel NPU/GPU OpenVINO (intelmast) 自动下载与硬件加速\n\n### 🐛 问题修复\n- **player**：修复 gen_av3a_assets.c 中 GetMdctWindow 桩函数签名以通过 GCC 严格检查\n- **build**：Linux 构建缺失 alsa.pc 时自动安装 libasound2-dev\n- **build**：在 electron-builder beforePack 自动补编缺失的 kunyin_player 原生插件\n- **build**：打包脚本前置编译播放引擎并在 afterPack 校验原生插件入包\n- **build**：升级 better-sqlite3 至 ^13.2.0 以通过 gypfile:false 跳过源码编译\n- **build**：恢复 electron-builder 至 ^26.18.0 以支持 VS 2026 (v18)\n\n### 🔧 其他更新\n- 统一全应用请求 User-Agent 为后端与浏览器两种\n\n## 📦 下载与校验\n| 平台 / 架构 | 文件名 | 大小 | MD5 |\n| --- | --- | --- | --- |\n| Windows (x64 安装包) | `kunyin-desktop-1.1.4-setup.exe` | 132.58 MB | `82d26abe9f9f8525d7343a65d3794855` |\n| macOS (Apple Silicon 安装镜像) | `kunyin-desktop-1.1.4.dmg` | 133.41 MB | `ba76da1d84bdcdef378c62516c74e589` |\n| Linux (`x86_64` AppImage) | `kunyin-desktop-1.1.4.AppImage` | 126.44 MB | `11cbedeeaa1ce46f70be5f568c7fb94a` |\n| Linux (Debian / Ubuntu `amd64`) | `kunyin-desktop_1.1.4_amd64.deb` | 128.13 MB | `0fa431c4994f2953a9dc9e8b27f74970` |\n\n<details>\n<summary>🔐 SHA-256 校验值（点击展开）</summary>\n\n```text\n1fc6a43c8d7d768c30afd65c85c125b9b5a0ba72cb663dccf6d2f07dccc0ef15  kunyin-desktop-1.1.4-setup.exe\n81e6eb5960745f9613c735211040bc14fb4bb8a0705ae391010f06bd006b26dc  kunyin-desktop-1.1.4.dmg\n49ff6c8ba28c0b7e966b55f779bbe519f86d2e6c673b6ac748cfa2263fbb570c  kunyin-desktop-1.1.4.AppImage\n8a31d78bd8cc6214de8025a6d28f4fde99e39668177dfc3104d5971acd5f4853  kunyin-desktop_1.1.4_amd64.deb\n```\n</details>\n\n## 💡 安装说明\n- **Windows**：下载 `-setup.exe` 双击运行安装向导，支持自定义安装路径与免管理员权限安装。\n- **macOS**：将应用拖入「应用程序」目录；若首次打开提示“已损坏”或未通过公证，请在终端执行 `xattr -cr /Applications/坤音.app` 后重试。\n- **Linux**：`.deb` 包可执行 `sudo apt install ./<文件名>.deb` 安装；`.AppImage` 赋予执行权限 `chmod +x <文件名>.AppImage` 后即可直接运行。\n\n## ℹ️ 构建信息\n- **版本号**：`v1.1.4`\n- **构建变体**：Release（原生协议已启用 amice 加固）\n- **源码基线**：`main` (`b183011`)\n- **发布时间**：2026-12-22 13:14 CST\n",
+    "assets": [
+      {
+        "name": "kunyin-desktop-1.1.4-setup.exe",
+        "state": "uploaded",
+        "size": 139015625,
+        "digest": "sha256:1fc6a43c8d7d768c30afd65c85c125b9b5a0ba72cb663dccf6d2f07dccc0ef15"
+      },
+      {
+        "name": "kunyin-desktop-1.1.4.dmg",
+        "state": "uploaded",
+        "size": 139890145,
+        "digest": "sha256:81e6eb5960745f9613c735211040bc14fb4bb8a0705ae391010f06bd006b26dc"
+      },
+      {
+        "name": "kunyin-desktop-1.1.4.AppImage",
+        "state": "uploaded",
+        "size": 132582966,
+        "digest": "sha256:49ff6c8ba28c0b7e966b55f779bbe519f86d2e6c673b6ac748cfa2263fbb570c"
+      },
+      {
+        "name": "kunyin-desktop_1.1.4_amd64.deb",
+        "state": "uploaded",
+        "size": 134354456,
+        "digest": "sha256:8a31d78bd8cc6214de8025a6d28f4fde99e39668177dfc3104d5971acd5f4853"
+      }
+    ]
+  }
+]

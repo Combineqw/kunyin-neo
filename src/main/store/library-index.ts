@@ -27,6 +27,12 @@ let building = false
 let timer: ReturnType<typeof setTimeout> | undefined
 let failedRevision: { revision: number; retryAt: number } | undefined
 
+/** `KUNYIN_LEGACY_SQLITE=1` disables the native snapshot path together with the store. */
+function legacySqliteForced(): boolean {
+  const value = process.env.KUNYIN_LEGACY_SQLITE
+  return value === '1' || value === 'true'
+}
+
 process.once('exit', () => {
   for (const directory of snapshotDirectories) {
     try {
@@ -47,6 +53,7 @@ function removeSnapshot(snapshot: Snapshot): void {
 
 export function scheduleLibraryIndex(revision: number): void {
   wantedRevision = revision
+  if (legacySqliteForced()) return
   if (timer || building || current?.revision === revision || !getNativeLibraryIndex()) return
   if (failedRevision?.revision === revision && failedRevision.retryAt > Date.now()) return
   timer = setTimeout(() => {
@@ -67,9 +74,17 @@ async function rebuild(): Promise<void> {
     const directory = await mkdtemp(join(tmpdir(), 'kunyin-library-index-'))
     snapshotDirectories.add(directory)
     snapshot = { revision, directory, path: join(directory, 'search.db'), readers: 0 }
-    // SQLite's backup API includes committed WAL pages and leaves Electron as the only writer.
-    await getDb().backup(snapshot.path)
-    const [raw, indexed, matched] = await native.prepareLibraryIndex(snapshot.path)
+    let counts: number[]
+    if (typeof native.snapshotLiveLibraryIndex === 'function') {
+      // Rust copies committed WAL pages with SQLite's backup API and builds the v11 index
+      // inside the temporary snapshot, so Electron's live database stays untouched.
+      counts = await native.snapshotLiveLibraryIndex(getDb().name, snapshot.path)
+    } else {
+      // Older addons: back up in JS, then let Rust validate the sidecar counts.
+      await getDb().backup(snapshot.path)
+      counts = await native.prepareLibraryIndex(snapshot.path)
+    }
+    const [raw, indexed, matched] = counts
     if (!Number.isSafeInteger(raw) || raw !== indexed || raw !== matched) {
       throw new Error('Rust 库索引对账失败')
     }
@@ -93,6 +108,7 @@ export async function readIndexedLibraryPage(
   playlistId: number,
   { query, limit, offset, locate }: PlaylistPageOptions
 ): Promise<IndexedPage | null> {
+  if (legacySqliteForced()) return null
   const revisionAtStart = wantedRevision
   const native = getNativeLibraryIndex()
   const snapshot = current
